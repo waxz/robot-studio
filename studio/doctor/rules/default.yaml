@@ -18,6 +18,9 @@ driver_install: "sudo ubuntu-drivers install   # then reboot"
 
 simulators:
   mujoco:
+    smoke:  # `studio doctor --smoke`: studio/doctor/smoke/<script>, run with this simulator's interpreter
+      script: mujoco_smoke.py
+      timeout: 300  # seconds; the first mujoco-warp run compiles GPU kernels
     required:
       mujoco:
         min: "3.2.0"
@@ -49,6 +52,17 @@ simulators:
     recommended_vram_gb: 16
     min_compute_capability: "8.0"
     eula_env: OMNI_KIT_ACCEPT_EULA
+    smoke:
+      script: isaac_smoke.py
+      timeout: 900  # the first start of Isaac Sim (or a shader cache rebuild) can take minutes; later ones ~10 s
+      # Problems that do not stop the smoke test but break features later. Regex on the program's output; each
+      # distinct match is one warning; {0} = the first group.
+      log_warnings:
+        - pattern: "Extension python module: '([^']+)' in .* failed to load"
+          message: "Isaac extension {0} failed to load"
+        - pattern: "Error: (\\S+?): cannot open shared object file"
+          message: "missing system library {0}"
+          fix: "find a package with `apt-file search {0}`; Isaac Sim may not support this OS release yet"
     required:
       isaacsim:
         why: "Isaac Sim runtime"

@@ -20,7 +20,7 @@ studio = "studio.cli:main"
 include = ["studio*"]
 
 [tool.setuptools.package-data]
-"studio.doctor" = ["rules/*.yaml"]
+"studio.doctor" = ["rules/*.yaml", "smoke/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -171,9 +171,69 @@ def _system_checks(sysinfo: dict, rules: dict) -> list[Check]:
     return out
 
 
+SMOKE_DIR = Path(__file__).with_name("smoke")
+SMOKE_MARK = "STUDIO_SMOKE "
+LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "doctor"
+
+
+def run_smoke(env: str, python: str, script: str, timeout: float, extra_env: dict | None = None,
+              log_warnings: list[dict] | None = None) -> list[Check]:
+    """Run a smoke program (studio/doctor/smoke/<script>) with the simulator's interpreter, one Check per step.
+
+    The full output goes to ~/.cache/robot_studio/doctor/<env>_smoke.log."""
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log = LOG_DIR / f"{env}_smoke.log"
+    cmd = [python, "-I", str(SMOKE_DIR / script)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=LOG_DIR,
+                           env={**os.environ, **(extra_env or {})})
+        out, err, note = r.stdout, r.stderr, f"exit code {r.returncode}"
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        note = f"timed out after {timeout:.0f} s"
+    log.write_text(f"$ {' '.join(cmd)}\n# {note}\n--- stdout\n{out}\n--- stderr\n{err}")
+    warnings = []
+    for rule in log_warnings or []:
+        for m in dict.fromkeys(mm.group(1) for mm in re.finditer(rule["pattern"], out + "\n" + err)):
+            fix = [rule["fix"].format(m)] if rule.get("fix") else []
+            warnings.append(Check(id=f"{env}.smoke.log", status="warn", message=rule["message"].format(m),
+                                  fix=fix + [f"see the full log: {log}"]))
+    lines = [ln for ln in out.splitlines() if ln.startswith(SMOKE_MARK)]
+    if not lines:
+        last = (err.strip().splitlines() or [note])[-1]
+        return [Check(id=f"{env}.smoke", status="fail", message=f"smoke test gave no result ({note}): {last}",
+                      fix=[f"see the full log: {log}"])] + warnings
+    result = json.loads(lines[-1][len(SMOKE_MARK):])
+    checks = []
+    for i, st in enumerate(result["steps"]):
+        skipped = st["ok"] and str(st["detail"]).startswith("skipped")
+        status = "info" if skipped else "ok" if st["ok"] else "fail"
+        checks.append(Check(id=f"{env}.smoke.{i}", status=status,
+                            message=f"smoke: {st['name']}: {st['detail']} ({st['seconds']:g} s)",
+                            fix=[] if st["ok"] else [f"see the full log: {log}"]))
+    return checks + warnings
+
+
+def _smoke_checks(env: str, python: str, spec: dict, sim_cfg, checks_so_far: list[Check]) -> list[Check]:
+    smoke = spec.get("smoke")
+    if not smoke:
+        return []
+    if any(c.id.startswith(f"{env}.package.") and c.status == "fail" for c in checks_so_far):
+        return [Check(id=f"{env}.smoke", status="warn", message="smoke test skipped: required packages are missing")]
+    extra = {}
+    var = spec.get("eula_env")
+    if var:
+        if not (sim_cfg.accept_eula or os.environ.get(var, "").upper() == "YES"):
+            return [Check(id=f"{env}.smoke", status="warn", message="smoke test skipped: EULA not accepted")]
+        extra[var] = "YES"
+    return run_smoke(env, python, smoke["script"], float(smoke.get("timeout", 300)), extra, smoke.get("log_warnings"))
+
+
 def run_doctor(cfg: AppConfig, config_file: Path | None = None, rules: dict | None = None,
-               import_torch: bool = True, only: list[str] | None = None) -> Report:
-    """only: names of environments to check ("studio", "mujoco", "isaac"); None = all."""
+               import_torch: bool = True, only: list[str] | None = None, smoke: bool = False) -> Report:
+    """only: names of environments to check ("studio", "mujoco", "isaac"); None = all.
+    smoke: also run each simulator's smoke program (slow: Isaac Sim takes a minute or more)."""
     rules = rules or load_rules()
     sysinfo = system.collect({f"workspace {w}": w for w in cfg.server.workspaces})
     checks = _system_checks(sysinfo, rules)
@@ -205,6 +265,8 @@ def run_doctor(cfg: AppConfig, config_file: Path | None = None, rules: dict | No
         checks += _torch_checks(env, probe, sysinfo)
         checks += _gpu_checks(env, spec, sysinfo)
         checks += _eula_check(env, spec, cfg.simulator(env)) if env in SIMULATORS else []
+        if smoke and env in SIMULATORS:
+            checks += _smoke_checks(env, python, spec, cfg.simulator(env), checks)
 
     return Report(config_file=str(config_file) if config_file else None, system=sysinfo,
                   environments=envs, checks=checks)

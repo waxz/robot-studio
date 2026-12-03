@@ -14,7 +14,7 @@ def _doctor(args) -> int:
 
     cfg, cfg_file = load_config(args.config)
     report = run_doctor(cfg, cfg_file, rules=load_rules(args.rules), import_torch=not args.no_import,
-                        only=args.only or None)
+                        only=args.only or None, smoke=args.smoke)
     if args.json:
         print(report.model_dump_json(indent=2))
     else:
@@ -47,6 +47,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--json", action="store_true", help="machine-readable report")
     d.add_argument("-v", "--verbose", action="store_true", help="list every installed package")
     d.add_argument("--only", action="append", choices=["studio", "mujoco", "isaac"], help="check only this environment")
+    d.add_argument("--smoke", action="store_true",
+                   help="also run a small program in each simulator (MuJoCo: seconds, Isaac Sim: a minute or more)")
     d.add_argument("--no-import", action="store_true", help="do not import torch (faster, no CUDA check)")
     d.add_argument("--rules", help="rules file (default: the built-in studio/doctor/rules/default.yaml)")
     d.set_defaults(func=_doctor)
