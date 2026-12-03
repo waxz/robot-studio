@@ -6,6 +6,8 @@ import argparse
 import sys
 from abc import ABC, abstractmethod
 
+import numpy as np
+
 from studio import protocol
 
 
@@ -74,3 +76,85 @@ def serve(worker: SimWorker, argv: list[str] | None = None) -> None:
             reply = protocol.error_reply(e)
             print(reply["traceback"], file=sys.stderr, flush=True)
         conn.send(reply)
+
+
+class ContactLimits:
+    """Joint moves limited by contacts, the same rules for every simulator (docs/design.md 3.6).
+
+    A worker provides `_contacts()` -> {(body, body): depth in m} at the current joint values, `_joint_get`,
+    `_joint_set`, `_joint_limits`, `_body_name` and `_element_of_body`; `self.allowed` is set at build time with
+    `_initial_overlaps()`. Rules: a move may not create a contact or deepen an existing one by more than DEEPER,
+    compared with before the move; overlaps between a robot's own bodies in its initial pose are allowed up to their
+    initial depth."""
+
+    PENETRATION = 1e-4  # m: shallower contacts are touching, not colliding
+    DEEPER = 2e-3  # m
+    PATH_STEP = 0.02  # rad or m: moves are checked along their path (a foot must not pass through the floor)
+    allowed: dict = {}
+
+    def _initial_overlaps(self) -> dict:
+        return {p: d for p, d in self._contacts().items()
+                if self._element_of_body(p[0]) is not None and self._element_of_body(p[0]) == self._element_of_body(p[1])}
+
+    def _new_contacts(self, before: dict) -> dict:
+        out = {}
+        for pair, depth in self._contacts().items():
+            if depth <= self.PENETRATION:
+                continue
+            known = pair in before or pair in self.allowed
+            if depth > max(before.get(pair, 0.0), self.allowed.get(pair, 0.0)) + (self.DEEPER if known else 0.0):
+                out[pair] = depth
+        return out
+
+    def _pair_names(self, pairs) -> list[list[str]]:
+        return sorted([self._body_name(a), self._body_name(b)] for a, b in pairs)
+
+    def checked_move(self, element: str, joints: dict[str, float]) -> tuple[dict, dict]:
+        """Move joints along the straight path; stop at the last contact-free point. Returns (values, limited)."""
+        start = {n: self._joint_get(element, n) for n in joints}
+        before = self._contacts()
+
+        def at(f: float) -> None:
+            for n, v in joints.items():
+                self._joint_set(element, n, start[n] + f * (float(v) - start[n]))
+
+        span = max(abs(float(v) - start[n]) for n, v in joints.items()) if joints else 0.0
+        steps = max(1, int(np.ceil(span / self.PATH_STEP)))
+        limited, done = {}, 1.0
+        for k in range(1, steps + 1):
+            at(k / steps)
+            blocking = self._new_contacts(before)
+            if blocking:  # bisection inside the blocked step
+                lo, hi = (k - 1) / steps, k / steps
+                for _ in range(12):
+                    mid = (lo + hi) / 2
+                    at(mid)
+                    found = self._new_contacts(before)
+                    if found:
+                        hi, blocking = mid, found
+                    else:
+                        lo = mid
+                done = lo
+                limited = {n: {"requested": float(v), "contacts": self._pair_names(blocking)} for n, v in joints.items()}
+                break
+        at(done)
+        return {n: self._joint_get(element, n) for n in joints}, limited
+
+    def sweep_range(self, element: str, joint: str, steps: int = 180) -> dict:
+        """Sweep one joint from its value to each limit; stop at the first new contact (other joints fixed)."""
+        q0 = self._joint_get(element, joint)
+        limits = list(self._joint_limits(element, joint))
+        before = self._contacts()
+        out = {"limits": limits, "collision_checked": True}
+        for side, end in (("lo", limits[0]), ("hi", limits[1])):
+            reached, blocked = end, []
+            for k in range(1, steps + 1):
+                self._joint_set(element, joint, q0 + (end - q0) * k / steps)
+                found = self._new_contacts(before)
+                if found:
+                    reached, blocked = q0 + (end - q0) * (k - 1) / steps, self._pair_names(found)
+                    break
+            out[side], out[f"blocked_{side}"] = float(reached), blocked
+        self._joint_set(element, joint, q0)
+        self._contacts()  # leave the contact state at the restored pose
+        return out

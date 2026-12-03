@@ -1,19 +1,22 @@
-"""Isaac Sim worker, first stage: the robot as Isaac loads it, without starting Isaac Sim.
+"""Isaac Sim worker: the robot as Isaac loads it, and PhysX for the collision check.
 
 Runs with the Isaac venv's interpreter (app config: simulators.isaac.python):
 
     python -I studio/workers/isaac_worker.py --address 127.0.0.1:PORT      (key in STUDIO_WORKER_AUTHKEY)
 
-What it does:
-- a URDF is converted to USD with NVIDIA's urdf-usd-converter, the engine of Isaac Sim 6's URDF importer (plain
-  Python, about 1 s; cached in ~/.cache/robot_studio/isaac/). A USD asset is used as it is;
+Scene (always):
+- a URDF is converted to USD with NVIDIA's urdf-usd-converter, the engine of Isaac Sim 6's URDF importer (run as a
+  subprocess, about 1 s; cached in ~/.cache/robot_studio/isaac/). A USD asset is used as it is;
 - bodies (prims with RigidBodyAPI), masses (MassAPI), joints (UsdPhysics joints) and geometry with its materials and
-  textures (UsdPreviewSurface) are read from that USD with `pxr`;
+  textures (UsdPreviewSurface) are read from that USD;
 - joints are posed with the USD joint frames (localPos0/Rot0, localPos1/Rot1, axis), the frames PhysX uses:
   child = parent * frame0 * motion(q) * frame1^-1.
 
-What it does not do yet: run PhysX. So there is no collision check and no physics; the scene says so in its
-`capabilities`. That needs Isaac Sim itself (SimulationApp, about 10 s to start) and comes with M4.
+Collision check (when STUDIO_ISAAC_PHYSX=1, set by the studio when the config accepts the EULA): Isaac Sim is started
+headless when the worker starts (about 9 s), before `pxr` is imported, so everything uses Isaac's own USD. PhysX then
+runs a copy of the scene in which every robot link is a kinematic body (joints switched off), moved by kinematic
+targets to the poses above; its contact reports give the penetration depth of each pair of collision shapes. The rules
+for limiting moves are the studio's (ContactLimits), the same as for MuJoCo. Physics stepping comes with M4.
 """
 
 from __future__ import annotations
@@ -28,14 +31,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the studio package, without installing it here
 
+PHYSX = os.environ.get("STUDIO_ISAAC_PHYSX") == "1"
+APP = None
+if PHYSX:  # Isaac Sim before pxr: the worker must use Kit's USD build, not the converter's
+    from isaacsim import SimulationApp
+
+    APP = SimulationApp({"headless": True})
+
 import numpy as np  # noqa: E402
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
 
-from studio.workers.base import SimWorker, serve  # noqa: E402
+from studio.workers.base import ContactLimits, SimWorker, serve  # noqa: E402
 from studio.workers.urdf_packages import referenced_packages, resolve_uri  # noqa: E402
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "isaac"
 CONVERTER_VERSION = 1
+PHYSX_DT = 1 / 60
 WEB_TEXTURE_MAX = 1024
 USD_SUFFIXES = {".usd", ".usda", ".usdc", ".usdz"}
 AXES = {"X": np.array([1.0, 0, 0]), "Y": np.array([0, 1.0, 0]), "Z": np.array([0, 0, 1.0])}
@@ -100,8 +111,10 @@ def urdf_mass(path: Path) -> float:
 
 
 def convert_urdf(path: Path) -> Path:
-    """USD entry file of a URDF, converted once per URDF and mesh files."""
-    from urdf_usd_converter import Converter, __version__ as conv_version
+    """USD entry file of a URDF, converted once per URDF and mesh files. The converter runs as a subprocess: its
+    USD library (usd-exchange) must not meet Isaac Sim's in this process."""
+    import subprocess
+    from importlib.metadata import version as v
 
     packages = referenced_packages(path)
     files = [path]
@@ -110,7 +123,7 @@ def convert_urdf(path: Path) -> Path:
             files.append(resolve_uri(m.get("filename", ""), path.parent, packages))
         except FileNotFoundError:
             pass
-    h = hashlib.sha1(f"v{CONVERTER_VERSION}:{conv_version}".encode())
+    h = hashlib.sha1(f"v{CONVERTER_VERSION}:{v('urdf-usd-converter')}".encode())
     for f in sorted(set(files)):
         st = f.stat() if f.exists() else None
         h.update(f"{f}:{st.st_size if st else -1}:{st.st_mtime_ns if st else -1}".encode())
@@ -119,16 +132,14 @@ def convert_urdf(path: Path) -> Path:
     if entries:
         return entries[0]
     out.mkdir(parents=True, exist_ok=True)
-    import usdex.core
-
-    usdex.core.activateDiagnosticsDelegate()  # warnings only, as the converter's own command line does
-    usdex.core.setDiagnosticsLevel(usdex.core.DiagnosticsLevel.eWarning)
-    result = Converter(layer_structure=True, scene=False,
-                       ros_packages=[{"name": n, "path": str(p)} for n, p in packages.items()]).convert(str(path),
-                                                                                                         str(out))
-    if not result:
-        raise RuntimeError(f"urdf-usd-converter failed on {path}")
-    return Path(result.path)
+    cmd = [sys.executable, "-m", "urdf_usd_converter", str(path), str(out)]
+    for n, p in packages.items():
+        cmd += ["--package", f"{n}={p}"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    entries = sorted(out.glob("*.usda"))
+    if r.returncode != 0 or not entries:
+        raise RuntimeError(f"urdf-usd-converter failed on {path}: {(r.stderr or r.stdout).strip()[-800:]}")
+    return entries[0]
 
 
 # ---- reading the USD --------------------------------------------------------------------------------------------
@@ -279,6 +290,7 @@ class Robot:
 
     def __init__(self, eid: str, entry: Path, pose: dict, warnings: list):
         self.eid = eid
+        self.entry = entry
         self.stage = Usd.Stage.Open(str(entry))
         stage = self.stage
         self.up_ok = UsdGeom.GetStageUpAxis(stage) == "Z"
@@ -423,18 +435,123 @@ class Robot:
         return out
 
 
-class IsaacWorker(SimWorker):
+class PhysxContacts:
+    """A PhysX copy of the scene for contact queries: every robot link is a kinematic body (joints off), moved by
+    kinematic targets; the floor is a static plane. Contact reports come per pair of collision shapes and only as
+    changes (found, persists, lost), so the current set is kept here and reduced to the deepest contact per body pair.
+    Learned on ANYmal D: teleporting kinematic bodies (set_transforms) stops producing contact events after the first
+    move, kinematic targets do not; a target is reached during the step, so each query runs two steps."""
+
+    def __init__(self, robots: dict, scene_index: dict, ground: bool):
+        import omni.physics.tensors as tensors
+        import omni.physx
+        import omni.usd
+        from pxr import PhysicsSchemaTools, PhysxSchema
+
+        self._decode = PhysicsSchemaTools.intToSdfPath
+        self.sim = omni.physx.get_physx_simulation_interface()
+        self.physx = omni.physx.get_physx_interface()
+        ctx = omni.usd.get_context()
+        if PhysxContacts.attached:
+            self.sim.detach_stage()
+        ctx.new_stage()
+        stage = ctx.get_stage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        scene = UsdPhysics.Scene.Define(stage, "/physicsScene")
+        scene.CreateGravityMagnitudeAttr(0.0)
+        px = PhysxSchema.PhysxSceneAPI.Apply(scene.GetPrim())
+        px.CreateReportKinematicKinematicPairsAttr(True)
+        px.CreateReportKinematicStaticPairsAttr(True)
+        px.CreateEnableGPUDynamicsAttr(False)
+        px.CreateBroadphaseTypeAttr("MBP")
+        self.path_index: dict[str, int] = {}  # Kit prim path -> scene body index
+        patterns, self.robot_paths = [], {}
+        for k, (eid, robot) in enumerate(robots.items()):
+            root = f"/World/r{k}"
+            prim = stage.DefinePrim(root, "Xform")
+            prim.GetReferences().AddReference(str(robot.entry))
+            default = str(robot.stage.GetDefaultPrim().GetPath())
+            for i, body in enumerate(robot.prims):
+                self.path_index[root + str(body.GetPath())[len(default):]] = scene_index[(eid, i)]
+            for p in Usd.PrimRange(prim):
+                if p.HasAPI(UsdPhysics.ArticulationRootAPI):
+                    p.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+                    p.RemoveAPI(PhysxSchema.PhysxArticulationAPI)
+                if p.HasAPI(UsdPhysics.RigidBodyAPI):
+                    UsdPhysics.RigidBodyAPI(p).CreateKinematicEnabledAttr(True)
+                    PhysxSchema.PhysxContactReportAPI.Apply(p).CreateThresholdAttr(0.0)
+                    PhysxSchema.PhysxRigidBodyAPI.Apply(p).CreateSleepThresholdAttr(0.0)
+                if p.IsA(UsdPhysics.Joint):
+                    p.SetActive(False)
+            patterns.append(f"{root}/**")
+        if ground:
+            plane = UsdGeom.Plane.Define(stage, "/World/ground")
+            plane.CreateAxisAttr("Z")
+            UsdPhysics.CollisionAPI.Apply(plane.GetPrim())
+            self.path_index["/World/ground"] = 0
+        self.sim.attach_stage(ctx.get_stage_id())
+        PhysxContacts.attached = True
+        self.physx.start_simulation()
+        self.t = 0.0
+        self.physx.update_simulation(PHYSX_DT, self.t)
+        self.view = tensors.create_simulation_view("numpy", ctx.get_stage_id())
+        self.rb = self.view.create_rigid_body_view(patterns)
+        self.rb_index = [self.path_index.get(p, -1) for p in self.rb.prim_paths]
+        self.indices = np.arange(self.rb.count, dtype=np.uint32)
+        self.state: dict[tuple[int, int], tuple[tuple[int, int], float]] = {}  # collider pair -> (body pair, depth)
+
+    attached = False
+
+    def query(self, world: dict[int, np.ndarray]) -> dict[tuple[int, int], float]:
+        """world: scene body index -> 4x4 pose. Returns {body pair: deepest penetration (m)}."""
+        data = np.zeros((self.rb.count, 7), np.float32)
+        for k, b in enumerate(self.rb_index):
+            t = world.get(b)
+            if t is None:
+                continue
+            r = t[:3, :3] / np.cbrt(np.linalg.det(t[:3, :3]))
+            q = _mat_quat(r)
+            data[k, :3] = t[:3, 3]
+            data[k, 3:] = (q[1], q[2], q[3], q[0])
+        self.rb.set_kinematic_targets(data, self.indices)
+        for _ in range(2):
+            self.t += PHYSX_DT
+            self.physx.update_simulation(PHYSX_DT, self.t)
+            headers, cdata = self.sim.get_contact_report()
+            for h in headers:
+                key = (int(h.collider0), int(h.collider1))
+                if str(h.type).endswith("LOST"):
+                    self.state.pop(key, None)
+                    continue
+                if not h.num_contact_data:
+                    continue
+                a = self.path_index.get(str(self._decode(h.actor0)), -1)
+                b = self.path_index.get(str(self._decode(h.actor1)), -1)
+                sep = min(cdata[h.contact_data_offset + k].separation for k in range(h.num_contact_data))
+                if a >= 0 and b >= 0 and a != b:
+                    self.state[key] = ((min(a, b), max(a, b)), float(-sep))
+        out: dict[tuple[int, int], float] = {}
+        for pair, depth in self.state.values():
+            out[pair] = max(out.get(pair, 0.0), depth)
+        return out
+
+
+class IsaacWorker(SimWorker, ContactLimits):
     simulator = "isaac"
     formats = {"urdf", "usd"}
 
     def __init__(self):
+        self.physx: PhysxContacts | None = None
+        self.body_names: list[str] = []
         self.robots: dict[str, Robot] = {}
         self.scene_bodies: list[tuple[str | None, int]] = []  # scene body index -> (element, robot body index)
         self.highlight: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     def version(self) -> str:
         try:
-            return f"{pkg_version('isaacsim')} (USD reader; urdf-usd-converter {pkg_version('urdf-usd-converter')})"
+            mode = "PhysX" if APP is not None else "USD reader, no PhysX"
+            return f"{pkg_version('isaacsim')} ({mode}; urdf-usd-converter {pkg_version('urdf-usd-converter')})"
         except Exception:
             return "USD reader"
 
@@ -498,7 +615,9 @@ class IsaacWorker(SimWorker):
             if looks["visual"] and looks["default"] == looks["visual"]:
                 warnings.append({"element": eid, "message": "no colours or textures: drawn in default grey"})
             joints = [{"name": j["name"], "type": j["type"], "range": j["range"], "value": j["value"],
-                       "body": offset + j["child"], "axis": j["axis"].tolist()} for j in robot.joints]
+                       "body": offset + j["child"], "axis": (j["f1"][:3, :3] @ j["axis"]).tolist(),  # child frame
+                       "pos": j["f1"][:3, 3].tolist()}
+                      for j in robot.joints]
             roots = [i for i, p in enumerate(robot.parent) if p < 0]
             elements[eid] = {"type": "robot", "asset": el["asset"], "usd": str(entry), "mass": mass,
                              "source_mass": source_mass if source_mass is not None else mass,
@@ -510,12 +629,45 @@ class IsaacWorker(SimWorker):
         for i in range(len(bodies) - 1, 0, -1):
             bodies[i]["subtree_mass"] += bodies[i]["mass"]
             bodies[bodies[i]["parent"]]["subtree_mass"] += bodies[i]["subtree_mass"]
+        self.body_names = [b["name"] for b in bodies]
+        self.physx, self.allowed = None, {}
+        if APP is not None:
+            index = {sb: k for k, sb in enumerate(self.scene_bodies) if sb[0] is not None}
+            self.physx = PhysxContacts(self.robots, index, ground=bool(planes))
+            self.allowed = self._initial_overlaps()
+            note = "PhysX contacts (kinematic copy of the scene); physics stepping arrives with M4"
+        else:
+            note = ("USD reader without PhysX: set accept_eula = true under [simulators.isaac] in studio.toml to "
+                    "start Isaac Sim for the collision check")
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
                 "total_mass": bodies[0]["subtree_mass"], "warnings": warnings,
-                "capabilities": {"collision": False, "physics": False,
-                                 "note": "USD reader: joints posed from the USD joint frames; PhysX (collision, "
-                                         "physics) arrives with M4"}}
+                "capabilities": {"collision": self.physx is not None, "physics": False, "note": note}}
+
+    # ---- contacts (rules in ContactLimits) ---------------------------------------------------------------------
+    def _contacts(self) -> dict[tuple[int, int], float]:
+        world = {eid: r.fk() for eid, r in self.robots.items()}
+        poses = {k: world[eid][i] for k, (eid, i) in enumerate(self.scene_bodies) if eid is not None}
+        return self.physx.query(poses)
+
+    def _joint(self, element: str, name: str) -> dict:
+        return next(j for j in self.robots[element].joints if j["name"] == name)
+
+    def _joint_get(self, element: str, name: str) -> float:
+        return float(self._joint(element, name)["value"])
+
+    def _joint_set(self, element: str, name: str, value: float) -> None:
+        self._joint(element, name)["value"] = float(value)
+
+    def _joint_limits(self, element: str, name: str) -> tuple[float, float]:
+        j = self._joint(element, name)
+        return tuple(j["range"]) if j["range"] else ((-np.pi, np.pi) if j["type"] == "hinge" else (-1.0, 1.0))
+
+    def _body_name(self, b: int) -> str:
+        return self.body_names[b]
+
+    def _element_of_body(self, b: int) -> str | None:
+        return self.scene_bodies[b][0]
 
     def _poses(self) -> dict:
         world = {eid: r.fk() for eid, r in self.robots.items()}
@@ -531,12 +683,14 @@ class IsaacWorker(SimWorker):
         return {"pos": pos, "quat": quat}
 
     def set_joints(self, element: str, joints: dict[str, float], check: bool = False) -> dict:
-        robot = self.robots[element]
-        by_name = {j["name"]: j for j in robot.joints}
-        for name, value in joints.items():
-            by_name[name]["value"] = float(value)
-        return {"poses": self._poses(), "values": {n: by_name[n]["value"] for n in joints}, "limited": {},
-                "collision_checked": False}
+        check = check and self.physx is not None
+        if check:
+            values, limited = self.checked_move(element, joints)
+        else:
+            for n, v in joints.items():
+                self._joint_set(element, n, v)
+            values, limited = {n: float(v) for n, v in joints.items()}, {}
+        return {"poses": self._poses(), "values": values, "limited": limited, "collision_checked": check}
 
     def reset(self) -> dict:
         for r in self.robots.values():
@@ -545,8 +699,9 @@ class IsaacWorker(SimWorker):
         return self._poses()
 
     def free_range(self, element: str, joint: str, steps: int = 180) -> dict:
-        j = next(j for j in self.robots[element].joints if j["name"] == joint)
-        lo, hi = j["range"] or ([-np.pi, np.pi] if j["type"] == "hinge" else [-1.0, 1.0])
+        if self.physx is not None:
+            return self.sweep_range(element, joint, steps)
+        lo, hi = self._joint_limits(element, joint)
         return {"lo": lo, "hi": hi, "limits": [lo, hi], "blocked_lo": [], "blocked_hi": [], "collision_checked": False}
 
     def body_mesh(self, body: int) -> dict:

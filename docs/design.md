@@ -210,15 +210,43 @@ same foot position as MuJoCo after the same joint moves (within 1e-5 m; a test).
 physics) needs Isaac Sim (SimulationApp) and comes with M4; until then the scene's `capabilities` say so and the UI
 greys out the collision check.
 
+### 3.5b Isaac collision check with PhysX
+
+With `accept_eula = true` (and `physx = true`, the default) under `[simulators.isaac]`, the Isaac worker starts Isaac
+Sim headless when it starts (about 9 s), before importing `pxr`, so everything in the worker uses Isaac's own USD; the
+URDF conversion runs as a subprocess for the same reason. PhysX runs a copy of the scene: every robot link a kinematic
+body with contact reports and no sleeping, joints switched off, the floor a static plane. A query moves the links with
+kinematic targets to the poses from the joint frames and runs two steps; the contact reports give the separation per
+pair of collision shapes, kept as a running set (PhysX reports only found / persists / lost) and reduced to the
+deepest contact per link pair. The rules for limiting moves are shared with MuJoCo (`ContactLimits` in
+`studio/workers/base.py`).
+
+Learned while building it:
+- teleporting kinematic bodies (`set_transforms`) produced contact events only for the first move; kinematic targets
+  (`set_kinematic_targets`) work every time;
+- a kinematic target is reached during the step, so the step that sets it still reports the old contacts: two steps;
+- contact reports are per shape pair: ANYmal D's foot has a sphere and the end of the shank cylinder, and keying by
+  link pair let the cylinder's shallow contact hide the sphere's.
+
+Checked against MuJoCo on ANYmal D (a test): without the floor both stop LF_HAA at -0.663 rad on base ↔ LF_HFE_drive
+and give LF_HFE the same free range; with the floor they stop at -0.064 (MuJoCo) and -0.077 (PhysX) rad, about 1 mm
+at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
+
 ### 3.6 Explorer and joints
 
-- Explorer panel: element, body (tree order) and joint dropdowns; clicking a part in the 3D view selects its body.
-  The selection is highlighted: the body's whole rigid part (bodies welded to it: what moves with it) in orange, its
-  frame axes, and the joint axis. Details: mass, centre of mass, inertia, parent, children, world position; joint
-  type, axis, limits, value.
-- Joint inputs: a slider and a number box per selected joint (degrees for hinges), kept in sync with the per-robot
-  joint sliders.
-- Collision check (MuJoCo): a joint move walks its path in 0.02 rad (or m) steps and stops at the last contact-free
+- Two blocks. Explorer: a search box, a type filter (all / robots / links / joints) and one result list (a dropdown:
+  viser has no list box) in tree order, with each joint right above the link it moves. Clicking a part in the 3D view
+  selects its link. Details: the selection's properties; only a joint shows joint controls (slider and number input in
+  degrees, "Free range") and a drag ring. A link offers its joint one click away.
+- The selection is highlighted: the link's whole rigid part (links welded to it: what moves with it) in orange, its
+  frame axes, and the joint axis.
+- Dragging (evaluated): viser cannot drag a mesh itself (meshes only report clicks), but its transform controls can.
+  A selected joint gets a ring (drei pivot control) at the joint, its local x axis on the joint axis, only that ring
+  active, limited to the joint's range; a sliding joint gets an arrow. Each drag update turns the joint through the
+  worker with the collision check; while a check runs, newer drag positions replace the waiting one, so PhysX's slower
+  checks do not queue up. At the end of a drag the ring snaps back onto the joint. Dragging a link to a target pose
+  (inverse kinematics) would be the next step.
+- Collision check (MuJoCo, and Isaac with PhysX): a joint move walks its path in 0.02 rad (or m) steps and stops at the last contact-free
   point (bisection inside the blocked step); the panel says which contact stopped it. "Free range" sweeps a joint to
   each limit and reports the contact-free interval and what blocks it. Rules:
   - a move may not create a contact, or deepen an existing one by more than 2 mm, compared with before the move;

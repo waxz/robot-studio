@@ -1,15 +1,18 @@
-"""The web UI (viser): draws the scene a worker compiled; explore bodies and joints, move joints.
+"""The web UI (viser): draws the scene a worker compiled; explore robots, links and joints; move joints.
 
 The project file is the source of truth (design D7); "Reload project" re-reads it and rebuilds.
-- Explorer: choose an element, a body or a joint (or click a part in the 3D view). The selection is highlighted and its
-  details shown (mass, centre of mass, inertia, parent, children, joint axis and limits, world position).
-- Joints move kinematically (no physics). With "Collision check" on (workers that can: MuJoCo), a move that would
-  create a new contact, or deepen one, stops at the last contact-free point; "Free range" shows the interval a joint
-  can move through.
+Two blocks:
+- Explorer: one list of robots, links and joints in tree order (a joint above the link it moves), with a search box
+  and a type filter. Clicking a part in the 3D view selects its link.
+- Details: the selection's properties. Only a joint shows joint controls: slider, number input, "Free range", and a
+  drag ring in the 3D view aligned with the joint axis.
+Joints move kinematically (no physics). With "Collision check" on (MuJoCo, or Isaac with PhysX), a move that would
+create a new contact, or deepen one, stops at the last contact-free point.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -21,7 +24,7 @@ from studio.project import Project, load_project, worker_payload
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
-NONE = "(none)"
+TYPES = ("All", "Robots", "Links", "Joints")
 
 
 def _node(body_name: str) -> str:
@@ -32,23 +35,13 @@ def _short(name: str) -> str:
     return name.split("/", 1)[-1]
 
 
-def _children(scene: dict, element: str) -> dict[int, list[int]]:
-    out: dict[int, list[int]] = {}
-    for i, b in enumerate(scene["bodies"]):
-        if i and b["element"] == element:
-            out.setdefault(b["parent"], []).append(i)
-    return out
-
-
-def _roots(scene: dict, element: str, children: dict) -> list[int]:
-    bodies = scene["bodies"]
-    return [i for i, b in enumerate(bodies) if i and b["element"] == element
-            and bodies[b["parent"]]["element"] != element]
-
-
 def body_tree(scene: dict, element: str) -> list[tuple[int, int]]:
-    """[(body index, depth)] in tree order."""
-    children = _children(scene, element)
+    """[(body index, depth)] of an element's bodies in tree order."""
+    bodies = scene["bodies"]
+    children: dict[int, list[int]] = {}
+    for i, b in enumerate(bodies):
+        if i and b["element"] == element:
+            children.setdefault(b["parent"], []).append(i)
     out: list[tuple[int, int]] = []
 
     def walk(i: int, depth: int) -> None:
@@ -56,8 +49,9 @@ def body_tree(scene: dict, element: str) -> list[tuple[int, int]]:
         for c in children.get(i, []):
             walk(c, depth + 1)
 
-    for r in _roots(scene, element, children):
-        walk(r, 0)
+    for i, b in enumerate(bodies):
+        if i and b["element"] == element and bodies[b["parent"]]["element"] != element:
+            walk(i, 0)
     return out
 
 
@@ -95,6 +89,48 @@ def _vec(v, digits: int = 4) -> str:
     return "[" + ", ".join(f"{x:.{digits}f}" for x in v) + "]"
 
 
+def _quat_mat(q) -> np.ndarray:
+    w, x, y, z = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def _mat_quat(r: np.ndarray) -> tuple:
+    t = np.trace(r)
+    if t > 0:
+        s = 2 * np.sqrt(t + 1)
+        q = [s / 4, (r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s]
+    else:
+        i = int(np.argmax(np.diag(r)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = 2 * np.sqrt(1 + r[i, i] - r[j, j] - r[k, k])
+        q = [0.0] * 4
+        q[0] = (r[k, j] - r[j, k]) / s
+        q[i + 1], q[j + 1], q[k + 1] = s / 4, (r[j, i] + r[i, j]) / s, (r[k, i] + r[i, k]) / s
+    q = np.asarray(q) / np.linalg.norm(q)
+    return tuple(q if q[0] >= 0 else -q)
+
+
+def axis_frame(axis) -> np.ndarray:
+    """Rotation whose x axis is `axis` (the drag ring turns about local x)."""
+    x = np.asarray(axis, float)
+    x = x / (np.linalg.norm(x) or 1.0)
+    helper = np.array([0, 0, 1.0]) if abs(x[2]) < 0.9 else np.array([0, 1.0, 0])
+    y = np.cross(helper, x)
+    y /= np.linalg.norm(y)
+    return np.column_stack([x, y, np.cross(x, y)])
+
+
+def ring_delta(r_start: np.ndarray, r_now: np.ndarray, p_start: np.ndarray, p_now: np.ndarray, hinge: bool) -> float:
+    """Joint change from a drag of the ring, whose local x axis is the joint axis: the rotation about that axis
+    (hinge), or the displacement along it (slide)."""
+    if hinge:
+        rel = r_start.T @ r_now
+        return float(np.arctan2(rel[2, 1], rel[1, 1]))
+    return float(r_start[:, 0] @ (p_now - p_start))
+
+
 class StudioApp:
     def __init__(self, cfg: AppConfig, project: Project, project_path: Path | None = None,
                  host: str | None = None, port: int | None = None, verbose: bool = True):
@@ -111,15 +147,21 @@ class StudioApp:
         self.meshes: dict[str, list] = {"visual": [], "collision": []}
         self.q: dict[tuple[str, str], float] = {}  # (element, joint) -> value (rad or m)
         self.joint_info: dict[tuple[str, str], dict] = {}
-        self.widgets: dict[tuple[str, str], list] = {}  # (element, joint) -> slider/number handles (display units)
-        self.sel_body: int | None = None
-        self.sel_joint: tuple[str, str] | None = None
-        self.free: dict[tuple[str, str], dict] = {}  # last free-range result per joint
-        self.last_limit: str = ""
+        self.widgets: dict[tuple[str, str], list] = {}  # (element, joint) -> slider/number (display units)
+        self.sel: tuple | None = None  # ("robot", eid) | ("link", body index) | ("joint", (eid, name))
+        self.free: dict[tuple[str, str], dict] = {}
+        self.last_limit = ""
         self._highlight_nodes: list = []
         self._body_meshes: dict[int, dict] = {}
         self._syncing = False
-        self._gui: list = []  # handles removed on rebuild
+        self._gui: list = []
+        self._results: list = []
+        self._editor: list = []
+        self._ring = None
+        self._drag = None  # (q at drag start, ring rotation at drag start)
+        self._move_lock = threading.Lock()
+        self._pending: tuple | None = None
+        self.type_filter = "All"
         self._static_gui()
 
     # ---- lifecycle ----------------------------------------------------------------------------------------------
@@ -163,9 +205,9 @@ class StudioApp:
             return
         self.scene = reply["scene"]
         self.poses = self.scene["poses"]
-        self.sel_body, self.sel_joint, self.free, self.last_limit = None, None, {}, ""
+        self.sel, self.free, self.last_limit = None, {}, ""
         self._body_meshes.clear()
-        self._highlight_nodes = []
+        self._highlight_nodes, self._ring = [], None
         self.q, self.joint_info = {}, {}
         for eid, e in self.scene["elements"].items():
             for j in e.get("joints", []):
@@ -209,7 +251,6 @@ class StudioApp:
             sc.add_grid(f"/ground/{p['element'] or 'plane'}", width=20, height=20, cell_size=0.5, section_size=1.0,
                         plane_color=(225, 228, 232), plane_opacity=1.0, shadow_opacity=0.3,
                         position=tuple(p["pos"]), wxyz=tuple(p["quat"]))
-
         has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
         pos, quat = scene["poses"]["pos"], scene["poses"]["quat"]
         for i, b in enumerate(scene["bodies"]):
@@ -217,11 +258,10 @@ class StudioApp:
                                           position=tuple(pos[i]), wxyz=tuple(quat[i]))
         for k, m in enumerate(scene["meshes"]):
             b = scene["bodies"][m["body"]]
-            # collision geometry is shown only for elements that have no separate visual geometry
             visible = m["kind"] == "visual" or b["element"] not in has_visual
             h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=visible)
             if b["element"] is not None:
-                h.on_click(lambda _e, _b=m["body"]: self.select_body(_b))
+                h.on_click(lambda _e, _b=m["body"]: self.select(("link", _b)))
             self.meshes[m["kind"]].append(h)
 
     def set_poses(self, poses: dict) -> None:
@@ -230,13 +270,16 @@ class StudioApp:
             for i, f in self.frames.items():
                 f.position = tuple(poses["pos"][i])
                 f.wxyz = tuple(poses["quat"][i])
+        if self._drag is None:
+            self._place_ring()
 
     # ---- joints ----------------------------------------------------------------------------------------------------
     def move_joint(self, element: str, joint: str, value: float) -> dict:
-        """Move one joint (worker units); with the collision check, it may stop early. Returns the worker reply."""
+        """Move one joint (worker units); with the collision check it may stop early. Returns the worker reply."""
         check = bool(self.cb_check.value) and self.can_collide
-        reply = self.worker.request({"op": "set_joints", "element": element, "joints": {joint: float(value)},
-                                     "check": check})
+        with self._move_lock:
+            reply = self.worker.request({"op": "set_joints", "element": element, "joints": {joint: float(value)},
+                                         "check": check})
         self.set_poses(reply["poses"])
         reached = float(reply.get("values", {}).get(joint, value))
         self.q[(element, joint)] = reached
@@ -252,74 +295,138 @@ class StudioApp:
         self._update_details()
         return reply
 
+    def _move_latest(self, element: str, joint: str, value: float) -> None:
+        """For drags: a move while another is being checked replaces the waiting one (no queue of stale moves)."""
+        self._pending = (element, joint, value)
+        if not self._move_lock.acquire(blocking=False):
+            return
+        self._move_lock.release()
+        while self._pending is not None:
+            element, joint, value = self._pending
+            self._pending = None
+            self.move_joint(element, joint, value)
+
     def _sync_widgets(self, element: str, joint: str) -> None:
         k, _ = _unit(self.joint_info[(element, joint)]["type"])
         self._syncing = True
         try:
             for h in self.widgets.get((element, joint), []):
-                h.value = round(self.q[(element, joint)] * k, 4)
+                h.value = round(self.q[(element, joint)] * k, 3)
         finally:
             self._syncing = False
 
-    def _joint_widget(self, label: str, element: str, joint: str, number: bool = False):
+    def _limits(self, element: str, joint: str) -> tuple[float, float]:
+        j = self.joint_info[(element, joint)]
+        lo, hi = j["range"] or ((-np.pi, np.pi) if j["type"] == "hinge" else (-1.0, 1.0))
+        return max(lo, -2 * np.pi), min(hi, 2 * np.pi)  # "unlimited" ranges like +-9.4 rad
+
+    def _joint_widget(self, element: str, joint: str, number: bool = False):
         j = self.joint_info[(element, joint)]
         k, u = _unit(j["type"])
-        lo, hi = j["range"] or ((-np.pi, np.pi) if j["type"] == "hinge" else (-1.0, 1.0))
-        lo, hi = max(lo, -2 * np.pi), min(hi, 2 * np.pi)  # "unlimited" ranges like +-9.4 rad
+        lo, hi = self._limits(element, joint)
         value = round(float(np.clip(self.q[(element, joint)], lo, hi)) * k, 3)
+        step = 0.1 if j["type"] == "hinge" else 0.001
         if number:
-            h = self.server.gui.add_number(f"{label} ({u.strip()})", value, min=lo * k, max=hi * k,
-                                           step=0.1 if j["type"] == "hinge" else 0.001)
+            h = self.server.gui.add_number(f"Value ({u.strip()})", value, min=round(lo * k, 3), max=round(hi * k, 3),
+                                           step=step)
         else:
-            h = self.server.gui.add_slider(f"{label}", min=round(lo * k, 3), max=round(hi * k, 3),
-                                           step=0.1 if j["type"] == "hinge" else 0.001, initial_value=round(value, 3))
+            h = self.server.gui.add_slider("Angle" if j["type"] == "hinge" else "Position", min=round(lo * k, 3),
+                                           max=round(hi * k, 3), step=step, initial_value=value)
         self.widgets.setdefault((element, joint), []).append(h)
 
         @h.on_update
         def _(event, _e=element, _j=joint, _k=k):
-            if self._syncing:
-                return
-            self.move_joint(_e, _j, float(event.target.value) / _k)
+            if not self._syncing:
+                self.move_joint(_e, _j, float(event.target.value) / _k)
         return h
 
-    # ---- selection -------------------------------------------------------------------------------------------------
-    def select_body(self, body: int | None) -> None:
-        """Select a body (from the 3D view or the explorer); its joint, if it has one, is selected with it."""
-        if not self.scene:
+    # ---- drag ring -------------------------------------------------------------------------------------------------
+    def _joint_world(self, key: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
+        """(position, rotation whose x axis is the joint axis) in the world, at the current pose."""
+        j = self.joint_info[key]
+        r_body = _quat_mat(self.poses["quat"][j["body"]])
+        p = np.asarray(self.poses["pos"][j["body"]], float) + r_body @ np.asarray(j.get("pos", [0, 0, 0]), float)
+        return p, axis_frame(r_body @ np.asarray(j["axis"], float))
+
+    def _place_ring(self) -> None:
+        if self._ring is None or self.sel is None or self.sel[0] != "joint":
             return
-        self.sel_body = body
-        self.sel_joint = None
-        if body is not None:
-            b = self.scene["bodies"][body]
-            joints = [(b["element"], _short(j)) for j in b["joints"] if (b["element"], _short(j)) in self.q]
-            self.sel_joint = joints[0] if joints else None
-            self._syncing = True
+        p, r = self._joint_world(self.sel[1])
+        self._ring.position, self._ring.wxyz = tuple(p), _mat_quat(r)
+
+    def _make_ring(self) -> None:
+        if self._ring is not None:
+            self._ring.remove()
+            self._ring = None
+        if self.sel is None or self.sel[0] != "joint" or not self.cb_ring.value:
+            return
+        key = self.sel[1]
+        j = self.joint_info[key]
+        lo, hi = self._limits(*key)
+        q0 = self.q[key]
+        p, r = self._joint_world(key)
+        hinge = j["type"] == "hinge"
+        # hinge: one ring about local x (active y and z); slide: one arrow along local x
+        ring = self.server.scene.add_transform_controls(
+            "/joint_ring", scale=0.25, active_axes=(False, True, True) if hinge else (True, False, False),
+            disable_axes=hinge, disable_sliders=True, disable_rotations=not hinge, depth_test=False,
+            rotation_limits=((lo - q0, hi - q0), (-1000.0, 1000.0), (-1000.0, 1000.0)),
+            translation_limits=((lo - q0, hi - q0), (-1e3, 1e3), (-1e3, 1e3)),
+            position=tuple(p), wxyz=_mat_quat(r))
+        self._ring = ring
+
+        @ring.on_update
+        def _(event):
+            phase = getattr(event, "phase", "update")  # viser >= 1.1: one callback, phases start / update / end
+            if phase == "start":
+                self._drag = (self.q[key], _quat_mat(ring.wxyz), np.asarray(ring.position, float))
+                return
+            if phase == "end":
+                self._drag = None
+                self._make_ring()  # back on the joint, with limits from the reached value
+                return
+            if self._drag is None:
+                return
+            q_start, r_start, p_start = self._drag
+            delta = ring_delta(r_start, _quat_mat(ring.wxyz), p_start, np.asarray(ring.position, float), hinge)
+            self._move_latest(key[0], key[1], float(np.clip(q_start + delta, lo, hi)))
+
+    # ---- selection -------------------------------------------------------------------------------------------------
+    def select(self, sel: tuple | None) -> None:
+        self.sel = sel
+        self.last_limit = ""
+        if sel is not None and hasattr(self, "results") and sel not in getattr(self, "_sel_label", {}):
+            self._syncing = True  # selected elsewhere (3D view) but filtered out: show everything again
             try:
-                if self.dd_element.value != b["element"]:
-                    self.dd_element.value = b["element"]
-                    self._fill_explorer(b["element"])
-                self.dd_body.value = self._body_label(body)
-                self.dd_joint.value = self.sel_joint[1] if self.sel_joint else NONE
+                self.search.value, self.type_filter = "", "All"
             finally:
                 self._syncing = False
-        self._rebuild_joint_editor()
+        self._render_results()
+        self._rebuild_editor()
         self._highlight()
         self._update_details()
+        self._make_ring()
+
+    # compatibility helpers (tests, tools)
+    def select_body(self, body: int | None) -> None:
+        self.select(None if body is None else ("link", body))
 
     def select_joint(self, element: str, joint: str | None) -> None:
-        if joint is None or (element, joint) not in self.joint_info:
-            self.sel_joint = None
-        else:
-            self.sel_joint = (element, joint)
-            self.sel_body = self.joint_info[(element, joint)]["body"]
-            self._syncing = True
-            try:
-                self.dd_body.value = self._body_label(self.sel_body)
-            finally:
-                self._syncing = False
-        self._rebuild_joint_editor()
-        self._highlight()
-        self._update_details()
+        self.select(None if joint is None else ("joint", (element, joint)))
+
+    @property
+    def sel_body(self) -> int | None:
+        if self.sel is None:
+            return None
+        if self.sel[0] == "link":
+            return self.sel[1]
+        if self.sel[0] == "joint":
+            return self.joint_info[self.sel[1]]["body"]
+        return self.scene["elements"][self.sel[1]].get("root_body")
+
+    @property
+    def sel_joint(self) -> tuple[str, str] | None:
+        return self.sel[1] if self.sel and self.sel[0] == "joint" else None
 
     def _highlight(self) -> None:
         for h in self._highlight_nodes:
@@ -327,121 +434,169 @@ class StudioApp:
         self._highlight_nodes = []
         for f in self.frames.values():
             f.show_axes = self.cb_frames.value
-        if self.sel_body is None:
+        body = self.sel_body
+        if body is None or (self.sel and self.sel[0] == "robot"):
             return
-        b = self.scene["bodies"][self.sel_body]
-        if self.sel_body not in self._body_meshes:
+        b = self.scene["bodies"][body]
+        if body not in self._body_meshes:
             try:
-                self._body_meshes[self.sel_body] = self.worker.request({"op": "body_mesh", "body": self.sel_body})
+                self._body_meshes[body] = self.worker.request({"op": "body_mesh", "body": body})
             except WorkerError:
-                self._body_meshes[self.sel_body] = {"vertices": np.zeros((0, 3)), "faces": np.zeros((0, 3), int)}
-        mesh = self._body_meshes[self.sel_body]
+                self._body_meshes[body] = {"vertices": np.zeros((0, 3)), "faces": np.zeros((0, 3), int)}
+        mesh = self._body_meshes[body]
         sc = self.server.scene
         if len(mesh["faces"]):
             h = sc.add_mesh_simple(f"{_node(b['name'])}/highlight", mesh["vertices"], mesh["faces"], color=HIGHLIGHT,
                                    opacity=0.55, scale=1.01, cast_shadow=False, receive_shadow=False)
-            h.on_click(lambda _e, _b=self.sel_body: self.select_body(_b))
+            h.on_click(lambda _e, _b=body: self.select(("link", _b)))
             self._highlight_nodes.append(h)
-        self.frames[self.sel_body].show_axes = True
+        self.frames[body].show_axes = True
         if self.sel_joint is not None:
             j = self.joint_info[self.sel_joint]
             axis = np.asarray(j["axis"], float)
             axis = axis / (np.linalg.norm(axis) or 1.0)
-            pts = np.array([[-0.18 * axis, 0.18 * axis]], np.float32)
-            self._highlight_nodes.append(sc.add_line_segments(
-                f"{_node(self.scene['bodies'][j['body']]['name'])}/joint_axis", pts, (230, 40, 200), thickness=0.008))
+            c = np.asarray(j.get("pos", [0, 0, 0]), float)
+            pts = np.array([[c - 0.18 * axis, c + 0.18 * axis]], np.float32)
+            self._highlight_nodes.append(sc.add_line_segments(f"{_node(b['name'])}/joint_axis", pts, (230, 40, 200),
+                                                              thickness=0.008))
 
-    def _body_label(self, body: int) -> str:
-        return self._labels.get(body, NONE)
+    # ---- explorer --------------------------------------------------------------------------------------------------
+    def entries(self) -> list[tuple[tuple, str, str]]:
+        """Every robot, link and joint in tree order: (selection, label, search text). A joint comes right above the
+        link it moves."""
+        out = []
+        if not self.scene:
+            return out
+        robots = [eid for eid, e in self.scene["elements"].items() if e["type"] == "robot"]
+        for eid in robots:
+            out.append((("robot", eid), f"◆ {eid}", eid.lower()))
+            for i, depth in body_tree(self.scene, eid):
+                b = self.scene["bodies"][i]
+                pad = "· " * depth
+                for jn in b["joints"]:
+                    key = (eid, _short(jn))
+                    if key in self.joint_info:
+                        jt = self.joint_info[key]["type"]
+                        out.append((("joint", key), f"{pad}⟳ {key[1]}  ({jt})", f"{eid}/{key[1]}".lower()))
+                out.append((("link", i), f"{pad}▣ {_short(b['name'])}", b["name"].lower()))
+        return out
 
-    def _fill_explorer(self, element: str | None) -> None:
-        self._labels: dict[int, str] = {}
-        self._label_body: dict[str, int] = {}
-        options = [NONE]
-        if element and element in self.scene["elements"]:
-            for i, depth in body_tree(self.scene, element):
-                label = "· " * depth + _short(self.scene["bodies"][i]["name"])
-                while label in self._label_body:
-                    label += " "
-                self._labels[i], self._label_body[label] = label, i
-                options.append(label)
-        self.dd_body.options = options
-        self.dd_body.value = NONE
-        joints = [j["name"] for j in self.scene["elements"].get(element, {}).get("joints", [])
-                  if j["type"] in ("hinge", "slide")] if element else []
-        self.dd_joint.options = [NONE] + joints
-        self.dd_joint.value = NONE
-
-    def _rebuild_joint_editor(self) -> None:
-        for h in getattr(self, "_editor", []):
-            h.remove()
-        for key in list(self.widgets):  # drop the editor's handles from the sync lists
-            self.widgets[key] = [h for h in self.widgets[key] if h not in getattr(self, "_editor", [])]
-        self._editor = []
-        if self.sel_joint is None:
+    def _render_results(self) -> None:
+        """Fill the result list (a dropdown: viser has no list box) with the entries matching search and type."""
+        if not hasattr(self, "results"):
             return
-        eid, name = self.sel_joint
-        with self.explorer:
-            self._editor.append(self._joint_widget(f"{name}", eid, name))
-            self._editor.append(self._joint_widget(f"{name}", eid, name, number=True))
-            free_btn = self.server.gui.add_button("Free range", hint="sweep this joint to each limit; stop at the "
-                                                  "first new contact (other joints fixed)",
-                                                  disabled=not self.can_collide)
-            self._editor.append(free_btn)
+        kind = {"All": None, "Robots": "robot", "Links": "link", "Joints": "joint"}[self.type_filter]
+        text = self.search.value.strip().lower()
+        matches = [e for e in self.entries() if (kind is None or e[0][0] == kind) and (not text or text in e[2])]
+        if text or kind:  # a flat list when searching or filtering
+            matches = [(sel, label.replace("· ", ""), t) for sel, label, t in matches]
+        self._label_sel, self._sel_label = {}, {}
+        options = [self.NOTHING]
+        for sel, label, _ in matches:
+            while label in self._label_sel:  # labels must be unique in a dropdown
+                label += " "
+            self._label_sel[label], self._sel_label[sel] = sel, label
+            options.append(label)
+        self._syncing = True
+        try:
+            self.results.options = options
+            self.results.value = self._sel_label.get(self.sel, self.NOTHING)
+        finally:
+            self._syncing = False
+        self.count.content = f"<small>{len(matches)} of {len(self.entries())} · showing {self.type_filter.lower()}</small>"
 
-            @free_btn.on_click
-            def _(_e, _eid=eid, _name=name):
-                self.free[(_eid, _name)] = self.worker.request({"op": "free_range", "element": _eid, "joint": _name})
-                self._update_details()
+    NOTHING = "(select)"
+
+    def _rebuild_editor(self) -> None:
+        for h in self._editor:
+            h.remove()
+        for key in list(self.widgets):
+            self.widgets[key] = [h for h in self.widgets[key] if h not in self._editor]
+        self._editor = []
+        if not hasattr(self, "details_box"):
+            return
+        gui = self.server.gui
+        with self.details_box:
+            if self.sel and self.sel[0] == "joint":
+                eid, name = self.sel[1]
+                self._editor.append(self._joint_widget(eid, name))
+                self._editor.append(self._joint_widget(eid, name, number=True))
+                free_btn = gui.add_button("Free range", disabled=not self.can_collide,
+                                          hint="sweep the joint to each limit; stop at the first new contact")
+                self._editor.append(free_btn)
+
+                @free_btn.on_click
+                def _(_e, _key=(eid, name)):
+                    self.free[_key] = self.worker.request({"op": "free_range", "element": _key[0], "joint": _key[1]})
+                    self._update_details()
+            elif self.sel and self.sel[0] == "link":
+                b = self.scene["bodies"][self.sel[1]]
+                for jn in b["joints"]:  # a link's joint is one click away
+                    key = (b["element"], _short(jn))
+                    if key in self.joint_info:
+                        btn = gui.add_button(f"Joint {key[1]}")
+                        btn.on_click(lambda _e, _k=key: self.select(("joint", _k)))
+                        self._editor.append(btn)
 
     def _update_details(self) -> None:
         if not self.scene or not hasattr(self, "details"):
             return
         lines = []
-        if self.sel_body is not None:
-            sb = self.scene["bodies"]
-            b = sb[self.sel_body]
-            children = [_short(sb[i]["name"]) for i, c in enumerate(sb) if i and c["parent"] == self.sel_body]
-            parent = sb[b["parent"]]["name"] or "world"
-            pos = self.poses["pos"][self.sel_body] if self.poses else [0, 0, 0]
-            lines += [f"**Body `{_short(b['name'])}`** · {b['element']}",
+        sb = self.scene["bodies"]
+        if self.sel and self.sel[0] == "robot":
+            e = self.scene["elements"][self.sel[1]]
+            lk = e.get("looks") or {}
+            lines += [f"**Robot `{self.sel[1]}`** · {e['mass']:.3f} kg",
+                      f"- {e['nbody']} links · {len(e['joints'])} joints · nq {e['nq']} · nv {e['nv']} · "
+                      f"{e['nu']} actuators",
+                      f"- visual geoms {lk.get('visual', 0)}: {lk.get('textured', 0)} textured, "
+                      f"{lk.get('colored', 0)} coloured, {lk.get('default', 0)} default grey",
+                      f"- <small>{e['asset']}</small>"]
+        elif self.sel and self.sel[0] == "link":
+            b = sb[self.sel[1]]
+            children = [_short(sb[i]["name"]) for i, c in enumerate(sb) if i and c["parent"] == self.sel[1]]
+            pos = self.poses["pos"][self.sel[1]] if self.poses else [0, 0, 0]
+            lines += [f"**Link `{_short(b['name'])}`** · {b['element']}",
                       f"- mass {b['mass']:.4f} kg (with children {b['subtree_mass']:.4f} kg)",
-                      f"- centre of mass {_vec(b.get('com', [0, 0, 0]))} m, inertia {_vec(b.get('inertia', [0, 0, 0]), 5)}"
-                      f" kg·m² (body frame)",
-                      f"- parent `{_short(parent)}`"
+                      f"- centre of mass {_vec(b.get('com', [0, 0, 0]))} m",
+                      f"- inertia {_vec(b.get('inertia', [0, 0, 0]), 5)} kg·m² (body frame)",
+                      f"- parent `{_short(sb[b['parent']]['name'] or 'world')}`"
                       + (f" · children {', '.join(f'`{c}`' for c in children)}" if children else ""),
                       f"- world position {_vec(pos, 3)} m"]
-        if self.sel_joint is not None:
-            eid, name = self.sel_joint
-            j = self.joint_info[self.sel_joint]
+        elif self.sel and self.sel[0] == "joint":
+            eid, name = self.sel[1]
+            j = self.joint_info[self.sel[1]]
             rng = j["range"]
-            lines += ["", f"**Joint `{name}`** · {j['type']}",
-                      f"- axis {_vec(j['axis'], 3)} in `{_short(self.scene['bodies'][j['body']]['name'])}`'s frame",
+            lines += [f"**Joint `{name}`** · {j['type']} · {eid}",
+                      f"- moves `{_short(sb[j['body']]['name'])}` (parent `{_short(sb[sb[j['body']]['parent']]['name'] or 'world')}`)",
+                      f"- axis {_vec(j['axis'], 3)} in the moved link's frame",
                       f"- limits {_fmt(rng[0], j['type'])} … {_fmt(rng[1], j['type'])}" if rng else "- no limits",
-                      f"- value {_fmt(self.q[self.sel_joint], j['type'])}"]
-            fr = self.free.get(self.sel_joint)
+                      f"- value {_fmt(self.q[self.sel[1]], j['type'])}"]
+            fr = self.free.get(self.sel[1])
             if fr:
                 def why(pairs):
                     return "limit" if not pairs else ", ".join(f"{_short(a)} ↔ {_short(b)}" for a, b in pairs)
                 lines.append(f"- contact-free {_fmt(fr['lo'], j['type'])} ({why(fr['blocked_lo'])}) … "
                              f"{_fmt(fr['hi'], j['type'])} ({why(fr['blocked_hi'])})")
-        if self.last_limit:
-            lines += ["", f"⚠ {self.last_limit}"]
-        if not self.can_collide and self.scene:
-            lines += ["", f"<small>No collision check: {self.scene.get('capabilities', {}).get('note', '')}</small>"]
-        self.details.content = "\n".join(lines) or "Select a body or joint, or click a part in the 3D view."
+            if self.last_limit:
+                lines += [f"- ⚠ {self.last_limit}"]
+            if not self.can_collide:
+                lines += [f"- <small>no collision check: {self.scene.get('capabilities', {}).get('note', '')}</small>"]
+        self.details.content = "\n".join(lines) or "Select a robot, link or joint (or click a part in the 3D view)."
 
     # ---- GUI -----------------------------------------------------------------------------------------------------
     def _static_gui(self) -> None:
         gui = self.server.gui
         gui.configure_theme(control_width="medium", show_share_button=False)
         self.header = gui.add_markdown("**Robot Studio**")
-        with gui.add_folder("Scene"):
+        with gui.add_folder("Scene", expand_by_default=False):
             self.cb_visual = gui.add_checkbox("Visual geometry", True)
             self.cb_collision = gui.add_checkbox("Collision geometry", False)
-            self.cb_frames = gui.add_checkbox("Body frames", False)
+            self.cb_frames = gui.add_checkbox("Link frames", False)
             self.cb_check = gui.add_checkbox("Collision check", True,
                                              hint="joint moves stop at the last contact-free point")
+            self.cb_ring = gui.add_checkbox("Drag ring", True, hint="a ring on the selected joint: drag it to turn "
+                                                                    "the joint (an arrow for sliding joints)")
             reload_btn = gui.add_button("Reload project", hint="re-read the project file and rebuild the scene",
                                         disabled=self.project_path is None)
             reset_btn = gui.add_button("Reset joints")
@@ -460,6 +615,10 @@ class StudioApp:
         def _(_):
             self._highlight()
 
+        @self.cb_ring.on_update
+        def _(_):
+            self._make_ring()
+
         @reload_btn.on_click
         def _(_):
             self.reload()
@@ -477,11 +636,14 @@ class StudioApp:
                 self._update_details()
 
     def _clear_gui(self) -> None:
-        for h in self._gui:
+        for h in self._results + self._editor + self._gui:
             h.remove()
-        self._gui = []
+        self._gui, self._results, self._editor = [], [], []
         self.widgets = {}
-        self._editor = []
+        if self._ring is not None:
+            self._ring = None
+        for attr in ("results", "details_box", "details"):
+            self.__dict__.pop(attr, None)
 
     def _show_error(self, message: str, detail: str = "") -> None:
         self._clear_gui()
@@ -497,66 +659,43 @@ class StudioApp:
         self.header.content = (f"**{self.project.name}** · {scene['simulator']} {scene['version']}  \n"
                                f"<small>{src}</small>")
         self.cb_check.disabled = not self.can_collide
-        if not self.can_collide:
-            self.cb_check.value = False
-        mass = gui.add_folder("Mass")
-        with mass:
+        self.cb_check.value = self.can_collide
+        info = gui.add_folder("Mass and warnings", expand_by_default=False)
+        with info:
             gui.add_markdown(mass_markdown(scene))
-        self._gui.append(mass)
-        if scene["warnings"]:
-            warn = gui.add_folder(f"Warnings ({len(scene['warnings'])})", expand_by_default=False)
-            with warn:
+            if scene["warnings"]:
                 gui.add_markdown("\n".join(f"- {'**' + w['element'] + '**: ' if w['element'] else ''}{w['message']}"
                                            for w in scene["warnings"]))
-            self._gui.append(warn)
+        self._gui.append(info)
 
-        robots = [eid for eid, e in scene["elements"].items() if e["type"] == "robot"]
-        self.explorer = gui.add_folder("Explorer")
-        self._gui.append(self.explorer)
-        with self.explorer:
-            self.dd_element = gui.add_dropdown("Element", robots or [NONE],
-                                               initial_value=robots[0] if robots else NONE)
-            self.dd_body = gui.add_dropdown("Body", [NONE])
-            self.dd_joint = gui.add_dropdown("Joint", [NONE])
+        explorer = gui.add_folder("Explorer")
+        self._gui.append(explorer)
+        with explorer:
+            self.search = gui.add_text("Search", "", hint="part of a robot, link or joint name")
+            self.filter = gui.add_button_group("Type", TYPES)
+            self.results = gui.add_dropdown("Item", [self.NOTHING], hint="robots, links and joints in tree order; a "
+                                                                         "joint sits above the link it moves")
+            self.count = gui.add_markdown("")
+        details = gui.add_folder("Details")
+        self._gui.append(details)
+        with details:
             self.details = gui.add_markdown("")
-        self._fill_explorer(robots[0] if robots else None)
+        self.details_box = details  # joint controls are appended below the properties
 
-        @self.dd_element.on_update
+        @self.search.on_update
         def _(_):
-            if self._syncing:
-                return
-            self._fill_explorer(self.dd_element.value)
-            self.select_body(None)
-            self.select_joint(self.dd_element.value, None)
+            if not self._syncing:
+                self._render_results()
 
-        @self.dd_body.on_update
+        @self.filter.on_click
+        def _(event):
+            self.type_filter = event.target.value
+            self._render_results()
+
+        @self.results.on_update
         def _(_):
-            if self._syncing:
-                return
-            self.select_body(self._label_body.get(self.dd_body.value))
+            if not self._syncing and self.results.value in self._label_sel:
+                self.select(self._label_sel[self.results.value])
 
-        @self.dd_joint.on_update
-        def _(_):
-            if self._syncing:
-                return
-            value = self.dd_joint.value
-            self.select_joint(self.dd_element.value, None if value == NONE else value)
-
-        for eid in robots:
-            e = scene["elements"][eid]
-            folder = gui.add_folder(f"Robot: {eid}", expand_by_default=False)
-            self._gui.append(folder)
-            with folder:
-                lk = e.get("looks") or {}
-                gui.add_markdown(f"{e['nbody']} bodies · {len(e['joints'])} joints · nq {e['nq']} · nv {e['nv']} · "
-                                 f"{e['nu']} actuators  \n"
-                                 f"visual geoms {lk.get('visual', 0)}: {lk.get('textured', 0)} textured, "
-                                 f"{lk.get('colored', 0)} coloured, {lk.get('default', 0)} default grey  \n"
-                                 f"<small>{e['asset']}</small>")
-                with gui.add_folder("Joints", expand_by_default=False):
-                    for j in e["joints"]:
-                        if (eid, j["name"]) in self.joint_info:
-                            self._joint_widget(j["name"], eid, j["name"])
-                with gui.add_folder("Body tree", expand_by_default=False):
-                    gui.add_markdown(body_tree_markdown(scene, eid))
+        self._render_results()
         self._update_details()

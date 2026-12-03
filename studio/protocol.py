@@ -35,7 +35,7 @@ SCENE:
     warnings: list of {"element": id or None, "message": str}
     capabilities: {"collision": bool, "physics": bool, "note": str}
 JOINT: {"name", "type": "free" | "ball" | "slide" | "hinge", "range": [lo, hi] or None, "value": float or None,
-        "body": index of the body it moves, "axis": [3] in that body's frame}
+        "body": index of the body it moves, "axis": [3] and "pos": [3] of the joint in that body's frame}
 PAIR: [body name, body name] of a contact
 POSES: {"pos": float32 [nbody, 3], "quat": float32 [nbody, 4] (w, x, y, z)}, world frame, Z up
 """

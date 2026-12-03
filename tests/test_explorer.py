@@ -111,10 +111,21 @@ def test_explorer_selection_and_joint_move():
         app.start()
         shank = _body(app.scene, "LF_SHANK")
         app.select_body(shank)  # as a click in the 3D view does
-        assert app.sel_joint == ("anymal", "LF_KFE")
-        assert app._highlight_nodes, "nothing highlighted"
-        assert "Body `LF_SHANK`" in app.details.content and "Joint `LF_KFE`" in app.details.content
+        assert app.sel == ("link", shank) and app._highlight_nodes, "nothing highlighted"
+        assert "Link `LF_SHANK`" in app.details.content and ("anymal", "LF_KFE") not in app.widgets  # no joint controls
+        # the explorer: one list, search and type filter
+        assert app.results.value == "▣ LF_SHANK" or app.results.value.strip().endswith("LF_SHANK")
+        app.search.value = "kfe"
+        app._render_results()
+        labels = app.results.options[1:]
+        assert any("LF_KFE" in label for label in labels) and all("SHANK" not in label for label in labels)
+        app.type_filter = "Links"
+        app.search.value = "lf_shank"
+        app._render_results()
+        assert app.results.options[1:] == ("▣ LF_SHANK", "▣ LF_shank_fixed")  # any case
         app.select_joint("anymal", "LF_HAA")
+        assert "Joint `LF_HAA`" in app.details.content and len(app.widgets[("anymal", "LF_HAA")]) == 2
+        assert app._ring is not None  # the drag ring sits on the joint
         app.move_joint("anymal", "LF_HAA", -0.78)  # collision check is on by default
         assert app.q[("anymal", "LF_HAA")] > -0.70
         assert "stopped" in app.details.content and "base" in app.details.content
@@ -136,9 +147,51 @@ def test_app_with_isaac():
         app.start()
         assert app.scene is not None and app.scene["simulator"] == "isaac"
         assert not app.can_collide and app.cb_check.disabled
-        app.select_body(_body(app.scene, "LF_SHANK"))
-        assert app.sel_joint == ("anymal", "LF_KFE")
+        app.select_joint("anymal", "LF_KFE")
         app.move_joint("anymal", "LF_KFE", -1.0)
         assert app.q[("anymal", "LF_KFE")] == pytest.approx(-1.0)
     finally:
         app.close()
+
+
+@pytest.fixture(scope="module")
+def isaac_physx():
+    env = {"STUDIO_ISAAC_PHYSX": "1", "OMNI_KIT_ACCEPT_EULA": "YES"}
+    with WorkerClient("isaac", ISAAC_PY, start_timeout=900, env=env) as w:
+        yield w
+
+
+@needs_isaac
+@needs_mujoco
+def test_physx_and_mujoco_agree_on_collision_limits(isaac_physx, mujoco):
+    """Same rules (ContactLimits), two contact engines: the stop point and the blocking pair agree."""
+    results = {}
+    for name, w in (("mujoco", mujoco[0]), ("physx", isaac_physx)):
+        scene = _build(w, floor=False)
+        assert scene["capabilities"]["collision"], name
+        r = w.request({"op": "set_joints", "element": "anymal", "joints": {"LF_HAA": -0.78}, "check": True})
+        results[name] = (r["values"]["LF_HAA"], [sorted(p) for p in r["limited"]["LF_HAA"]["contacts"]])
+        _build(w)  # with the floor
+        r = w.request({"op": "set_joints", "element": "anymal", "joints": {"LF_HAA": -0.78}, "check": True})
+        results[name + "_floor"] = r["values"]["LF_HAA"]
+    assert results["physx"][0] == pytest.approx(results["mujoco"][0], abs=0.005)
+    assert results["physx"][1] == results["mujoco"][1] == [["anymal/LF_HFE_drive", "anymal/base"]]
+    assert results["physx_floor"] == pytest.approx(results["mujoco_floor"], abs=0.02)  # about 1 mm at the foot
+
+
+def test_drag_ring_maps_to_joint_angle():
+    """The ring turns about its local x axis = the joint axis; other rotations do not move the joint."""
+    from studio.app import axis_frame, ring_delta
+
+    def rot(axis, a):
+        axis = np.asarray(axis, float) / np.linalg.norm(axis)
+        k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        return np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * k @ k
+
+    joint_axis = np.array([0.3, -0.5, 0.8])
+    r0 = axis_frame(joint_axis)
+    assert r0[:, 0] == pytest.approx(joint_axis / np.linalg.norm(joint_axis))
+    assert ring_delta(r0, rot(joint_axis, 0.4) @ r0, 0, 0, True) == pytest.approx(0.4)
+    assert ring_delta(r0, rot(joint_axis, -1.2) @ r0, 0, 0, True) == pytest.approx(-1.2)
+    p0 = np.zeros(3)
+    assert ring_delta(r0, r0, p0, p0 + 0.05 * r0[:, 0] + 0.2 * r0[:, 1], False) == pytest.approx(0.05)

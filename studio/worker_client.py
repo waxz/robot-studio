@@ -25,22 +25,28 @@ class WorkerError(RuntimeError):
 class WorkerClient:
     """One worker process. Thread-safe: requests from GUI callbacks are serialized."""
 
-    def __init__(self, simulator: str, python: str | Path, start_timeout: float = 60.0):
+    def __init__(self, simulator: str, python: str | Path, start_timeout: float = 60.0, env: dict | None = None):
         if simulator not in WORKERS:
             raise WorkerError(f"no worker for simulator '{simulator}'")
         self.simulator = simulator
         self.python = str(Path(python).expanduser())
         self.log = LOG_DIR / f"{simulator}.log"
         self._lock = threading.Lock()
+        self._env = env or {}
         self._start(start_timeout)
 
     @classmethod
     def from_config(cls, cfg: AppConfig, simulator: str) -> "WorkerClient":
-        python = cfg.simulator(simulator).python_path()
+        sim = cfg.simulator(simulator)
+        python = sim.python_path()
         if python is None:
             raise WorkerError(f"no Python configured for '{simulator}': set python under [simulators.{simulator}] "
                               f"in studio.toml (`studio config init`, then `studio doctor`)")
-        return cls(simulator, python)
+        env, timeout = {}, 60.0
+        if simulator == "isaac" and sim.physx and (sim.accept_eula or os.environ.get("OMNI_KIT_ACCEPT_EULA") == "YES"):
+            # Isaac Sim starts with the worker: about 10 s, minutes the first time (shader caches)
+            env, timeout = {"STUDIO_ISAAC_PHYSX": "1", "OMNI_KIT_ACCEPT_EULA": "YES"}, 900.0
+        return cls(simulator, python, start_timeout=timeout, env=env)
 
     def _start(self, timeout: float) -> None:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -49,7 +55,7 @@ class WorkerClient:
         self._logf = self.log.open("w")
         self.proc = subprocess.Popen(
             [self.python, "-I", str(WORKERS[self.simulator]), "--address", f"{host}:{port}"],
-            stdout=self._logf, stderr=subprocess.STDOUT, env={**os.environ, protocol.AUTHKEY_ENV: key})
+            stdout=self._logf, stderr=subprocess.STDOUT, env={**os.environ, **self._env, protocol.AUTHKEY_ENV: key})
         accepted: dict = {}
         t = threading.Thread(target=lambda: accepted.update(conn=listener.accept()), daemon=True)
         t.start()

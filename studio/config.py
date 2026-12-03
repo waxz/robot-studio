@@ -28,6 +28,7 @@ class ServerConfig(_Strict):
 class SimulatorConfig(_Strict):
     python: str | None = None  # interpreter of the simulator's venv; None = not configured
     accept_eula: bool = False  # Isaac only: NVIDIA Omniverse EULA
+    physx: bool = True  # Isaac only: start Isaac Sim in the worker for PhysX (needs accept_eula; about 10 s)
 
     def python_path(self) -> Path | None:
         return Path(self.python).expanduser() if self.python else None
