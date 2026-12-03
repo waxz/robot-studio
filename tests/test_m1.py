@@ -107,7 +107,10 @@ def test_anymal_d_compiled_mass(worker):
     # boundmass = 0.1 g: 64.49491 kg compiled. Within the worker's tolerance, so no warning.
     assert robot["source_mass"] == pytest.approx(64.49221, abs=1e-5)
     assert robot["mass"] == pytest.approx(64.49491, abs=1e-5)
-    assert not [w for w in scene["warnings"] if w["element"] == "robot"]
+    # the original URDF has no materials: reported (examples/anymal_d/make_urdf.py writes one that has them)
+    assert [w["message"] for w in scene["warnings"] if w["element"] == "robot"] == [
+        "no colours or textures: drawn in default grey"]
+    assert robot["looks"]["default"] == robot["looks"]["visual"] == 38
     assert robot["nq"] == 19 and len([j for j in robot["joints"] if j["type"] == "hinge"]) == 12
     assert robot["nbody"] == 89  # every URDF link stays a body (no fusion), camera and sensor frames included
 
@@ -172,3 +175,23 @@ def test_worker_keeps_textures(worker):
         gltf = json.loads(m["glb"][20:20 + json_len])
         assert gltf.get("images") and gltf.get("textures"), "texture lost"
     assert scene["elements"]["r"]["mass"] == pytest.approx(1.0)
+
+
+@needs_mujoco
+def test_urdf_looks(worker):
+    """Every way a URDF can colour a visual reaches MuJoCo (tests/assets/looks_pkg/urdf/looks.urdf)."""
+    urdf = ASSETS / "looks_pkg" / "urdf" / "looks.urdf"
+    project = Project(name="t", elements=[RobotElement(id="r", asset=str(urdf), base="fixed")])
+    scene = worker.request({"op": "build", "project": worker_payload(project, None)})["scene"]
+    robot = scene["elements"]["r"]
+    assert robot["looks"] == {"visual": 7, "textured": 2, "colored": 4, "default": 1}
+    assert robot["mass"] == pytest.approx(2.6) and robot["source_mass"] == pytest.approx(2.6)
+    assert not [w for w in scene["warnings"] if w["element"] == "r"], scene["warnings"]
+    assert any(j["name"] == "spin" for j in robot["joints"])  # the DAE collision mesh was converted and loaded
+
+
+@needs_mujoco
+def test_urdf_without_looks_warns(worker):
+    project = Project(name="t", elements=[RobotElement(id="r", asset=str(ARM))])
+    scene = worker.request({"op": "build", "project": worker_payload(project, None)})["scene"]
+    assert scene["elements"]["r"]["looks"]["visual"] == 0  # arm.urdf has collisions only: nothing to warn about

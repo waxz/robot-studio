@@ -1,0 +1,5 @@
+schema_version: 1
+name: URDF looks
+elements:
+  - {id: ground, type: ground}
+  - {id: looks, type: robot, asset: looks_pkg/urdf/looks.urdf, base: fixed, pose: {pos: [0, 0, 0.1]}}

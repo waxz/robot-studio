@@ -72,12 +72,16 @@ def load_robot(path: Path, base: str) -> tuple[mujoco.MjSpec, float, list[str]]:
     if not path.exists():
         raise FileNotFoundError(path)
     warnings = []
-    spec = mujoco.MjSpec.from_file(str(path))
     if suffix == ".urdf":
+        from studio.workers.mujoco_urdf import load_urdf
+
+        spec, warnings = load_urdf(path)  # MuJoCo's URDF import plus the visuals' materials and textures
         source_mass = urdf_mass(path)
+        _absolute_files(spec, path.parent)
     else:
+        spec = mujoco.MjSpec.from_file(str(path))
         source_mass = float(mujoco.MjModel.from_xml_path(str(path)).body_subtreemass[0])
-    _absolute_files(spec, path.parent)
+        _absolute_files(spec, path.parent)
 
     roots = list(spec.worldbody.bodies)
     if not roots:
@@ -212,9 +216,13 @@ class MujocoWorker(SimWorker):
                 joints.append({"name": jname, "type": jtype,
                                "range": m.jnt_range[j].tolist() if scalar and m.jnt_limited[j] else None,
                                "value": float(d.qpos[m.jnt_qposadr[j]]) if scalar else None})
+            looks = self._looks(eid, bodies)
+            if looks["visual"] and looks["default"] == looks["visual"]:
+                warnings.append({"element": eid, "message": "no colours or textures: drawn in default grey"})
             nu = sum(1 for a in range(m.nu) if self._actuator_body(a) is not None
                      and bodies[self._actuator_body(a)]["element"] == eid)
             elements[eid] = {"type": "robot", "asset": el["asset"], "mass": mass, "source_mass": source_mass,
+                             "looks": looks,
                              "root_body": root, "joints": joints, "nu": nu,
                              "nq": sum({"free": 7, "ball": 4}.get(j["type"], 1) for j in joints),
                              "nv": sum({"free": 6, "ball": 3}.get(j["type"], 1) for j in joints),
@@ -223,6 +231,25 @@ class MujocoWorker(SimWorker):
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
                 "total_mass": float(m.body_subtreemass[0]), "warnings": warnings}
+
+    def _looks(self, eid: str, bodies: list[dict]) -> dict:
+        """How the element's visual geoms get their look: texture, colour (rgba or material), or MuJoCo's default."""
+        m = self.m
+        rgb = int(mujoco.mjtTextureRole.mjTEXROLE_RGB)
+        default = np.array([0.5, 0.5, 0.5, 1.0], np.float32)
+        out = {"visual": 0, "textured": 0, "colored": 0, "default": 0}
+        for g in range(m.ngeom):
+            if bodies[m.geom_bodyid[g]]["element"] != eid or m.geom_contype[g] or m.geom_conaffinity[g]:
+                continue
+            out["visual"] += 1
+            mat = int(m.geom_matid[g])
+            if mat >= 0 and m.mat_texid[mat, rgb] >= 0:
+                out["textured"] += 1
+            elif mat >= 0 or not np.allclose(m.geom_rgba[g], default):
+                out["colored"] += 1
+            else:
+                out["default"] += 1
+        return out
 
     def _actuator_body(self, a: int) -> int | None:
         m = self.m

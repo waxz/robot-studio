@@ -234,8 +234,12 @@ class StudioApp:
             folder = gui.add_folder(f"Robot: {eid}", expand_by_default=False)
             self._gui.append(folder)
             with folder:
+                lk = e.get("looks") or {}
                 gui.add_markdown(f"{e['nbody']} bodies · {len(e['joints'])} joints · nq {e['nq']} · nv {e['nv']} · "
-                                 f"{e['nu']} actuators  \n<small>{e['asset']}</small>")
+                                 f"{e['nu']} actuators  \n"
+                                 f"visual geoms {lk.get('visual', 0)}: {lk.get('textured', 0)} textured, "
+                                 f"{lk.get('colored', 0)} coloured, {lk.get('default', 0)} default grey  \n"
+                                 f"<small>{e['asset']}</small>")
                 with gui.add_folder("Joints (kinematics only)", expand_by_default=False):
                     for j in e["joints"]:
                         if j["type"] not in ("hinge", "slide"):

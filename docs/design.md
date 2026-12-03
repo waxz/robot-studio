@@ -138,15 +138,45 @@ Coordinate frames: the simulators and viser both use Z up, so poses pass through
 - Geometry is sent per body, kind (`visual`: geoms without contacts, `collision`) and texture: geoms with different
   textures are never merged into one mesh, which would drop every texture. Elements without separate visual
   geometry show their collision geometry.
-- Colours and textures come from the model file only; the studio adds nothing per robot. A URDF cannot carry them
-  into MuJoCo (MuJoCo ignores URDF `<material>`), so a robot that should look right needs an MJCF with materials.
-  `examples/anymal_d/build_model.py` builds one for ANYmal D + Boxi (textures that sit unused next to the URDF's
-  meshes, Boxi's CAD parts instead of its bounding box). It also works around two problems in MuJoCo 3.11's XML
-  writer (`MjSpec.to_xml`), both caught by its per-body mass check: with `fusestatic` on, fused bodies lose their
-  `<inertial>` (base 0.0001 kg instead of 39.3 kg); `inertiafromgeom="false"` is not written (+14.48 kg).
-
 Visual check: `tools/screenshot.py` starts the studio on a project and saves a screenshot from headless Chromium
 (Playwright, software WebGL), so changes to the UI can be looked at without a display.
+
+### 3.4 Robot assets: how a robot gets its looks (generic, both simulators)
+
+Rule: the asset file is the only source of a robot's looks, written in standard terms. The studio adds nothing per
+robot. If a robot looks wrong, the asset is fixed (at the tool that writes it), not the studio.
+
+Where a visual's look can come from, in this order (both paths below follow it):
+1. the mesh file's own materials: OBJ + MTL (`Kd`, `map_Kd`), DAE (effects), GLB/glTF. STL has none;
+2. the URDF `<material>`: inline in the `<visual>`, or a named robot-level one; `<color rgba>` and/or
+   `<texture filename>` (a texture needs UVs in the mesh);
+3. otherwise the simulator's default grey.
+
+| | MuJoCo (studio worker) | Isaac Sim (M4) |
+|---|---|---|
+| converter | `studio/workers/mujoco_urdf.py`: MuJoCo's URDF import ignores all of the above and loads only STL/OBJ/MSH | NVIDIA's `urdf-usd-converter` (the engine of Isaac Sim 6's URDF importer), in the Isaac venv |
+| how | URDF rewritten for MuJoCo's parser (`package://` resolved, visuals removed, other collision mesh formats converted to OBJ); every visual added back as visual-only geoms, one per material (trimesh splits meshes per material; parts written as OBJ with UVs, textures as PNG); cached per URDF and mesh files | URDF -> USD with UsdPreviewSurface materials, textures copied, per-material face subsets |
+| runs | in the worker, about 1 s for ANYmal D (cached afterwards) | as plain Python, without starting Isaac Sim: 0.8 s for ANYmal D. It avoids `omni.kit.asset_converter`, which does not load on Ubuntu 26.04 (missing `libxml2.so.2`) |
+| `package://` | the URDF's parent folders (a folder of that name, or a `package.xml` with that name), then `ROS_PACKAGE_PATH` | `--package name=path` |
+| physics | unchanged: the added geoms have no contacts and no mass | URDF masses as given (no MuJoCo `boundmass`) |
+
+Checks: the worker reports per robot how many visual geoms are textured, coloured or default grey, shown in the
+robot's panel; a robot with only default grey gets a warning. The M4 worker should report the same from the USD.
+Test asset: `tests/assets/looks_pkg` (one link per source of look, a DAE collision mesh, `package://`); both
+converters agree on it.
+
+Found on the way:
+- trimesh gives an OBJ without MTL a placeholder material (grey, a 2x2 image). It must not count as the mesh's own
+  look, or it hides the URDF's material: the converter checks the file for `mtllib`.
+- urdf-usd-converter 0.3.2 gives an inline `<material>` without `<color>` the colour (0, 0, 0, 0), so opacity 0: a
+  texture-only material renders as clear glass in Isaac. Write `<color rgba="1 1 1 1"/>` next to every `<texture>`.
+- MuJoCo 3.11's `MjSpec.to_xml` cannot be trusted to write a URDF-derived model: with `fusestatic` on, the fused
+  bodies' `<inertial>` is not written (base 0.0001 kg instead of 39.3 kg), and `inertiafromgeom="false"` is not
+  written (+14.48 kg). The studio therefore never writes MJCF; it attaches specs directly.
+
+Example: `examples/anymal_d/make_urdf.py` turns robot_world's ANYmal D URDF into one with standard looks (its
+textures were only linked by file name; Boxi was its bounding box). Same file, both simulators: red textured robot
+with Boxi's CAD parts. That step belongs in the tool that writes the URDF (PolicyIK's `mujoco_model.build`).
 
 ## 4. Configuration
 
