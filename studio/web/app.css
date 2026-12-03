@@ -50,6 +50,18 @@ html, body { margin: 0; height: 100%; background: var(--bg); }
 .seg button.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .seg.small button { padding: 1px 9px; }
 
+/* simulation bar */
+.simbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 12px; border-bottom: 1px solid var(--line);
+  background: #fafbfc; }
+.simtime { font-family: var(--mono); font-size: 12px; min-width: 80px; }
+.num.tiny { width: 58px; padding: 1px 4px; font-size: 12px; }
+.switch.mini { padding: 0; gap: 4px; font-size: 12px; }
+.switch.mini span { width: 24px; height: 13px; }
+.switch.mini span::after { width: 9px; height: 9px; }
+.switch.mini input:checked + span::after { left: 13px; }
+.simbar.off { opacity: .55; }
+.btn.playing { background: var(--warn); border-color: var(--warn); }
+
 /* tabs */
 .tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 8px; }
 .tab { border: 0; background: none; padding: 8px 12px; font: inherit; color: var(--muted); cursor: pointer;

@@ -271,6 +271,8 @@ function jointDetails(e, n) {
         h("span", { class: "hint" }, isHinge(j) ? "deg" : "m")),
       slider, h("div", { class: "limits" }, h("span", {}, fmtJ(lo, j)), h("span", {}, fmtJ(hi, j))),
       h("div", { id: "j-alert" }, limit ? limitAlert(limit, j) : null),
+      s.sim && s.sim.playing ? h("div", { class: "alert info" }, s.sim.hold ? "Physics running: the slider sets this joint's target; the joint hold drives it there."
+        : "Physics running with the joints limp: switch on “hold joints” to drive them with the slider.") : null,
       free ? h("div", { class: "alert info" }, `contact-free ${fmtJ(free.lo, j)} (${why(free.blocked_lo)}) … ${fmtJ(free.hi, j)} (${why(free.blocked_hi)})`) : null),
     h("div", { class: "d-actions" }, isolateButton(),
       h("button", { class: "btn small", disabled: !s.capabilities.collision, title: "sweep to each limit; stop at the first new contact",
@@ -432,10 +434,27 @@ function drawCharts(rep, links) {
   }
 }
 
+// ---------- simulation bar ----------
+function renderSim() {
+  const s = st(), sim = s.sim || {};
+  const can = !!(s.capabilities && s.capabilities.physics);
+  $("#simbar").classList.toggle("off", !can);
+  $("#simbar").title = can ? "" : "Physics is not available for this simulator yet";
+  const play = $("#sim-play");
+  play.disabled = !can; $("#sim-step").disabled = !can || sim.playing;
+  play.textContent = sim.playing ? "⏸ Pause" : "▶ Play";
+  play.classList.toggle("playing", !!sim.playing);
+  $("#sim-time").textContent = `t = ${(sim.time || 0).toFixed(2)} s`;
+  const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
+  $("#sim-gravity").checked = !!sim.gravity; $("#sim-hold").checked = !!sim.hold;
+  set("#sim-g", sim.g); set("#sim-kp", sim.kp); set("#sim-kd", sim.kd);
+  ["#sim-gravity", "#sim-hold", "#sim-g", "#sim-kp", "#sim-kd"].forEach((q) => { $(q).disabled = !can; });
+}
+
 // ---------- scene tab ----------
 function renderScene() {
   const s = st();
-  $$(".switch input").forEach((c) => {
+  $$(".switch input[data-flag]").forEach((c) => {
     c.checked = !!s.display[c.dataset.flag];
     c.disabled = c.dataset.flag === "check" && !s.capabilities.collision;
   });
@@ -465,7 +484,7 @@ function renderAll() {
     $("#details").replaceChildren();
     return;
   }
-  renderAllExplore(); renderMirror(); renderReport(); renderScene();
+  renderAllExplore(); renderMirror(); renderReport(); renderScene(); renderSim();
 }
 
 async function loadState() { S.state = await api("/api/state"); renderAll(); }
@@ -489,6 +508,19 @@ function onEvent(ev) {
     case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); break;
     case "mirror": s.mirror = ev.mirror; renderMirror(); renderTree(); renderDetails(); break;
     case "report": loadState(); break;
+    case "sim": {
+      const wasPlaying = s.sim && s.sim.playing;
+      s.sim = ev.sim;
+      for (const v of ev.values || []) { const j = jointOf(v.element, v.name); if (j) j.value = v.value; }
+      if (ev.ncontacts !== undefined) $("#sim-contacts").textContent = `${ev.ncontacts} contact${ev.ncontacts === 1 ? "" : "s"}`;
+      renderSim();
+      const sel = s.selection;
+      if (wasPlaying !== s.sim.playing) renderDetails();   // the joint controls change meaning (target vs. value)
+      else if (sel && sel.kind === "joint") updateJointInPlace(sel.element, sel.name);
+      if ((ev.values || []).length) renderTree();
+      break;
+    }
+    case "toast": toast(ev.kind || "info", ev.text); break;
   }
 }
 
@@ -510,7 +542,14 @@ function wire() {
   });
   $$("#mirror-normal button").forEach((b) => b.addEventListener("click", () => api("/api/mirror", { normal: b.dataset.n })));
   $("#mirror-tol").addEventListener("change", (e) => api("/api/mirror", { tolerance: Number(e.target.value) / 1000 }));
-  $$(".switch input").forEach((c) => c.addEventListener("change", () => api("/api/display", { [c.dataset.flag]: c.checked })));
+  $$(".switch input[data-flag]").forEach((c) => c.addEventListener("change", () => api("/api/display", { [c.dataset.flag]: c.checked })));
+  // physics
+  $("#sim-play").addEventListener("click", () => api("/api/sim", { action: st().sim.playing ? "pause" : "play" }));
+  $("#sim-step").addEventListener("click", () => api("/api/sim", { action: "step" }));
+  $("#sim-gravity").addEventListener("change", (e) => api("/api/sim", { gravity: e.target.checked }));
+  $("#sim-hold").addEventListener("change", (e) => api("/api/sim", { hold: e.target.checked }));
+  for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
+    $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
   // splitter
   const sp = $("#splitter"), panel = $("#panel"), frame = $("#viser");
   sp.addEventListener("pointerdown", (e) => {

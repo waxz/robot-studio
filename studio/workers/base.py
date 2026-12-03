@@ -34,6 +34,15 @@ class SimWorker(ABC):
     def body_mesh(self, body: int) -> dict:
         """{"vertices", "faces"} of a body in its frame, for highlighting."""
 
+    def step(self, n: int, hold: dict | None = None, targets: dict | None = None) -> dict:
+        """Advance the physics n steps. hold: {"kp", "kd"} holds the robots' joints at their targets (PD on the
+        joints), None lets them go limp. targets: {element: {joint: value}} changes targets."""
+        raise NotImplementedError(f"physics stepping is not available for {self.simulator} yet")
+
+    def physics(self, settings: dict) -> dict:
+        """Change physics settings, e.g. {"gravity": [x, y, z]}."""
+        raise NotImplementedError(f"physics settings are not available for {self.simulator} yet")
+
     def inspect(self, mirror: dict | None = None) -> dict:
         """Physical-property checks of the current scene (studio/workers/inspect.py). mirror: {"frame": body index,
         "normal": "x" | "y" | "z", "tolerance": m}."""
@@ -63,6 +72,10 @@ class SimWorker(ABC):
             return {"ok": True, **self.body_mesh(int(msg["body"]))}
         if op == "inspect":
             return {"ok": True, "report": self.inspect(msg.get("mirror"))}
+        if op == "step":
+            return {"ok": True, **self.step(int(msg.get("n", 1)), msg.get("hold"), msg.get("targets"))}
+        if op == "physics":
+            return {"ok": True, **self.physics(msg)}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")

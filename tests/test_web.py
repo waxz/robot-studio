@@ -147,3 +147,58 @@ def test_isaac_state():
         assert r["value"] == pytest.approx(-1.0) and r["limit"] is None
     finally:
         s.close()
+
+
+def test_physics_gravity_hold_and_targets():
+    """Gravity: limp, the robot folds onto the floor; holding its joints, it stands. During play a joint move sets
+    the target the hold drives towards."""
+    if not MUJOCO_PY.exists():
+        pytest.skip("no MuJoCo venv")
+    s = Studio("mujoco", MUJOCO_PY)
+    try:
+        state = s.get("/api/state")
+        assert state["capabilities"]["physics"] and state["physics"]["gravity"] == [0, 0, -9.81]
+        base = _index(state, "base")
+        app = s.app
+        s.post("/api/sim", {"hold": False})
+        for _ in range(60):  # 2 s
+            app.step_physics()
+        assert app.poses["pos"][base][2] < 0.2  # limp: lying on the floor
+        assert app._contact_points is not None
+        s.post("/api/reset", {})
+        assert app.sim["time"] == 0 and abs(app.poses["pos"][base][2] - 0.69) < 1e-6
+        s.post("/api/sim", {"hold": True, "kp": 300, "kd": 8})
+        for _ in range(60):
+            app.step_physics()
+        assert app.poses["pos"][base][2] > 0.55  # held: standing
+        app.sim["playing"] = True  # as during play: a joint move becomes a target
+        r = s.post("/api/joint", {"element": "anymal", "name": "LF_HFE", "value": 0.6})
+        assert r["limit"] is None
+        app.sim["playing"] = False
+        for _ in range(30):
+            app.step_physics()
+        assert app.q[("anymal", "LF_HFE")] > 0.4  # the hold drives the joint towards its target (it is still
+        # settling under load after 1 s: 0.79 rad with kp 300, kd 8)
+        s.post("/api/reset", {})
+        s.post("/api/sim", {"gravity": False, "hold": False})
+        for _ in range(30):
+            app.step_physics()
+        assert abs(app.poses["pos"][base][2] - 0.69) < 1e-3  # no gravity: it floats
+        import time
+
+        t0 = app.sim["time"]
+        s.post("/api/sim", {"action": "play"})
+        time.sleep(0.5)
+        s.post("/api/sim", {"action": "pause"})
+        assert 0.3 < app.sim["time"] - t0 < 0.8  # about real time
+    finally:
+        s.close()
+
+
+def test_joint_axes_display(studio):
+    studio.post("/api/display", {"joint_axes": True})
+    assert len(studio.app._joint_axes_nodes) >= 12 * 3  # axis arrow, arc and arc head per hinge
+    studio.post("/api/display", {"joint_axes": False})
+    assert not studio.app._joint_axes_nodes
+    studio.post("/api/select", {"selection": {"kind": "joint", "element": "anymal", "name": "LF_KFE"}})
+    assert len(studio.app._highlight_nodes) >= 5  # highlight mesh, axis, arc, arc head, joint frame

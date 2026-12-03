@@ -14,7 +14,9 @@ values, contacts, reports). Standard library only; plotly.js is served from the 
     POST /api/isolate            {"on": bool}
     POST /api/mirror             {"frame"?: body index, "normal"?: "x"|"y"|"z", "tolerance"?: m}
     POST /api/checks             run the physical-property checks
-    POST /api/reset              joints back to the initial pose
+    POST /api/sim                {"action"?: "play"|"pause"|"step", "gravity"?, "g"?, "hold"?, "kp"?, "kd"?,
+                                 "realtime"?}
+    POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
 """
 
@@ -165,6 +167,19 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/checks":
                 app.run_checks()
                 return self._json({"ok": True})
+            if path == "/api/sim":
+                action = data.get("action")
+                if action == "play":
+                    app.play()
+                elif action == "pause":
+                    app.pause()
+                    app.emit("sim", sim=app.sim)
+                elif action == "step":
+                    app.step_once()
+                settings = {k: v for k, v in data.items() if k != "action"}
+                if settings:
+                    app.set_sim(**settings)
+                return self._json({"ok": True, "sim": app.sim})
             if path == "/api/reset":
                 app.reset_joints()
                 return self._json({"ok": True})

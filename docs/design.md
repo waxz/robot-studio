@@ -319,6 +319,23 @@ own control panel is minimized. Everything else is the studio's own page (`studi
   in the joint's details with the contact as clickable chips, and a toast; the next move clears it.
 - Tests drive the panel's API over HTTP (`tests/test_web.py`); `tools/screenshot.py` opens the whole page.
 
+### 3.9 Physics (gravity) and joint markers
+
+- Physics (MuJoCo, `mj_step` at the project's timestep): a simulation bar in the panel with Play / Pause, Step, the
+  simulation time, gravity (on/off and magnitude) and "hold joints" (a PD on every hinge and slide joint towards its
+  target, gains kp and kd; off: the joints are limp). It runs in real time in a studio thread (one frame of steps per
+  1/30 s); poses go to the 3D view every frame, joint values and the contact count to the panel about 10 times a
+  second; contact points are drawn as red dots. During play, moving a joint sets its target instead of placing it.
+  Reset joints also resets the physics (time 0, no velocity). A simulation that becomes unstable (NaN) is reset.
+- ANYmal D from 0.69 m: limp, it folds onto the floor (base at 0.11 m, about 15 contacts); holding its joints
+  (kp 300, kd 8) it lands on its four feet and stands (base about 0.63 m). Tested.
+- Isaac: no physics stepping yet (it needs the articulation in Isaac Sim's PhysX scene, not the kinematic copy used
+  for contacts); the simulation bar is disabled there.
+- Joint markers in the 3D view, distinct from link frames, drawn in the moved link's frame: an arrow along the joint
+  axis, a 270-degree arc with an arrowhead showing the positive direction (right-hand rule; a double arrow for a
+  sliding joint), and for the selected joint its frame (x along the axis). Scene option "Joint axes" shows the
+  markers of all joints at once.
+
 ## 4. Configuration
 
 | File | Where | Content |
@@ -486,7 +503,7 @@ robot_studio/
 | M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
 | M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi). **Done**: 64.495 kg compiled vs 64.492 kg in the URDF's `<mass>` values (the file's `boundmass` gives 27 massless frame links 0.1 g each) |
 | M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
-| M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release) | the robot hangs in the harness, is released at 1 s and lands |
+| M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release). **Started**: physics with gravity, joint hold and targets (MuJoCo) | the robot hangs in the harness, is released at 1 s and lands |
 | M4 | Isaac worker with PhysX (SimulationApp): collision check, physics; Isaac physics panel. **Started**: the USD reader (3.5) loads URDF and USD, draws and poses them | the same project runs after switching `simulator` |
 | Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
 

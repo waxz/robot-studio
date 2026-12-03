@@ -146,7 +146,15 @@ class StudioApp:
         self.report: dict | None = None
         self.mirror: dict = {}
         self.isolate = False
-        self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True}
+        self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
+                        "joint_axes": False}
+        # physics: gravity on/off and magnitude; hold = PD on the joints towards their targets
+        self.sim = {"playing": False, "time": 0.0, "gravity": True, "g": 9.81, "hold": True, "kp": 300.0,
+                    "kd": 8.0, "realtime": 1.0}
+        self._sim_thread: threading.Thread | None = None
+        self._contact_points = None
+        self._joint_axes_nodes: list = []
+        self._targets: dict = {}
         self._highlight_nodes: list = []
         self._contact_nodes: list = []
         self._body_meshes: dict[int, dict] = {}
@@ -187,6 +195,7 @@ class StudioApp:
         self.load()
 
     def close(self) -> None:
+        self.pause()
         if self.worker:
             self.worker.close()
             self.worker = None
@@ -194,6 +203,7 @@ class StudioApp:
 
     def load(self) -> None:
         """(Re)start the worker if the simulator changed, build the project, redraw everything."""
+        self.pause()
         self.error = None
         try:
             if self.worker is None or self.worker.simulator != self.project.simulator:
@@ -225,7 +235,12 @@ class StudioApp:
         self.mirror = {"frame": self.scene["elements"][robots[0]]["root_body"], "normal": "y",
                        "tolerance": 0.025} if robots else {}
         self.display["check"] = self.can_collide
+        self.sim.update(playing=False, time=0.0)
+        self._targets = {}
         self._draw(self.scene)
+        if self.can_simulate:
+            self._apply_gravity()
+        self._draw_joint_axes()
         self.emit("state")
 
     def reload(self) -> None:
@@ -244,6 +259,10 @@ class StudioApp:
     @property
     def can_collide(self) -> bool:
         return bool(self.scene and self.scene.get("capabilities", {}).get("collision"))
+
+    @property
+    def can_simulate(self) -> bool:
+        return bool(self.scene and self.scene.get("capabilities", {}).get("physics"))
 
     # ---- drawing -----------------------------------------------------------------------------------------------------
     def _draw(self, scene: dict) -> None:
@@ -329,6 +348,7 @@ class StudioApp:
         self._apply_visibility()
         self._highlight()
         self._make_ring()
+        self._draw_joint_axes()
         self.emit("display", display=self.display, isolate=self.isolate)
 
     def set_isolate(self, on: bool) -> None:
@@ -412,12 +432,50 @@ class StudioApp:
         self.frames[body].show_axes = True
         if self.sel_joint is not None:
             j = self.joint_info[self.sel_joint]
-            axis = np.asarray(j["axis"], float)
-            axis = axis / (np.linalg.norm(axis) or 1.0)
-            c = np.asarray(j.get("pos", [0, 0, 0]), float)
-            pts = np.array([[c - 0.18 * axis, c + 0.18 * axis]], np.float32)
-            self._highlight_nodes.append(sc.add_line_segments(f"{_node(b['name'])}/joint_axis", pts, (230, 40, 200),
-                                                              thickness=0.008))
+            self._highlight_nodes += self._joint_marker(f"{_node(b['name'])}/joint_marker", j, size=0.2, frame=True)
+
+    def _joint_marker(self, name: str, j: dict, size: float = 0.2, frame: bool = False) -> list:
+        """A joint's own marker, in its child link's frame (so it moves with the link): an arrow along the axis, a
+        curved arrow showing the positive direction (right-hand rule; a double arrow for a sliding joint), and with
+        `frame` the joint frame (x along the axis) as small axes."""
+        sc = self.server.scene
+        axis = np.asarray(j["axis"], float)
+        axis = axis / (np.linalg.norm(axis) or 1.0)
+        c = np.asarray(j.get("pos", [0, 0, 0]), float)
+        r = axis_frame(axis)
+        nodes = [sc.add_arrows(f"{name}/axis", np.array([[c - 0.4 * size * axis, c + size * axis]], np.float32),
+                               (200, 30, 190), shaft_radius=0.006 * size / 0.2, head_radius=0.016 * size / 0.2,
+                               head_length=0.04 * size / 0.2)]
+        if j["type"] == "hinge":  # 270 degrees around the axis, arrowhead at the end: the positive rotation
+            ang = np.linspace(0, 1.5 * np.pi, 28)
+            rad = 0.45 * size
+            pts = c + 0.25 * size * axis + rad * (np.cos(ang)[:, None] * r[:, 1] + np.sin(ang)[:, None] * r[:, 2])
+            segs = np.stack([pts[:-1], pts[1:]], axis=1).astype(np.float32)
+            nodes.append(sc.add_line_segments(f"{name}/arc", segs, (200, 30, 190), thickness=0.004 * size / 0.2))
+            tip, tangent = pts[-1], pts[-1] - pts[-2]
+            tangent = tangent / np.linalg.norm(tangent)
+            nodes.append(sc.add_arrows(f"{name}/arc_head", np.array([[tip - 0.05 * size * tangent,
+                                                                      tip + 0.05 * size * tangent]], np.float32),
+                                       (200, 30, 190), shaft_radius=0.001, head_radius=0.014 * size / 0.2,
+                                       head_length=0.035 * size / 0.2))
+        else:
+            nodes.append(sc.add_arrows(f"{name}/slide", np.array([[c, c - 0.6 * size * axis]], np.float32),
+                                       (200, 30, 190), shaft_radius=0.004, head_radius=0.012, head_length=0.03))
+        if frame:  # the joint frame: x along the axis
+            nodes.append(sc.add_frame(f"{name}/frame", axes_length=0.5 * size, axes_radius=0.004 * size / 0.2,
+                                      position=tuple(c), wxyz=_mat_quat(r)))
+        return nodes
+
+    def _draw_joint_axes(self) -> None:
+        """Scene option: every joint's marker at once (smaller, no frame)."""
+        for h in self._joint_axes_nodes:
+            h.remove()
+        self._joint_axes_nodes = []
+        if not self.display.get("joint_axes") or not self.scene:
+            return
+        for (eid, name), j in self.joint_info.items():
+            b = self.scene["bodies"][j["body"]]
+            self._joint_axes_nodes += self._joint_marker(f"{_node(b['name'])}/axes_{name}", j, size=0.12)
 
     def _show_contacts(self, pairs: list[list[str]]) -> None:
         """Draw the links in contact (that stopped a move) red; cleared by the next move."""
@@ -438,7 +496,11 @@ class StudioApp:
     # ---- joints ----------------------------------------------------------------------------------------------------
     def move_joint(self, element: str, joint: str, value: float) -> dict:
         """Move one joint (worker units); with the collision check it may stop early: the contacts are drawn red and
-        reported to the panel."""
+        reported to the panel. While the physics plays, this sets the joint's target instead (the hold drives it)."""
+        if self.sim["playing"]:
+            self._targets.setdefault(element, {})[joint] = float(value)
+            return {"values": {joint: self.q[(element, joint)]}, "limited": {}, "collision_checked": False,
+                    "target": True}
         check = self.display["check"] and self.can_collide
         with self._move_lock:
             reply = self.worker.request({"op": "set_joints", "element": element, "joints": {joint: float(value)},
@@ -466,7 +528,12 @@ class StudioApp:
             self.move_joint(element, joint, value)
 
     def reset_joints(self) -> None:
+        self.pause()
         self.set_poses(self.worker.request({"op": "reset"})["poses"])
+        self.sim["time"] = 0.0
+        self._targets = {}
+        self._show_contact_points([])
+        self.emit("sim", sim=self.sim)
         for (eid, name), j in self.joint_info.items():
             self.q[(eid, name)] = float(j["value"])
         self.last_limit, self.free = None, {}
@@ -533,6 +600,96 @@ class StudioApp:
             delta = ring_delta(r_start, _quat_mat(ring.wxyz), p_start, np.asarray(ring.position, float), hinge)
             self._move_latest(key[0], key[1], float(np.clip(q_start + delta, lo, hi)))
 
+    # ---- physics -----------------------------------------------------------------------------------------------------
+    FRAME = 1 / 30  # s of wall time per drawn frame
+
+    def _apply_gravity(self) -> None:
+        g = [0.0, 0.0, -self.sim["g"] if self.sim["gravity"] else 0.0]
+        self.worker.request({"op": "physics", "gravity": g})
+
+    def set_sim(self, **settings) -> None:
+        """gravity (bool), g (m/s²), hold (bool), kp, kd, realtime (speed factor)."""
+        for k in ("gravity", "hold"):
+            if k in settings:
+                self.sim[k] = bool(settings[k])
+        for k in ("g", "kp", "kd", "realtime"):
+            if k in settings:
+                self.sim[k] = float(settings[k])
+        if self.can_simulate and ("gravity" in settings or "g" in settings):
+            self._apply_gravity()
+        self.emit("sim", sim=self.sim)
+
+    def _show_contact_points(self, points: list) -> None:
+        if self._contact_points is not None:
+            self._contact_points.remove()
+            self._contact_points = None
+        if points:
+            self._contact_points = self.server.scene.add_point_cloud(
+                "/contact_points", np.asarray(points, np.float32), colors=(230, 30, 30), point_size=0.03,
+                point_shape="circle")
+
+    def step_physics(self, n: int | None = None) -> dict:
+        """Advance the physics; n steps, or one frame's worth (FRAME x realtime)."""
+        dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
+        n = n or max(1, int(round(self.FRAME * self.sim["realtime"] / dt)))
+        hold = {"kp": self.sim["kp"], "kd": self.sim["kd"]} if self.sim["hold"] else None
+        targets, self._targets = self._targets, {}
+        with self._move_lock:
+            r = self.worker.request({"op": "step", "n": n, "hold": hold, "targets": targets})
+        self.set_poses(r["poses"])
+        self.sim["time"] = r["time"]
+        for element, values in r["joints"].items():
+            for name, v in values.items():
+                if (element, name) in self.q:
+                    self.q[(element, name)] = v
+        self._show_contact_points(r["contacts"])
+        if r.get("unstable"):
+            self.pause()
+            self.emit("toast", kind="error", text="The simulation became unstable and was reset")
+        return r
+
+    def _loop(self) -> None:
+        import time
+
+        last_emit = 0.0
+        while self.sim["playing"]:
+            t0 = time.monotonic()
+            try:
+                r = self.step_physics()
+            except WorkerError as e:
+                self.sim["playing"] = False
+                self.emit("toast", kind="error", text=str(e))
+                break
+            if t0 - last_emit > 0.1:  # the panel: about 10 updates a second
+                last_emit = t0
+                self.emit("sim", sim=self.sim, ncontacts=len(r["contacts"]),
+                          values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+            time.sleep(max(0.0, self.FRAME - (time.monotonic() - t0)))
+        self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+
+    def play(self) -> None:
+        if not self.can_simulate or self.sim["playing"]:
+            return
+        self._show_contacts([])
+        self.last_limit = None
+        self.sim["playing"] = True
+        self._sim_thread = threading.Thread(target=self._loop, daemon=True)
+        self._sim_thread.start()
+        self.emit("sim", sim=self.sim)
+
+    def pause(self) -> None:
+        self.sim["playing"] = False
+        if self._sim_thread is not None and self._sim_thread is not threading.current_thread():
+            self._sim_thread.join(timeout=5)
+        self._sim_thread = None
+
+    def step_once(self) -> None:
+        if not self.can_simulate:
+            return
+        self.pause()
+        self.step_physics()
+        self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+
     # ---- checks ----------------------------------------------------------------------------------------------------
     def set_mirror(self, frame: int | None = None, normal: str | None = None, tolerance: float | None = None) -> None:
         if frame is not None:
@@ -577,6 +734,7 @@ class StudioApp:
                         "path": str(self.project_path or "")},
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
-            "display": self.display, "isolate": self.isolate, "mirror": self.mirror,
+            "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
+            "physics": sc.get("physics"),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})

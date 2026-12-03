@@ -271,8 +271,9 @@ class MujocoWorker(SimWorker, ContactLimits):
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
                 "total_mass": float(m.body_subtreemass[0]), "warnings": warnings,
-                "capabilities": {"collision": True, "physics": False,
-                                 "note": "MuJoCo contacts (mj_collision); physics stepping arrives with M3"}}
+                "capabilities": {"collision": True, "physics": True,
+                                 "note": "MuJoCo: contacts (mj_collision) and physics (mj_step)"},
+                "physics": {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist()}}
 
     def _looks(self, eid: str, bodies: list[dict]) -> dict:
         """How the element's visual geoms get their look: texture, colour (rgba or material), or MuJoCo's default."""
@@ -426,10 +427,60 @@ class MujocoWorker(SimWorker, ContactLimits):
         return {"vertices": np.vstack(verts).astype(np.float32), "faces": np.vstack(faces).astype(np.int32)}
 
     def reset(self) -> dict:
+        """Back to the built state: initial joints, no velocity, time 0, targets = initial joints."""
         m, d = self._require()
+        mujoco.mj_resetData(m, d)
         d.qpos[:] = self.qpos0
-        mujoco.mj_kinematics(m, d)
+        self.targets = {}
+        mujoco.mj_forward(m, d)
         return self._poses()
+
+    # ---- physics -----------------------------------------------------------------------------------------------------
+    def _scalar_joints(self) -> list[tuple[str, str, int, int]]:
+        """(element, name, qpos address, dof address) of every hinge and slide joint of the robots."""
+        m = self.m
+        out = []
+        for j in range(m.njnt):
+            if JOINT_TYPES[int(m.jnt_type[j])] not in ("hinge", "slide"):
+                continue
+            element = self._element_of(m.body(int(m.jnt_bodyid[j])).name)
+            if element is None:
+                continue
+            out.append((element, m.joint(j).name.split("/", 1)[-1], int(m.jnt_qposadr[j]), int(m.jnt_dofadr[j])))
+        return out
+
+    def physics(self, settings: dict) -> dict:
+        m, _ = self._require()
+        if "gravity" in settings:
+            m.opt.gravity[:] = settings["gravity"]
+        return {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist()}
+
+    def step(self, n: int, hold: dict | None = None, targets: dict | None = None) -> dict:
+        m, d = self._require()
+        joints = self._scalar_joints()
+        if not hasattr(self, "targets"):
+            self.targets = {}
+        for element, values in (targets or {}).items():
+            for name, v in values.items():
+                self.targets[(element, name)] = float(v)
+        kp = float((hold or {}).get("kp", 0.0))
+        kd = float((hold or {}).get("kd", 0.0))
+        for _ in range(max(1, n)):
+            d.qfrc_applied[:] = 0
+            if hold:  # PD on every joint towards its target (the value when it was first held, or as set)
+                for element, name, qa, da in joints:
+                    target = self.targets.setdefault((element, name), float(d.qpos[qa]))
+                    d.qfrc_applied[da] = kp * (target - d.qpos[qa]) - kd * d.qvel[da]
+            mujoco.mj_step(m, d)
+        values: dict[str, dict[str, float]] = {}
+        for element, name, qa, _ in joints:
+            values.setdefault(element, {})[name] = float(d.qpos[qa])
+        contacts = [d.contact[i].pos.tolist() for i in range(min(d.ncon, 200)) if d.contact[i].dist < 0]
+        unstable = bool(not np.all(np.isfinite(d.qpos)))
+        if unstable:  # the simulation blew up: back to the start rather than send NaN poses
+            self.reset()
+        return {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,
+                "unstable": unstable}
 
     def _require(self):
         if self.m is None:
