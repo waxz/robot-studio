@@ -21,6 +21,12 @@ FAKE = {
                 'print("Extension python module: \'omni.x\' in \'/p\' failed to load"); '
                 'print(\'STUDIO_SMOKE {"ok": true, "steps": []}\')',
     "hang.py": "import time; time.sleep(30)",
+    "gif.py": 'import sys; p = sys.argv[sys.argv.index("--gif") + 1]; open(p, "wb").write(b"GIF89a"); '
+              'import json; print("STUDIO_SMOKE " + json.dumps({"ok": True, "steps": ['
+              '{"name": "physics", "ok": True, "detail": "fine", "seconds": 0},'
+              '{"name": "render", "ok": True, "detail": "1 frame: " + p, "seconds": 0, "optional": True}]}))',
+    "badgif.py": 'print(\'STUDIO_SMOKE {"ok": true, "steps": [{"name": "render", "ok": false, '
+                 '"detail": "no EGL", "seconds": 0, "optional": true}]}\')',
 }
 
 
@@ -71,8 +77,9 @@ ROBOT_PY = Path("~/.venv-robot/bin/python").expanduser()
 @pytest.mark.skipif(not ROBOT_PY.exists(), reason="no MuJoCo venv at ~/.venv-robot")
 def test_real_mujoco_smoke(tmp_path, monkeypatch):
     monkeypatch.setattr(checks, "LOG_DIR", tmp_path)
-    out = run_smoke("mujoco", str(ROBOT_PY), "mujoco_smoke.py", timeout=300)
+    out = run_smoke("mujoco", str(ROBOT_PY), "mujoco_smoke.py", timeout=300, gif=True)
     assert all(c.status in ("ok", "info") for c in out), [c.message for c in out]
+    assert (tmp_path / "mujoco_smoke.gif").stat().st_size > 10_000
     assert any("MjSpec.attach" in c.message for c in out)
 
 
@@ -84,3 +91,12 @@ def test_smoke_log_warnings_from_rules(fake_smoke):
     msgs = sorted(c.message for c in out)
     assert msgs == ["Isaac extension omni.x failed to load", "missing system library libxml2.so.2"]
     assert all(c.status == "warn" for c in out)
+
+
+def test_smoke_gif(fake_smoke):
+    physics, render = run_smoke("mujoco", sys.executable, "gif.py", timeout=30, gif=True)
+    gif = fake_smoke / "logs" / "mujoco_smoke.gif"
+    assert gif.exists() and render.file == str(gif) and physics.file is None
+    (c,) = run_smoke("mujoco", sys.executable, "badgif.py", timeout=30, gif=True)
+    assert c.status == "warn"  # rendering is optional: the physics may still be fine
+    assert not gif.exists()  # the old GIF was removed, never shown as if it were new

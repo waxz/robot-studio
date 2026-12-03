@@ -15,6 +15,7 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 # edit it: set python = ".../bin/python" for each simulator venv
 ~/.venv-studio/bin/studio doctor               # add --json, -v, --only mujoco, --no-import
 ~/.venv-studio/bin/studio doctor --smoke       # also run a small simulation in each simulator
+~/.venv-studio/bin/studio doctor --gif         # ... and render it to ~/.cache/robot_studio/doctor/*.gif
 ~/.venv-studio/bin/python -m pytest -q         # smoke tests
 ```
 

@@ -29,6 +29,8 @@ def format_report(report: Report, verbose: bool = False) -> str:
             lines.append(f"  [{MARK[c.status]}] {c.message}")
             for f in c.fix:
                 lines.append(f"         fix: {f}")
+            if c.file:
+                lines.append(f"         open: {c.file}")
         if not verbose:
             n_ok = sum(c.status == "ok" and c.id.split(".")[1] == "package" for c in checks)
             if n_ok:

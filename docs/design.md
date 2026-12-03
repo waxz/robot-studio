@@ -239,6 +239,10 @@ USD references under `/World/<id>`.
     mujoco-warp steps the box on the GPU, if installed. About 3 s.
   - Isaac Sim: starts headless, builds a floor and a box with plain USD physics, runs the timeline for 2 s and checks
     where the box lands. About 10 s when the caches are warm, minutes on the first start. Runs only if the EULA is accepted.
+  - `--gif` (implies `--smoke`) also renders each simulation to `~/.cache/robot_studio/doctor/<simulator>_smoke.gif`,
+    so a person can check that it looks right. MuJoCo: the box and two attached robots swinging their legs
+    (offscreen, EGL without a display). Isaac Sim: the box tumbling, RTX through a Replicator camera. A rendering
+    failure is a warning, not a failure: the physics can still be fine. The report's `file` field gives the path.
   - Errors in the output that do not stop the test but break features later (extensions that fail to load, missing
     system libraries) become warnings. The patterns are in the rules file. The full output is saved in
     `~/.cache/robot_studio/doctor/<simulator>_smoke.log`.

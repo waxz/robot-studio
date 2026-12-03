@@ -26,6 +26,7 @@ class Check(BaseModel):
     status: Status
     message: str
     fix: list[str] = Field(default_factory=list)
+    file: str | None = None  # a file this check produced for a person to look at, e.g. the smoke test GIF
 
 
 class Report(BaseModel):
@@ -177,13 +178,17 @@ LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "rob
 
 
 def run_smoke(env: str, python: str, script: str, timeout: float, extra_env: dict | None = None,
-              log_warnings: list[dict] | None = None) -> list[Check]:
+              log_warnings: list[dict] | None = None, gif: bool = False) -> list[Check]:
     """Run a smoke program (studio/doctor/smoke/<script>) with the simulator's interpreter, one Check per step.
 
     The full output goes to ~/.cache/robot_studio/doctor/<env>_smoke.log."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = LOG_DIR / f"{env}_smoke.log"
     cmd = [python, "-I", str(SMOKE_DIR / script)]
+    gif_path = LOG_DIR / f"{env}_smoke.gif"
+    if gif:
+        gif_path.unlink(missing_ok=True)  # never show a GIF from an earlier run
+        cmd += ["--gif", str(gif_path)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=LOG_DIR,
                            env={**os.environ, **(extra_env or {})})
@@ -208,14 +213,16 @@ def run_smoke(env: str, python: str, script: str, timeout: float, extra_env: dic
     checks = []
     for i, st in enumerate(result["steps"]):
         skipped = st["ok"] and str(st["detail"]).startswith("skipped")
-        status = "info" if skipped else "ok" if st["ok"] else "fail"
+        status = "info" if skipped else "ok" if st["ok"] else "warn" if st.get("optional") else "fail"
         checks.append(Check(id=f"{env}.smoke.{i}", status=status,
                             message=f"smoke: {st['name']}: {st['detail']} ({st['seconds']:g} s)",
-                            fix=[] if st["ok"] else [f"see the full log: {log}"]))
+                            fix=[] if st["ok"] else [f"see the full log: {log}"],
+                            file=str(gif_path) if st["ok"] and str(gif_path) in str(st["detail"]) else None))
     return checks + warnings
 
 
-def _smoke_checks(env: str, python: str, spec: dict, sim_cfg, checks_so_far: list[Check]) -> list[Check]:
+def _smoke_checks(env: str, python: str, spec: dict, sim_cfg, checks_so_far: list[Check],
+                  gif: bool = False) -> list[Check]:
     smoke = spec.get("smoke")
     if not smoke:
         return []
@@ -227,13 +234,17 @@ def _smoke_checks(env: str, python: str, spec: dict, sim_cfg, checks_so_far: lis
         if not (sim_cfg.accept_eula or os.environ.get(var, "").upper() == "YES"):
             return [Check(id=f"{env}.smoke", status="warn", message="smoke test skipped: EULA not accepted")]
         extra[var] = "YES"
-    return run_smoke(env, python, smoke["script"], float(smoke.get("timeout", 300)), extra, smoke.get("log_warnings"))
+    return run_smoke(env, python, smoke["script"], float(smoke.get("timeout", 300)), extra,
+                     smoke.get("log_warnings"), gif=gif)
 
 
 def run_doctor(cfg: AppConfig, config_file: Path | None = None, rules: dict | None = None,
-               import_torch: bool = True, only: list[str] | None = None, smoke: bool = False) -> Report:
+               import_torch: bool = True, only: list[str] | None = None, smoke: bool = False,
+               gif: bool = False) -> Report:
     """only: names of environments to check ("studio", "mujoco", "isaac"); None = all.
-    smoke: also run each simulator's smoke program (slow: Isaac Sim takes a minute or more)."""
+    smoke: also run each simulator's smoke program (Isaac Sim: about 10 s, minutes on its first start).
+    gif: the smoke programs also render a GIF to look at (implies smoke)."""
+    smoke = smoke or gif
     rules = rules or load_rules()
     sysinfo = system.collect({f"workspace {w}": w for w in cfg.server.workspaces})
     checks = _system_checks(sysinfo, rules)
@@ -266,7 +277,7 @@ def run_doctor(cfg: AppConfig, config_file: Path | None = None, rules: dict | No
         checks += _gpu_checks(env, spec, sysinfo)
         checks += _eula_check(env, spec, cfg.simulator(env)) if env in SIMULATORS else []
         if smoke and env in SIMULATORS:
-            checks += _smoke_checks(env, python, spec, cfg.simulator(env), checks)
+            checks += _smoke_checks(env, python, spec, cfg.simulator(env), checks, gif=gif)
 
     return Report(config_file=str(config_file) if config_file else None, system=sysinfo,
                   environments=envs, checks=checks)
