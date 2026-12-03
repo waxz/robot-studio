@@ -116,8 +116,8 @@ def test_anymal_d_example(worker):
 def test_worker_not_configured():
     with pytest.raises(WorkerError, match="no Python configured"):
         WorkerClient.from_config(AppConfig(), "mujoco")
-    with pytest.raises(WorkerError, match="M4"):
-        WorkerClient("isaac", "/usr/bin/python3")
+    with pytest.raises(WorkerError, match="no worker for simulator 'gazebo'"):
+        WorkerClient("gazebo", "/usr/bin/python3")
 
 
 def test_worker_that_cannot_start():

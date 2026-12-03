@@ -13,4 +13,4 @@ elements:
     type: robot
     asset: urdf/anymal_d_grandtour.urdf
     base: floating
-    pose: {pos: [0, 0, 0.62]}
+    pose: {pos: [0, 0, 0.69]}  # straight legs reach 0.6785 m below the base: feet 1.2 cm above the ground

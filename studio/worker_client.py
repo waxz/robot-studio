@@ -11,7 +11,8 @@ from pathlib import Path
 from studio import protocol
 from studio.config import AppConfig
 
-WORKERS = {"mujoco": Path(__file__).with_name("workers") / "mujoco_worker.py"}
+WORKERS = {"mujoco": Path(__file__).with_name("workers") / "mujoco_worker.py",
+           "isaac": Path(__file__).with_name("workers") / "isaac_worker.py"}
 LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "workers"
 
 
@@ -26,7 +27,7 @@ class WorkerClient:
 
     def __init__(self, simulator: str, python: str | Path, start_timeout: float = 60.0):
         if simulator not in WORKERS:
-            raise WorkerError(f"no worker for simulator '{simulator}' yet (Isaac Sim arrives in M4)")
+            raise WorkerError(f"no worker for simulator '{simulator}'")
         self.simulator = simulator
         self.python = str(Path(python).expanduser())
         self.log = LOG_DIR / f"{simulator}.log"

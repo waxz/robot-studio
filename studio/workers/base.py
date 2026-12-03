@@ -21,8 +21,16 @@ class SimWorker(ABC):
         """Compile the project's scene; return a protocol SCENE."""
 
     @abstractmethod
-    def set_joints(self, element: str, joints: dict[str, float]) -> dict:
-        """Set joint positions of one element (kinematics only); return POSES."""
+    def set_joints(self, element: str, joints: dict[str, float], check: bool = False) -> dict:
+        """Set joint positions of one element (kinematics only); {"poses", "values", "limited", "collision_checked"}."""
+
+    @abstractmethod
+    def free_range(self, element: str, joint: str, steps: int = 180) -> dict:
+        """Contact-free interval of one joint around its current value."""
+
+    @abstractmethod
+    def body_mesh(self, body: int) -> dict:
+        """{"vertices", "faces"} of a body in its frame, for highlighting."""
 
     @abstractmethod
     def reset(self) -> dict:
@@ -36,7 +44,11 @@ class SimWorker(ABC):
         if op == "build":
             return {"ok": True, "scene": self.build(msg["project"])}
         if op == "set_joints":
-            return {"ok": True, "poses": self.set_joints(msg["element"], msg["joints"])}
+            return {"ok": True, **self.set_joints(msg["element"], msg["joints"], bool(msg.get("check")))}
+        if op == "free_range":
+            return {"ok": True, **self.free_range(msg["element"], msg["joint"], int(msg.get("steps", 180)))}
+        if op == "body_mesh":
+            return {"ok": True, **self.body_mesh(int(msg["body"]))}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")

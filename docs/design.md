@@ -194,6 +194,41 @@ Also found:
   took 7.4 s of a 10 s build. The model keeps its full textures.
 - `base.dae` contains a line object (`LineSet`); neither path draws it.
 
+### 3.5 Isaac worker, first stage: the USD reader
+
+`studio/workers/isaac_worker.py` runs in the Isaac venv with plain `pxr`, numpy and trimesh, without starting Isaac
+Sim (about 1 s instead of about 10 s, and no EULA needed). It reads exactly what Isaac loads:
+- a URDF is converted with urdf-usd-converter (cached in `~/.cache/robot_studio/isaac/`); a USD asset is read as is;
+- bodies are the prims with `RigidBodyAPI`, masses come from `MassAPI`, geometry with its materials and textures
+  from the `Mesh`/`Cube`/`Sphere`/`Cylinder`/`Capsule` prims under each body (per-subset materials, UVs);
+- joints are posed with the USD joint frames, the ones PhysX uses: child = parent * frame0 * motion(q) * frame1^-1. A
+  joint target that is a plain Xform inside a body (ANYmal D's `box_base`) is resolved to that body. At load, the
+  frames are checked against the authored pose.
+
+Checked on ANYmal D: 64.49221 kg, the same looks as the MuJoCo worker (37 textured, 26 coloured, 1 grey), and the
+same foot position as MuJoCo after the same joint moves (within 1e-5 m; a test). PhysX itself (collision check,
+physics) needs Isaac Sim (SimulationApp) and comes with M4; until then the scene's `capabilities` say so and the UI
+greys out the collision check.
+
+### 3.6 Explorer and joints
+
+- Explorer panel: element, body (tree order) and joint dropdowns; clicking a part in the 3D view selects its body.
+  The selection is highlighted: the body's whole rigid part (bodies welded to it: what moves with it) in orange, its
+  frame axes, and the joint axis. Details: mass, centre of mass, inertia, parent, children, world position; joint
+  type, axis, limits, value.
+- Joint inputs: a slider and a number box per selected joint (degrees for hinges), kept in sync with the per-robot
+  joint sliders.
+- Collision check (MuJoCo): a joint move walks its path in 0.02 rad (or m) steps and stops at the last contact-free
+  point (bisection inside the blocked step); the panel says which contact stopped it. "Free range" sweeps a joint to
+  each limit and reports the contact-free interval and what blocks it. Rules:
+  - a move may not create a contact, or deepen an existing one by more than 2 mm, compared with before the move;
+  - overlaps between a robot's own bodies in its initial pose are allowed up to their initial depth (URDF collision
+    shapes often overlap at the joints);
+  - parent-child pairs are checked (MuJoCo's physics filters a body against its parent's whole weld group, which would
+    let a knee fold the shank through the thigh); bodies welded together never collide.
+- Found with it: in the ANYmal D example, straight legs reach 0.6785 m below the base, so the old height of 0.62 m put
+  the feet 5.9 cm into the floor. The example now stands at 0.69 m.
+
 ## 4. Configuration
 
 | File | Where | Content |
@@ -362,7 +397,7 @@ robot_studio/
 | M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi). **Done**: 64.495 kg compiled vs 64.492 kg in the URDF's `<mass>` values (the file's `boundmass` gives 27 massless frame links 0.1 g each) |
 | M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
 | M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release) | the robot hangs in the harness, is released at 1 s and lands |
-| M4 | Isaac worker with the same protocol; Isaac physics panel; USD loading and conversion | the same project runs after switching `simulator` |
+| M4 | Isaac worker with PhysX (SimulationApp): collision check, physics; Isaac physics panel. **Started**: the USD reader (3.5) loads URDF and USD, draws and poses them | the same project runs after switching `simulator` |
 | Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
 
 Not planned: several users at once, remote access without a tunnel, running two simulators at the same time.

@@ -195,6 +195,9 @@ class MujocoWorker(SimWorker):
                 d.qpos[m.jnt_qposadr[jid]] = value
         mujoco.mj_forward(m, d)
         self.m, self.d, self.qpos0 = m, d, d.qpos.copy()
+        # contacts between a robot's own bodies in the initial pose are allowed (URDF collision shapes often overlap
+        # at the joints); any other contact limits joint moves when the collision check is on
+        self.allowed = {pair: depth for pair, depth in self._contacts().items() if self._same_element(pair)}
         return self._scene(project, sources, warnings)
 
     # ---- scene description -------------------------------------------------------------------------------------
@@ -209,6 +212,7 @@ class MujocoWorker(SimWorker):
             joints = [m.joint(j).name for j in range(m.njnt) if m.jnt_bodyid[j] == b]
             bodies.append({"name": name, "element": self._element_of(name), "parent": int(m.body_parentid[b]),
                            "mass": float(m.body_mass[b]), "subtree_mass": float(m.body_subtreemass[b]),
+                           "com": m.body_ipos[b].tolist(), "inertia": m.body_inertia[b].tolist(),
                            "joints": joints})
 
         groups: dict[tuple[int, str], list[int]] = {}
@@ -248,7 +252,8 @@ class MujocoWorker(SimWorker):
                 jname = m.joint(j).name.split("/", 1)[-1] or f"joint{j}"
                 joints.append({"name": jname, "type": jtype,
                                "range": m.jnt_range[j].tolist() if scalar and m.jnt_limited[j] else None,
-                               "value": float(d.qpos[m.jnt_qposadr[j]]) if scalar else None})
+                               "value": float(d.qpos[m.jnt_qposadr[j]]) if scalar else None,
+                               "body": int(m.jnt_bodyid[j]), "axis": m.jnt_axis[j].tolist()})
             looks = self._looks(eid, bodies)
             if looks["visual"] and looks["default"] == looks["visual"]:
                 warnings.append({"element": eid, "message": "no colours or textures: drawn in default grey"})
@@ -263,7 +268,9 @@ class MujocoWorker(SimWorker):
 
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
-                "total_mass": float(m.body_subtreemass[0]), "warnings": warnings}
+                "total_mass": float(m.body_subtreemass[0]), "warnings": warnings,
+                "capabilities": {"collision": True, "physics": False,
+                                 "note": "MuJoCo contacts (mj_collision); physics stepping arrives with M3"}}
 
     def _looks(self, eid: str, bodies: list[dict]) -> dict:
         """How the element's visual geoms get their look: texture, colour (rgba or material), or MuJoCo's default."""
@@ -300,13 +307,139 @@ class MujocoWorker(SimWorker):
         return {"pos": self.d.xpos.astype(np.float32), "quat": self.d.xquat.astype(np.float32)}
 
     # ---- interaction --------------------------------------------------------------------------------------------
-    def set_joints(self, element: str, joints: dict[str, float]) -> dict:
+    # ---- contacts -----------------------------------------------------------------------------------------------
+    PENETRATION = 1e-4  # m: contacts shallower than this are touching, not colliding
+    DEEPER = 2e-3  # m: an existing overlap may get this much deeper before a move counts as colliding
+    PATH_STEP = 0.02  # rad or m: moves are checked along their path at this step (a foot must not pass the floor)
+
+    def _contacts(self) -> dict[tuple[int, int], float]:
+        """Body pairs in contact at the current qpos.
+
+        Unlike MuJoCo's physics, parent-child pairs are included: MuJoCo filters a body against its parent's whole
+        weld group, so a knee could fold the shank through the thigh. Overlaps already present in the initial pose
+        are allowed up to their initial depth (self.allowed). Bodies welded together never collide.
+        Returns {body pair: deepest penetration (m)}."""
+        m, d = self.m, self.d
+        flag = int(mujoco.mjtDisableBit.mjDSBL_FILTERPARENT)
+        saved = m.opt.disableflags
+        m.opt.disableflags = saved | flag
+        try:
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_collision(m, d)
+        finally:
+            m.opt.disableflags = saved
+        pairs: dict[tuple[int, int], float] = {}
+        for c in d.contact[: d.ncon]:
+            if c.dist < -self.PENETRATION:
+                a, b = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+                key = (min(a, b), max(a, b))
+                pairs[key] = max(pairs.get(key, 0.0), float(-c.dist))
+        return pairs
+
+    def _same_element(self, pair) -> bool:
+        ea, eb = (self._element_of(self.m.body(b).name) for b in pair)
+        return ea is not None and ea == eb
+
+    def _new_contacts(self, before: dict) -> set:
+        """Pairs that are new, or deeper than before the move (or than in the initial pose) by more than DEEPER."""
+        return {pair for pair, depth in self._contacts().items()
+                if depth > max(before.get(pair, 0.0), self.allowed.get(pair, 0.0)) + (
+                    self.DEEPER if pair in before or pair in self.allowed else 0.0)}
+
+    def _names(self, pairs) -> list[list[str]]:
+        return sorted([self.m.body(a).name or "world", self.m.body(b).name or "world"] for a, b in pairs)
+
+    def _qadr(self, element: str, name: str) -> int:
+        m = self.m
+        return int(m.jnt_qposadr[m.joint(f"{element}/{name}").id])
+
+    def set_joints(self, element: str, joints: dict[str, float], check: bool = False) -> dict:
         m, d = self._require()
+        q_from = d.qpos.copy()
+        before = self._contacts() if check else {}
+        q_to = q_from.copy()
         for name, value in joints.items():
-            j = m.joint(f"{element}/{name}").id
-            d.qpos[m.jnt_qposadr[j]] = value
+            q_to[self._qadr(element, name)] = value
+        d.qpos[:] = q_to
+        limited = {}
+        if check:  # walk the straight path from q_from to q_to; stop at the last contact-free point
+            n = max(1, int(np.ceil(np.abs(q_to - q_from).max() / self.PATH_STEP)))
+            done = 1.0
+            for k in range(1, n + 1):
+                d.qpos[:] = q_from + (k / n) * (q_to - q_from)
+                blocking = self._new_contacts(before)
+                if blocking:  # bisection inside the blocked step
+                    lo, hi = (k - 1) / n, k / n
+                    for _ in range(12):
+                        mid = (lo + hi) / 2
+                        d.qpos[:] = q_from + mid * (q_to - q_from)
+                        found = self._new_contacts(before)
+                        if found:
+                            hi, blocking = mid, found
+                        else:
+                            lo = mid
+                    done = lo
+                    limited = {n_: {"requested": float(v), "contacts": self._names(blocking)}
+                               for n_, v in joints.items()}
+                    break
+            d.qpos[:] = q_from + done * (q_to - q_from)
         mujoco.mj_kinematics(m, d)
-        return self._poses()
+        values = {n: float(d.qpos[self._qadr(element, n)]) for n in joints}
+        return {"poses": self._poses(), "values": values, "limited": limited, "collision_checked": check}
+
+    def free_range(self, element: str, joint: str, steps: int = 180) -> dict:
+        """Sweep the joint from its current value to each limit; stop at the first new contact."""
+        m, d = self._require()
+        jid = m.joint(f"{element}/{joint}").id
+        adr = int(m.jnt_qposadr[jid])
+        jtype = JOINT_TYPES[int(m.jnt_type[jid])]
+        limits = m.jnt_range[jid].tolist() if m.jnt_limited[jid] else ([-np.pi, np.pi] if jtype == "hinge"
+                                                                     else [-1.0, 1.0])
+        q_save = d.qpos.copy()
+        q0 = float(q_save[adr])
+        before = self._contacts()
+        out = {"limits": limits, "collision_checked": True}
+        for side, end in (("lo", limits[0]), ("hi", limits[1])):
+            reached, blocked = end, []
+            for k in range(1, steps + 1):
+                q = q0 + (end - q0) * k / steps
+                d.qpos[:] = q_save
+                d.qpos[adr] = q
+                found = self._new_contacts(before)
+                if found:
+                    reached, blocked = q0 + (end - q0) * (k - 1) / steps, self._names(found)
+                    break
+            out[side], out[f"blocked_{side}"] = float(reached), blocked
+        d.qpos[:] = q_save
+        mujoco.mj_kinematics(m, d)
+        return out
+
+    def body_mesh(self, body: int) -> dict:
+        """The rigid part the body belongs to (every body welded to it), in the body's frame: what moves with it.
+        Visual geometry when the part has some, else collision geometry."""
+        from mjviser.conversions import merge_geoms
+
+        m, d = self._require()
+        weld = int(m.body_weldid[body])
+        element = self._element_of(m.body(body).name)
+        group = [b for b in range(1, m.nbody) if int(m.body_weldid[b]) == weld
+                 and self._element_of(m.body(b).name) == element] if weld else [body]
+        geoms = [g for g in range(m.ngeom) if int(m.geom_bodyid[g]) in group
+                 and int(m.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_PLANE)]
+        visual = [g for g in geoms if not (m.geom_contype[g] or m.geom_conaffinity[g])]
+        geoms = visual or geoms
+        verts, faces, n = [], [], 0
+        inv = np.linalg.inv(_body_tf(d, body))
+        for g in geoms:
+            mesh = merge_geoms(m, [g])  # in its own body's frame
+            rel = inv @ _body_tf(d, int(m.geom_bodyid[g]))
+            v = np.asarray(mesh.vertices) @ rel[:3, :3].T + rel[:3, 3]
+            verts.append(v)
+            faces.append(np.asarray(mesh.faces) + n)
+            n += len(v)
+        if not verts:
+            return {"vertices": np.zeros((0, 3), np.float32), "faces": np.zeros((0, 3), np.int32)}
+        return {"vertices": np.vstack(verts).astype(np.float32), "faces": np.vstack(faces).astype(np.int32)}
 
     def reset(self) -> dict:
         m, d = self._require()
@@ -318,6 +451,13 @@ class MujocoWorker(SimWorker):
         if self.m is None:
             raise RuntimeError("no scene: send 'build' first")
         return self.m, self.d
+
+
+def _body_tf(d: mujoco.MjData, body: int) -> np.ndarray:
+    t = np.eye(4)
+    t[:3, :3] = d.xmat[body].reshape(3, 3)
+    t[:3, 3] = d.xpos[body]
+    return t
 
 
 def _mat_to_quat(mat) -> list[float]:

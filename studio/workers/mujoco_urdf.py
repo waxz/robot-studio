@@ -29,6 +29,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from studio.workers.urdf_packages import resolve_uri
+
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "mujoco"
 MUJOCO_MESH = {".stl", ".obj", ".msh"}
 CONVERTER_VERSION = 4  # bump to invalidate caches when the conversion changes
@@ -56,35 +58,6 @@ class Visual:
 def _floats(text: str | None, n: int, default: float = 0.0) -> np.ndarray:
     vals = [float(v) for v in (text or "").split()]
     return np.array(vals if len(vals) == n else [default] * n, float)
-
-
-def resolve_uri(uri: str, urdf_dir: Path, packages: dict[str, Path] | None = None) -> Path:
-    """package://NAME/rest, file://path, absolute or relative (to the URDF's folder)."""
-    if uri.startswith("file://"):
-        return Path(uri[7:])
-    if uri.startswith("package://"):
-        name, _, rest = uri[10:].partition("/")
-        root = (packages or {}).get(name) or _find_package(name, urdf_dir)
-        if root is None:
-            raise FileNotFoundError(f"ROS package '{name}' not found for {uri} (searched the URDF's parent folders "
-                                    f"and ROS_PACKAGE_PATH)")
-        return root / rest
-    p = Path(uri)
-    return p if p.is_absolute() else urdf_dir / p
-
-
-def _find_package(name: str, start: Path) -> Path | None:
-    candidates = [*start.resolve().parents, start.resolve()]
-    candidates += [Path(p) for p in os.environ.get("ROS_PACKAGE_PATH", "").split(":") if p]
-    for c in candidates:
-        if c.name == name and c.is_dir():
-            return c
-        if (c / name).is_dir():
-            return c / name
-        xml = c / "package.xml"
-        if xml.exists() and f"<name>{name}</name>" in xml.read_text(errors="replace"):
-            return c
-    return None
 
 
 def _look(mat: ET.Element | None, named: dict[str, Look], urdf_dir: Path, packages) -> Look:

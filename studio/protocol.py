@@ -7,8 +7,18 @@ are dicts of plain Python values and numpy arrays (both sides have numpy).
 Requests (studio -> worker), each answered by exactly one reply:
     {"op": "ping"}                                   -> {"ok": True, "simulator": str, "version": str}
     {"op": "build", "project": dict}                 -> {"ok": True, "scene": SCENE}
-    {"op": "set_joints", "element": id, "joints": {name: value}}   kinematics only, no physics step
-                                                     -> {"ok": True, "poses": POSES}
+    {"op": "set_joints", "element": id, "joints": {name: value}, "check": bool}
+        kinematics only, no physics step. With check (and capabilities.collision), a move that creates a contact the
+        robot did not have before stops at the last contact-free point (bisection along the move):
+                                                     -> {"ok": True, "poses": POSES, "values": {name: value reached},
+                                                         "limited": {name: {"requested": v, "contacts": [PAIR]}},
+                                                         "collision_checked": bool}
+    {"op": "free_range", "element": id, "joint": name, "steps": int}
+        the interval around the joint's current value it can move through without a new contact, other joints fixed
+                                                     -> {"ok": True, "lo", "hi", "limits": [lo, hi],
+                                                         "blocked_lo": [PAIR], "blocked_hi": [PAIR], "collision_checked"}
+    {"op": "body_mesh", "body": index}               -> {"ok": True, "vertices": float32 [n, 3], "faces": int32 [m, 3]}
+        the body's visual geometry (collision if it has none) in its own frame, untextured: for highlighting
     {"op": "reset"}                                  -> {"ok": True, "poses": POSES}
     {"op": "shutdown"}                               -> {"ok": True}
 Failure: {"ok": False, "error": str, "traceback": str}
@@ -16,14 +26,17 @@ Failure: {"ok": False, "error": str, "traceback": str}
 SCENE:
     simulator, version: str
     bodies: list of {"name", "element" (id or None for the world), "parent" (index), "mass", "subtree_mass",
-                     "joints": [names]}
+                     "com": [3] and "inertia": [3] (principal moments) in the body frame, "joints": [names]}
     meshes: list of {"body": index, "kind": "visual" | "collision", "glb": bytes}   geometry in the body frame
     planes: list of {"element": id, "pos": [3], "quat": [4]}                        infinite ground planes
     poses: POSES
     elements: {id: {"type", "mass", "source_mass", "root_body", "joints": [JOINT], "nq", "nv", "nu", ...}}
     total_mass: float
     warnings: list of {"element": id or None, "message": str}
-JOINT: {"name", "type": "free" | "ball" | "slide" | "hinge", "range": [lo, hi] or None, "value": float or None}
+    capabilities: {"collision": bool, "physics": bool, "note": str}
+JOINT: {"name", "type": "free" | "ball" | "slide" | "hinge", "range": [lo, hi] or None, "value": float or None,
+        "body": index of the body it moves, "axis": [3] in that body's frame}
+PAIR: [body name, body name] of a contact
 POSES: {"pos": float32 [nbody, 3], "quat": float32 [nbody, 4] (w, x, y, z)}, world frame, Z up
 """
 

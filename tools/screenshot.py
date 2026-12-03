@@ -35,13 +35,29 @@ def main() -> int:
     ap.add_argument("--look-at", default="0,0,0.35", help="camera target x,y,z")
     ap.add_argument("--size", default="1400x850")
     ap.add_argument("--wait", type=float, default=5.0, help="seconds for meshes to arrive before the shot")
+    ap.add_argument("--simulator", choices=["mujoco", "isaac"], help="override the project's simulator")
+    ap.add_argument("--select", help="body to select first, as ELEMENT/BODY (highlight and details)")
+    ap.add_argument("--move", action="append", default=[], help="ELEMENT/JOINT=VALUE (rad or m), in order")
     args = ap.parse_args()
 
     path = Path(args.project).expanduser()
     path = path / "project.yaml" if path.is_dir() else path
     cfg, _ = load_config()
-    app = StudioApp(cfg, load_project(path), path, host="127.0.0.1", port=_free_port(), verbose=False)
+    project = load_project(path)
+    if args.simulator:
+        project = project.model_copy(update={"simulator": args.simulator})
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=_free_port(), verbose=False)
     app.start()
+    if app.scene is None:
+        print("the scene did not build: see the error in the page", file=sys.stderr)
+    else:
+        for move in args.move:
+            target, value = move.split("=")
+            element, joint = target.split("/", 1)
+            app.move_joint(element, joint, float(value))
+        if args.select:
+            names = [b["name"] for b in app.scene["bodies"]]
+            app.select_body(names.index(args.select))
     width, height = (int(v) for v in args.size.split("x"))
     try:
         with sync_playwright() as p:
