@@ -1,0 +1,67 @@
+"""Command-line interface: `studio doctor`, `studio config`. More commands arrive with later milestones."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from studio import __version__
+from studio.config import DEFAULT_PATH, load_config, write_template
+
+
+def _doctor(args) -> int:
+    from studio.doctor import format_report, load_rules, run_doctor
+
+    cfg, cfg_file = load_config(args.config)
+    report = run_doctor(cfg, cfg_file, rules=load_rules(args.rules), import_torch=not args.no_import,
+                        only=args.only or None)
+    if args.json:
+        print(report.model_dump_json(indent=2))
+    else:
+        print(format_report(report, verbose=args.verbose))
+    return 1 if report.worst == "fail" else 0
+
+
+def _config(args) -> int:
+    if args.action == "init":
+        try:
+            p = write_template(args.config, force=args.force)
+        except FileExistsError as e:
+            print(f"{e} exists; use --force to overwrite", file=sys.stderr)
+            return 1
+        print(f"wrote {p}")
+        return 0
+    cfg, cfg_file = load_config(args.config)
+    print(f"# {cfg_file or 'built-in defaults; no file at ' + str(DEFAULT_PATH)}")
+    print(cfg.model_dump_json(indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="studio", description="Robot Studio")
+    p.add_argument("--version", action="version", version=f"robot-studio {__version__}")
+    p.add_argument("--config", help=f"app config file (default {DEFAULT_PATH})")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    d = sub.add_parser("doctor", help="check the machine and the simulator environments")
+    d.add_argument("--json", action="store_true", help="machine-readable report")
+    d.add_argument("-v", "--verbose", action="store_true", help="list every installed package")
+    d.add_argument("--only", action="append", choices=["studio", "mujoco", "isaac"], help="check only this environment")
+    d.add_argument("--no-import", action="store_true", help="do not import torch (faster, no CUDA check)")
+    d.add_argument("--rules", help="rules file (default: the built-in studio/doctor/rules/default.yaml)")
+    d.set_defaults(func=_doctor)
+
+    c = sub.add_parser("config", help="show or create the app config")
+    c.add_argument("action", choices=["show", "init"])
+    c.add_argument("--force", action="store_true")
+    c.set_defaults(func=_config)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

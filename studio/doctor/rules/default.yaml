@@ -1,0 +1,69 @@
+# Doctor rules: requirements and install hints. Data, not code, so they can be updated without a release.
+# Placeholders in `install`: {python} = the simulator's interpreter, {torch_wheel} = the torch CUDA wheel tag
+# that suits the driver (from torch_cuda_wheels).
+schema_version: 1
+
+system:
+  min_ram_gb: 16
+  min_free_disk_gb: 20
+
+# Newest first: [lowest driver CUDA version, wheel tag]. Wheel index: https://download.pytorch.org/whl/<tag>
+torch_cuda_wheels:
+  - ["13.0", "cu130"]
+  - ["12.8", "cu128"]
+  - ["12.6", "cu126"]
+  - ["11.8", "cu118"]
+
+driver_install: "sudo ubuntu-drivers install   # then reboot"
+
+simulators:
+  mujoco:
+    required:
+      mujoco:
+        min: "3.2.0"
+        why: "MjSpec.attach, used to combine several robots"
+        install: "uv pip install --python {python} 'mujoco>=3.2'"
+      numpy:
+        install: "uv pip install --python {python} numpy"
+    optional:
+      torch:
+        why: "policies and learned actuator models"
+        install: "uv pip install --python {python} torch --index-url https://download.pytorch.org/whl/{torch_wheel}"
+      mujoco-warp:
+        why: "GPU MuJoCo"
+        install: "uv pip install --python {python} mujoco-warp"
+      warp-lang:
+        why: "needed by mujoco-warp"
+        install: "uv pip install --python {python} warp-lang"
+      trimesh:
+        why: "mesh export to the web UI (M1)"
+        install: "uv pip install --python {python} trimesh"
+      mjviser:
+        why: "MuJoCo geometry conversion for the web UI (M1)"
+        install: "uv pip install --python {python} mjviser"
+
+  isaac:
+    gpu_required: true
+    # Approximate minimums from NVIDIA's Isaac Sim requirements; check the current release notes.
+    min_vram_gb: 8
+    recommended_vram_gb: 16
+    min_compute_capability: "8.0"
+    eula_env: OMNI_KIT_ACCEPT_EULA
+    required:
+      isaacsim:
+        why: "Isaac Sim runtime"
+        install: "uv pip install --python {python} 'isaacsim[all,extscache]' --extra-index-url https://pypi.nvidia.com"
+      torch:
+        why: "Isaac Sim and Isaac Lab depend on it"
+        install: "uv pip install --python {python} torch --index-url https://download.pytorch.org/whl/{torch_wheel}"
+    optional:
+      isaaclab:
+        why: "Isaac Lab tools and scene configs"
+        install: "see https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html"
+
+# The studio app's own environment (the interpreter running `studio`).
+studio:
+  optional:
+    viser:
+      why: "web UI (M1)"
+      install: "uv pip install --python {python} viser"

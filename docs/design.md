@@ -4,7 +4,7 @@ Robot Studio is a local web application for building robot simulation scenes. Py
 simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03 (frontend changed to viser the same day), implementation not started. Next step: M0.
+Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 done on 2026-12-03. Next step: M1.
 
 ## 1. Decisions
 
