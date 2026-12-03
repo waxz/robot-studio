@@ -58,10 +58,15 @@ def _serve(args) -> int:
 
     host = args.host or cfg.server.host
     port = args.port or cfg.server.port
-    app = StudioApp(cfg, project, path, host=host, port=port + 1, verbose=False)  # the 3D view (viser)
-    web = StudioWeb(app, host, port)  # the page: 3D view and the studio panel
+    import socket
+
+    with socket.socket() as sock:  # the 3D view (viser) on an internal port, reached through the page's port
+        sock.bind(("127.0.0.1", 0))
+        internal = sock.getsockname()[1]
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=internal, verbose=False)
+    web = StudioWeb(app, host, port)  # one port: the page, the panel API and the 3D view under /viser/
     web.start()
-    print(f"Robot Studio: {web.url}  (3D view alone: {app.url}; Ctrl-C to stop)")
+    print(f"Robot Studio: {web.url}  (Ctrl-C to stop)")
     app.start()
     try:
         import time

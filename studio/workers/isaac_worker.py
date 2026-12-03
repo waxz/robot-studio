@@ -542,12 +542,159 @@ class PhysxContacts:
         return out
 
 
+class PhysxDynamics:
+    """The scene simulated by PhysX: each robot keeps its articulation (a floating base has its world anchor joint
+    switched off; the URDF converter anchors the root), every hinge and slide joint gets a PhysX drive (the hold: its
+    stiffness and damping are kp and kd, 0 for limp), the floor is a static plane, gravity is on the scene. After each
+    step the link poses are not read one by one: the joint values and the root pose are, and the studio's forward
+    kinematics (the same USD joint frames) gives the rest."""
+
+    def __init__(self, robots: dict, ground: bool, gravity: float, dt: float):
+        import omni.physics.tensors as tensors
+        import omni.physx
+        import omni.usd
+        from pxr import PhysicsSchemaTools, PhysxSchema
+
+        self._decode = PhysicsSchemaTools.intToSdfPath
+        self.sim = omni.physx.get_physx_simulation_interface()
+        self.physx = omni.physx.get_physx_interface()
+        self.dt = dt
+        ctx = omni.usd.get_context()
+        if PhysxContacts.attached:
+            self.sim.detach_stage()
+        ctx.new_stage()
+        stage = self.stage = ctx.get_stage()
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        scene = self.scene = UsdPhysics.Scene.Define(stage, "/physicsScene")
+        scene.CreateGravityDirectionAttr(Gf.Vec3f(0, 0, -1))
+        scene.CreateGravityMagnitudeAttr(float(gravity))
+        px = PhysxSchema.PhysxSceneAPI.Apply(scene.GetPrim())
+        px.CreateTimeStepsPerSecondAttr(int(round(1 / dt)))
+        px.CreateEnableGPUDynamicsAttr(False)
+        px.CreateBroadphaseTypeAttr("MBP")
+        self.items = []  # (element, robot, articulation root path)
+        for k, (eid, robot) in enumerate(robots.items()):
+            root = f"/World/r{k}"
+            prim = stage.DefinePrim(root, "Xform")
+            prim.GetReferences().AddReference(str(robot.entry))
+            UsdGeom.Xformable(prim).AddTransformOp().Set(Gf.Matrix4d(robot.place.T.tolist()))
+            articulation = None
+            for p in Usd.PrimRange(prim):
+                if p.HasAPI(UsdPhysics.ArticulationRootAPI):
+                    articulation = str(p.GetPath())
+                    # links of one robot do not collide with each other in the dynamics (as usual for legged robots
+                    # in Isaac; MuJoCo similarly filters a body against its parent's weld group): their shapes
+                    # overlap where links are welded or jointed, and the contacts would jam the joints
+                    PhysxSchema.PhysxArticulationAPI.Apply(p).CreateEnabledSelfCollisionsAttr(False)
+                if p.IsA(UsdPhysics.Joint):
+                    j = UsdPhysics.Joint(p)
+                    b0 = j.GetBody0Rel().GetTargets()
+                    anchored = not b0 or not stage.GetPrimAtPath(b0[0]).HasAPI(UsdPhysics.RigidBodyAPI)
+                    if anchored and robot.base == "floating":
+                        # the converter's root_joint: base fixed to the robot's top Xform (not a body), i.e. the world
+                        p.SetActive(False)
+                        continue
+                    kind = {"PhysicsRevoluteJoint": "angular", "PhysicsPrismaticJoint": "linear"}.get(p.GetTypeName())
+                    if kind:
+                        drive = UsdPhysics.DriveAPI.Apply(p, kind)
+                        drive.CreateStiffnessAttr(0.0)
+                        drive.CreateDampingAttr(0.0)
+                        drive.CreateMaxForceAttr(1e6)
+                if p.HasAPI(UsdPhysics.RigidBodyAPI):
+                    PhysxSchema.PhysxContactReportAPI.Apply(p).CreateThresholdAttr(0.0)
+            if articulation is None:
+                raise RuntimeError(f"{eid}: no articulation root in {robot.entry}")
+            self.items.append((eid, robot, articulation))
+        if ground:
+            plane = UsdGeom.Plane.Define(stage, "/World/ground")
+            plane.CreateAxisAttr("Z")
+            UsdPhysics.CollisionAPI.Apply(plane.GetPrim())
+        self.sim.attach_stage(ctx.get_stage_id())
+        PhysxContacts.attached = True
+        self.physx.start_simulation()
+        self.physx.update_simulation(dt, 0.0)  # PhysX parses the stage on the first update; views need it
+        self.t = 0.0
+        self.view = tensors.create_simulation_view("numpy", ctx.get_stage_id())
+        self.arts = []
+        for eid, robot, path in self.items:
+            av = self.view.create_articulation_view(path)
+            meta = av.shared_metatype
+            by_name = {j["name"]: j for j in robot.joints}
+            dofs = [by_name.get(n) for n in meta.dof_names]
+            q = np.array([[d["value"] if d else 0.0 for d in dofs]], np.float32)
+            idx = np.arange(1, dtype=np.uint32)
+            av.set_dof_positions(q, idx)
+            av.set_dof_velocities(np.zeros_like(q), idx)
+            av.set_dof_position_targets(q, idx)
+            root_i = next(i for i, prim in enumerate(robot.prims) if str(prim.GetPath()).endswith(path.split("/")[-1])
+                          and robot.parent[i] < 0)
+            self.arts.append({"element": eid, "robot": robot, "view": av, "dofs": dofs, "targets": q.copy(),
+                              "gains": None, "root": root_i})
+        self.contacts: list = []
+        self._contact_state: dict = {}
+
+    def set_gravity(self, g: float) -> None:
+        self.scene.GetGravityMagnitudeAttr().Set(float(g))
+
+    def set_targets(self, targets: dict) -> None:
+        for a in self.arts:
+            for name, v in (targets or {}).get(a["element"], {}).items():
+                for k, d in enumerate(a["dofs"]):
+                    if d is not None and d["name"] == name:
+                        a["targets"][0, k] = float(v)
+
+    def step(self, n: int, hold: dict | None) -> bool:
+        """n physics steps; False if the state is no longer finite."""
+        idx = np.arange(1, dtype=np.uint32)
+        for a in self.arts:
+            gains = (float(hold["kp"]), float(hold["kd"])) if hold else (0.0, 0.0)
+            if gains != a["gains"]:
+                shape = a["targets"].shape
+                a["view"].set_dof_stiffnesses(np.full(shape, gains[0], np.float32), idx)
+                a["view"].set_dof_dampings(np.full(shape, gains[1], np.float32), idx)
+                a["gains"] = gains
+            a["view"].set_dof_position_targets(a["targets"], idx)
+        for _ in range(max(1, n)):
+            self.t += self.dt
+            self.physx.update_simulation(self.dt, self.t)
+            headers, cdata = self.sim.get_contact_report()
+            for h in headers:  # reports come as changes: keep the current set per pair of shapes
+                key = (int(h.collider0), int(h.collider1))
+                if str(h.type).endswith("LOST"):
+                    self._contact_state.pop(key, None)
+                elif h.num_contact_data:
+                    self._contact_state[key] = [list(cdata[h.contact_data_offset + k].position)
+                                                for k in range(h.num_contact_data)]
+        self.contacts = [p for pts in self._contact_state.values() for p in pts][:200]
+        ok = True
+        for a in self.arts:  # back into the robot: joint values and root pose; forward kinematics does the rest
+            q = np.asarray(a["view"].get_dof_positions())[0]
+            lt = np.asarray(a["view"].get_link_transforms())[0]
+            if not (np.all(np.isfinite(q)) and np.all(np.isfinite(lt))):
+                ok = False
+                continue
+            for d, v in zip(a["dofs"], q):
+                if d is not None:
+                    d["value"] = float(v)
+            robot = a["robot"]
+            root_t = np.asarray(a["view"].get_root_transforms())[0]
+            t = _tf(root_t[:3], (root_t[6], root_t[3], root_t[4], root_t[5]))
+            robot.place = t @ np.linalg.inv(robot.rest[a["root"]])
+        return ok
+
+
 class IsaacWorker(SimWorker, ContactLimits):
     simulator = "isaac"
     formats = {"urdf", "usd"}
 
+    DT = 0.005  # s: PhysX step of the dynamic scene
+
     def __init__(self):
         self.physx: PhysxContacts | None = None
+        self.dyn: PhysxDynamics | None = None
+        self.gravity = 9.81
+        self._ground = False
         self.body_names: list[str] = []
         self.robots: dict[str, Robot] = {}
         self.scene_bodies: list[tuple[str | None, int]] = []  # scene body index -> (element, robot body index)
@@ -594,6 +741,8 @@ class IsaacWorker(SimWorker, ContactLimits):
                 else:
                     j["value"] = float(value)
             robot.q0 = {j["name"]: j["value"] for j in robot.joints}
+            robot.base = el.get("base", "floating")
+            robot.place0 = robot.place.copy()
             self.robots[eid] = robot
             offset = len(bodies)
             masses = robot.masses()
@@ -639,22 +788,31 @@ class IsaacWorker(SimWorker, ContactLimits):
             bodies[i]["subtree_mass"] += bodies[i]["mass"]
             bodies[bodies[i]["parent"]]["subtree_mass"] += bodies[i]["subtree_mass"]
         self.body_names = [b["name"] for b in bodies]
-        self.physx, self.allowed = None, {}
+        self.physx, self.dyn, self.allowed = None, None, {}
+        self._ground = bool(planes)
+        self._index = {sb: k for k, sb in enumerate(self.scene_bodies) if sb[0] is not None}
         if APP is not None:
-            index = {sb: k for k, sb in enumerate(self.scene_bodies) if sb[0] is not None}
-            self.physx = PhysxContacts(self.robots, index, ground=bool(planes))
+            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground)
             self.allowed = self._initial_overlaps()
-            note = "PhysX contacts (kinematic copy of the scene); physics stepping arrives with M4"
+            note = "PhysX: contacts (a kinematic copy of the scene) and physics (the articulations)"
         else:
             note = ("USD reader without PhysX: set accept_eula = true under [simulators.isaac] in studio.toml to "
                     "start Isaac Sim for the collision check")
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
                 "total_mass": bodies[0]["subtree_mass"], "warnings": warnings,
-                "capabilities": {"collision": self.physx is not None, "physics": False, "note": note}}
+                "capabilities": {"collision": self.physx is not None, "physics": APP is not None, "note": note},
+                "physics": {"timestep": self.DT, "gravity": [0.0, 0.0, -self.gravity]}}
 
     # ---- contacts (rules in ContactLimits) ---------------------------------------------------------------------
+    def _kinematic_scene(self) -> None:
+        """The contact checks need the kinematic copy: rebuild it if the dynamic scene replaced it."""
+        if self.dyn is not None:
+            self.dyn = None
+            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground)
+
     def _contacts(self) -> dict[tuple[int, int], float]:
+        self._kinematic_scene()
         world = {eid: r.fk() for eid, r in self.robots.items()}
         poses = {k: world[eid][i] for k, (eid, i) in enumerate(self.scene_bodies) if eid is not None}
         return self.physx.query(poses)
@@ -693,6 +851,8 @@ class IsaacWorker(SimWorker, ContactLimits):
 
     def set_joints(self, element: str, joints: dict[str, float], check: bool = False) -> dict:
         check = check and self.physx is not None
+        if self.dyn is not None and not check:  # a kinematic move ends the dynamic scene (velocities are dropped)
+            self._kinematic_scene()
         if check:
             values, limited = self.checked_move(element, joints)
         else:
@@ -705,7 +865,33 @@ class IsaacWorker(SimWorker, ContactLimits):
         for r in self.robots.values():
             for j in r.joints:
                 j["value"] = r.q0[j["name"]]
+            r.place = r.place0.copy()
+        if self.dyn is not None:
+            self._kinematic_scene()
         return self._poses()
+
+    # ---- physics -----------------------------------------------------------------------------------------------------
+    def physics(self, settings: dict) -> dict:
+        if APP is None:
+            raise NotImplementedError("physics needs Isaac Sim: set accept_eula = true under [simulators.isaac]")
+        if "gravity" in settings:
+            self.gravity = float(-np.asarray(settings["gravity"], float)[2])
+            if self.dyn is not None:
+                self.dyn.set_gravity(self.gravity)
+        return {"timestep": self.DT, "gravity": [0.0, 0.0, -self.gravity]}
+
+    def step(self, n: int, hold: dict | None = None, targets: dict | None = None) -> dict:
+        if APP is None:
+            raise NotImplementedError("physics needs Isaac Sim: set accept_eula = true under [simulators.isaac]")
+        if self.dyn is None:  # from the current pose, at rest
+            self.dyn = PhysxDynamics(self.robots, self._ground, self.gravity, self.DT)
+        self.dyn.set_targets(targets)
+        ok = self.dyn.step(n, hold)
+        if not ok:
+            self.reset()
+        joints = {eid: {j["name"]: j["value"] for j in r.joints} for eid, r in self.robots.items()}
+        return {"poses": self._poses(), "time": self.dyn.t if self.dyn else 0.0, "joints": joints,
+                "contacts": self.dyn.contacts if self.dyn else [], "unstable": not ok}
 
     def free_range(self, element: str, joint: str, steps: int = 180) -> dict:
         if self.physx is not None:

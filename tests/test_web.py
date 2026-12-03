@@ -30,7 +30,7 @@ def _ports() -> int:
 
 
 class Studio:
-    def __init__(self, simulator: str, python: Path, floor: bool = True):
+    def __init__(self, simulator: str, python: Path, floor: bool = True, physx: bool = False):
         from studio.app import StudioApp
         from studio.web import StudioWeb
 
@@ -38,7 +38,7 @@ class Studio:
         elements = p.elements if floor else [e for e in p.elements if e.type != "ground"]
         project = p.model_copy(update={"simulator": simulator, "elements": elements})
         sims = {"mujoco": SimulatorConfig(), "isaac": SimulatorConfig()}
-        sims[simulator] = SimulatorConfig(python=str(python))
+        sims[simulator] = SimulatorConfig(python=str(python), accept_eula=physx, physx=physx)
         port = _ports()
         self.app = StudioApp(AppConfig(simulators=sims), project, EXAMPLE, host="127.0.0.1", port=port + 1,
                              verbose=False)
@@ -86,7 +86,9 @@ def test_page_and_assets(studio):
     assert b"Robot Studio" in studio.get("/")
     assert len(studio.get("/static/plotly.min.js")) > 1_000_000  # served from the plotly package
     assert b"EventSource" in studio.get("/static/app.js")
-    assert studio.get("/api/config")["viser_port"] == studio.app.server.get_port()
+    assert studio.get("/api/config")["viser_path"] == "/viser/"
+    viser_page = studio.get("/viser/")  # the 3D view through the page's own port
+    assert b"Viser" in viser_page and len(viser_page) > 100_000
 
 
 def test_state_select_isolate(studio):
@@ -202,3 +204,32 @@ def test_joint_axes_display(studio):
     assert not studio.app._joint_axes_nodes
     studio.post("/api/select", {"selection": {"kind": "joint", "element": "anymal", "name": "LF_KFE"}})
     assert len(studio.app._highlight_nodes) >= 5  # highlight mesh, axis, arc, arc head, joint frame
+
+
+def test_isaac_physics():
+    """PhysX dynamics: limp, ANYmal folds onto the floor; holding its joints (PhysX drives), it stands. The same
+    heights as MuJoCo (0.11 m limp; 0.6-0.7 m held). A checked move afterwards uses the contact scene again."""
+    if not ISAAC_PY.exists():
+        pytest.skip("no Isaac venv")
+    s = Studio("isaac", ISAAC_PY, physx=True)
+    try:
+        state = s.get("/api/state")
+        assert state["capabilities"]["physics"] and state["capabilities"]["collision"]
+        base = _index(state, "base")
+        app = s.app
+        s.post("/api/sim", {"hold": False})
+        for _ in range(60):  # 2 s
+            app.step_physics()
+        assert app.poses["pos"][base][2] < 0.2
+        assert app._contact_points is not None
+        s.post("/api/reset", {})
+        assert abs(app.poses["pos"][base][2] - 0.69) < 1e-6
+        s.post("/api/sim", {"hold": True, "kp": 300, "kd": 8})
+        for _ in range(60):
+            app.step_physics()
+        assert 0.55 < app.poses["pos"][base][2] < 0.75
+        s.post("/api/reset", {})
+        r = s.post("/api/joint", {"element": "anymal", "name": "LF_HAA", "value": -0.78})
+        assert r["limit"] and ["anymal/LF_FOOT", "world"] in [sorted(p) for p in r["limit"]["contacts"]]
+    finally:
+        s.close()

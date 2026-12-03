@@ -2,9 +2,15 @@
 right, a JSON API for the panel's actions, and server-sent events for what changes (a click in the 3D view, joint
 values, contacts, reports). Standard library only; plotly.js is served from the plotly package.
 
+One port: viser runs on an internal port (127.0.0.1 only) and is reached through this server under /viser/. Plain
+requests are forwarded with "Connection: close" (so a reused browser connection never carries a panel request to
+viser); the websocket upgrade is passed through byte for byte. viser's client connects its websocket to its own page
+URL, so /viser/ works without changes to viser.
+
     GET  /                       the page
+    *    /viser/...              the 3D view (viser), proxied
     GET  /static/<file>          studio/web/<file>; /static/plotly.min.js from the plotly package
-    GET  /api/config             {"viser_port"}
+    GET  /api/config             {"viser_path"}
     GET  /api/state              everything the panel shows (StudioApp.state)
     GET  /api/events             server-sent events: state, selection, joints, display, mirror, report
     POST /api/select             {"selection": {"kind": "robot"|"link"|"joint", ...} | null}
@@ -25,6 +31,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import queue
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -89,8 +96,68 @@ class _Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     # ---- GET ---------------------------------------------------------------------------------------------------------
+    # ---- the 3D view: viser behind /viser/ ---------------------------------------------------------------------------
+    def _proxy_viser(self) -> None:
+        """Forward this request to viser; a websocket upgrade stays open and is piped both ways."""
+        rest = self.path[len("/viser"):] or "/"
+        if not rest.startswith("/"):
+            rest = "/" + rest
+        upgrade = self.headers.get("Upgrade", "").lower() == "websocket"
+        try:
+            upstream = socket.create_connection(("127.0.0.1", self.app.server.get_port()), timeout=10)
+        except OSError as e:
+            return self._send(502, f"3D view unavailable: {e}".encode(), "text/plain")
+        upstream.settimeout(None)
+        lines = [f"{self.command} {rest} {self.request_version}"]
+        for k, v in self.headers.items():
+            if k.lower() == "host":
+                v = f"127.0.0.1:{self.app.server.get_port()}"
+            if k.lower() == "connection" and not upgrade:
+                continue
+            lines.append(f"{k}: {v}")
+        if not upgrade:
+            lines.append("Connection: close")
+        upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            upstream.sendall(self.rfile.read(n))
+        client = self.connection
+
+        def pipe(src, dst):
+            try:
+                while True:
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    dst.sendall(data)
+            except OSError:
+                pass
+            finally:
+                for sock in (src, dst):
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        t = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+        if upgrade:
+            t.start()
+        pipe(upstream, client)
+        upstream.close()
+        self.close_connection = True
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/viser" and self.headers.get("Upgrade", "").lower() == "websocket":
+            return self._proxy_viser()  # viser's client opens its websocket at its page URL without the slash
+        if path == "/viser":
+            self.send_response(301)
+            self.send_header("Location", "/viser/" + (self.path[6:] if "?" in self.path else ""))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/viser/"):
+            return self._proxy_viser()
         if path in ("/", "/index.html"):
             return self._file(STATIC / "index.html")
         if path == "/static/plotly.min.js":
@@ -102,7 +169,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(403, b"forbidden", "text/plain")
             return self._file(p)
         if path == "/api/config":
-            return self._json({"viser_port": self.app.server.get_port()})
+            return self._json({"viser_path": "/viser/"})
         if path == "/api/state":
             return self._json(self.app.state())
         if path == "/api/events":
@@ -143,6 +210,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         app = self.app
         path = self.path.split("?", 1)[0]
+        if path.startswith("/viser/"):
+            return self._proxy_viser()
         try:
             data = self._body()
             if path == "/api/select":

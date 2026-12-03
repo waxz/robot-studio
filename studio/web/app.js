@@ -563,7 +563,7 @@ function wire() {
 (async function main() {
   wire();
   const cfg = await api("/api/config");
-  $("#viser").src = `${location.protocol}//${location.hostname}:${cfg.viser_port}/`;
+  $("#viser").src = cfg.viser_path;   // the 3D view, through this page's own port
   await loadState();
   const es = new EventSource("/api/events");
   es.onmessage = (m) => onEvent(JSON.parse(m.data));

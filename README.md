@@ -29,8 +29,8 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 ~/.venv-studio/bin/studio serve --robot path/to/robot.urdf   # one robot on a ground plane, no project
 ```
 
-Open http://127.0.0.1:8090: the 3D view on the left, the studio panel (explorer, details, checks, scene) on the right.
-The 3D view itself runs on port 8091 (from another machine: `ssh -L 8090:127.0.0.1:8090 -L 8091:127.0.0.1:8091 w1`). The studio starts the simulator
+Open http://127.0.0.1:8090: the 3D view on the left, the studio panel (explorer, details, checks, scene, physics) on
+the right. One port: the 3D view is served under /viser/ (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`). The studio starts the simulator
 worker with the interpreter set in `studio.toml`. The panel shows the compiled mass of each robot against its file,
 warnings, joint sliders (kinematics only) and the body tree. "Reload project" re-reads the file after you edit it.
 Worker log: `~/.cache/robot_studio/workers/mujoco.log`.

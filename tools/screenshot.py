@@ -23,16 +23,9 @@ from studio.web import StudioWeb
 
 
 def _free_port() -> int:
-    while True:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        with socket.socket() as s:  # the 3D view takes port + 1
-            try:
-                s.bind(("127.0.0.1", port + 1))
-                return port
-            except OSError:
-                continue
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def main() -> int:
@@ -53,6 +46,8 @@ def main() -> int:
     ap.add_argument("--search", help="text for the explorer's search box")
     ap.add_argument("--type", help="explorer type: All, Links, Joints")
     ap.add_argument("--wait", type=float, default=6.0, help="seconds for the 3D view to load")
+    ap.add_argument("--play", type=float, default=0.0, help="run the physics this many seconds first")
+    ap.add_argument("--limp", action="store_true", help="with --play: joints not held")
     args = ap.parse_args()
 
     path = Path(args.project).expanduser()
@@ -61,9 +56,8 @@ def main() -> int:
     project = load_project(path)
     if args.simulator:
         project = project.model_copy(update={"simulator": args.simulator})
-    port = _free_port()
-    app = StudioApp(cfg, project, path, host="127.0.0.1", port=port + 1, verbose=False)
-    web = StudioWeb(app, "127.0.0.1", port)
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=_free_port(), verbose=False)  # internal
+    web = StudioWeb(app, "127.0.0.1", _free_port())  # one port: page, API and the 3D view under /viser/
     web.start()
     app.start()
     width, height = (int(v) for v in args.size.split("x"))
@@ -91,6 +85,11 @@ def main() -> int:
                 target, value = move.split("=")
                 element, joint = target.split("/", 1)
                 app.move_joint(element, joint, float(value))
+            if args.play:
+                app.set_sim(hold=not args.limp)
+                app.play()
+                time.sleep(args.play)
+                app.pause()
             if args.mirror_frame:
                 app.set_mirror(frame=names.index(args.mirror_frame))
             if args.checks:

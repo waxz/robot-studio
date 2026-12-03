@@ -299,8 +299,11 @@ collision shapes), at the current pose. Nothing is changed.
 viser's widgets (buttons, folders, script-less HTML) limit how far a debug tool's UI can go, so viser now only draws:
 the scene, the selection highlight, contacts that stopped a move (red), the joint drag ring, and clicks on parts. Its
 own control panel is minimized. Everything else is the studio's own page (`studio/web.py`, `studio/web/`):
-- `studio serve` opens one page on the configured port: the 3D view (viser on port + 1, in an iframe) on the left, a
-  splitter, and the panel on the right. Plain HTML/CSS/JS, no build step; plotly.js comes from the plotly package.
+- `studio serve` opens one page on one port: the 3D view on the left (in an iframe at `/viser/`), a splitter, and the
+  panel on the right. viser runs on an internal port (127.0.0.1 only) behind the studio's server: plain requests are
+  forwarded with "Connection: close", the websocket upgrade is piped byte for byte. viser's client opens its websocket
+  at its page URL (without the trailing slash: `/viser`), so it works unchanged. Plain HTML/CSS/JS, no build step;
+  plotly.js comes from the plotly package.
 - The panel talks to the studio through a JSON API (`/api/state`, `/api/select`, `/api/joint`, `/api/free_range`,
   `/api/display`, `/api/isolate`, `/api/mirror`, `/api/checks`, `/api/reset`, `/api/reload`) and receives what changes
   as server-sent events (`/api/events`: a click in the 3D view, joint values, contacts, the mirror plane, a new report).
@@ -329,8 +332,17 @@ own control panel is minimized. Everything else is the studio's own page (`studi
   Reset joints also resets the physics (time 0, no velocity). A simulation that becomes unstable (NaN) is reset.
 - ANYmal D from 0.69 m: limp, it folds onto the floor (base at 0.11 m, about 15 contacts); holding its joints
   (kp 300, kd 8) it lands on its four feet and stands (base about 0.63 m). Tested.
-- Isaac: no physics stepping yet (it needs the articulation in Isaac Sim's PhysX scene, not the kinematic copy used
-  for contacts); the simulation bar is disabled there.
+- Isaac (with PhysX): a second PhysX scene, the dynamic one: each robot keeps its articulation; a floating base has
+  the converter's `root_joint` switched off (it fixes `base` to the robot's top Xform, which is not a body, i.e. to
+  the world); every hinge and slide joint gets a PhysX drive, whose stiffness and damping are the hold's kp and kd
+  (0 when limp); self-collision inside an articulation is off (as usual for legged robots in Isaac; the link shapes
+  overlap where links are welded or jointed, and with it on the joints jammed: limp ANYmal sank 3 cm in 2 s instead
+  of folding). Step 0.005 s. After each step the joint values and the root pose are read (tensor API) and the forward
+  kinematics gives the link poses. Contact points are kept as a running set (reports are changes). The worker
+  switches between the two scenes: physics builds the dynamic one from the current pose (at rest); a contact check
+  or a kinematic move rebuilds the kinematic one from the current pose.
+- ANYmal D from 0.69 m, Isaac against MuJoCo: limp 0.112 m in both; held (kp 300, kd 8) 0.677 m (PhysX drives) and
+  about 0.63 m (MuJoCo PD). Tested.
 - Joint markers in the 3D view, distinct from link frames, drawn in the moved link's frame: an arrow along the joint
   axis, a 270-degree arc with an arrowhead showing the positive direction (right-hand rule; a double arrow for a
   sliding joint), and for the selected joint its frame (x along the axis). Scene option "Joint axes" shows the
