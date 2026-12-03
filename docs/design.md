@@ -4,7 +4,7 @@ Robot Studio is a local web application for building robot simulation scenes. Py
 simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03, implementation not started. Next step: M0.
+Status: design agreed on 2026-12-03 (frontend changed to viser the same day), implementation not started. Next step: M0.
 
 ## 1. Decisions
 
@@ -12,27 +12,33 @@ Status: design agreed on 2026-12-03, implementation not started. Next step: M0.
 |---|---|
 | D1 | One simulator per project, set globally in the project file (`simulator: mujoco \| isaac`). Only one simulator worker runs at a time. Changing the simulator restarts the worker. |
 | D2 | Each simulator runs in a **worker process** inside its own Python environment. MuJoCo and Isaac Sim cannot share a process: Isaac needs its own Python, the Kit runtime and a EULA, and on w1 it has a separate venv (`~/.venv-isaac`). The web server stays light: no torch, no Isaac. |
-| D3 | Rendering: the backend sends the geometry once, then streams body poses. The browser draws everything with **three.js**. The simulator is the single source of truth (see section 3). |
+| D3 | Rendering: the backend sends the geometry once, then streams body poses; the browser draws with three.js. We do not write this layer: the web UI is **viser** (Python API, React + three.js client), and the MuJoCo worker uses **mjviser**'s geometry conversion. The simulator is the single source of truth (see section 3). |
 | D4 | Assets are checked against the active simulator. MuJoCo accepts URDF and MJCF. Isaac accepts USD, and converts URDF and MJCF once with its importers, caching the result. Every name the project refers to must exist in the **compiled** model. |
-| D5 | Physics settings belong to one simulator and are written in that simulator's own terms, in one section per simulator. Nothing is mapped between simulators. Settings for the inactive simulator are kept but ignored. Visual settings (lights, sky) are shared, because three.js draws them. |
+| D5 | Physics settings belong to one simulator and are written in that simulator's own terms, in one section per simulator. Nothing is mapped between simulators. Settings for the inactive simulator are kept but ignored. Visual settings (lights, sky) are shared, because viser draws them. |
 | D6 | The project contains **elements** (robots, props, ground, generated shapes such as stairs) and **constraints** (weld, ball, slider, tether, each with an optional release time). This also covers "hang the robot in the air". |
 | D7 | Edits change the project model, never the running simulation. The scene is rebuilt from the project after each edit. This gives undo/redo, save and reload, and the same result on every backend. |
 | D8 | Extensions (simulator adapters, converters, generators, doctor checks, and later controllers) are Python entry points. Config files only enable or disable them. |
-| D9 | Local and single user: the server listens on `127.0.0.1` by default, and the file browser is limited to the configured workspace folders. |
+| D9 | Local and single user: the viser server listens on `127.0.0.1` by default (reach it from another machine with an SSH tunnel), and the file browser is limited to the configured workspace folders. |
 | D10 | This is a separate repository from `robot_world`. |
 
 ## 2. Architecture
 
 ```
- browser (React + three.js)
-     |  REST: projects, files, schema      WebSocket: scene geometry (once), poses (binary, per frame), warnings, status
+ browser: viser client (React + three.js, shipped inside the viser package)
+     |  viser WebSocket: scene nodes, meshes (once), pose updates, GUI panels and events
      v
- studio server (FastAPI, light venv)  --- project model (Pydantic) --- undo/redo history
+ studio app (Python, light venv: viser, pydantic, pyzmq, trimesh; no torch, no Isaac)
+     |-- project model (Pydantic) + undo/redo history
+     |-- ui/: panels, scene tree, gizmos, all written in Python with viser
      |  worker protocol (ZeroMQ + msgpack)
      v
  one worker process, in the active simulator's venv
-     mujoco_worker (~/.venv-robot)   or   isaac_worker (~/.venv-isaac)
+     mujoco_worker (~/.venv-robot, uses mjviser.conversions)   or   isaac_worker (~/.venv-isaac)
 ```
+
+The studio app does not import a simulator. Workers send neutral geometry (glTF or vertex/face arrays plus
+primitives), and the app turns it into viser scene nodes. Pose frames are applied inside one viser `atomic()` block, so
+the browser never shows a half-updated robot.
 
 Worker protocol (the "unified adapter"):
 
@@ -56,7 +62,9 @@ class SimWorker(ABC):
     def control(self, cmd: Command) -> None: ...
 ```
 
-## 3. Frontend: three.js or the MuJoCo WASM viewer
+## 3. Frontend
+
+### 3.1 Where the physics runs: three.js on the backend's data, or MuJoCo WASM
 
 MuJoCo WASM (DeepMind's official `@mujoco/mujoco` npm package) is MuJoCo **compiled to run in the browser**, not a
 separate renderer. Its demo viewer, and community viewers such as `zalo/mujoco_wasm` and `mujoco-react`, still draw
@@ -79,10 +87,35 @@ with three.js. The real choice is therefore *where the physics runs*.
 truth). B is worth adding later as an optional "export a MuJoCo project as a static web page" feature. C saves
 bandwidth we do not need.
 
-UI around the 3D view: **React with react-three-fiber**. The panels are built from the JSON Schema of the Pydantic
-models. The built frontend ships inside the Python package, so users do not need Node.js.
+### 3.2 Which library: viser, not our own three.js app
 
-Coordinate frames: the simulators use Z up and three.js uses Y up. The frontend converts once, at the root of the scene.
+Existing three.js robot libraries, checked on 2026-12-03:
+
+| Library | What it does | Verdict |
+|---|---|---|
+| **viser** (Python; React + three.js client) | Python sends meshes once and then updates poses over a WebSocket. Also GUI panels written in Python, move/rotate gizmos (`add_transform_controls`), all light types, primitives, glTF and batched meshes, a URDF helper (`viser.extras.ViserUrdf`). | **Used.** It is option A already built, and it works with any simulator. Already used on w1 (viser 1.1.1). |
+| **mjviser** | Turns a compiled MuJoCo model into viser meshes (`mjviser.conversions`) and updates poses from `mjData`. | **Used** in the MuJoCo worker for its geometry conversion (mjviser 0.0.17 on w1). |
+| urdf-loader (gkjohnson, from NASA JPL) | Mature URDF loader for three.js, with joint control. | Not used: it reads the URDF in the browser, but we draw the *compiled* scene, which also contains MJCF, props, generated shapes and constraints. |
+| three-urdf | Young TypeScript URDF loader with a react-three-fiber example. | Not used, for the same reason. |
+| MuJoCo WASM, mujoco-react | MuJoCo in the browser. | Option B; possible later as the static-page export. |
+| three.js `USDLoader`, Needle usd-viewer, `@openusd-wasm/three-loader` | USD in the browser (basic, or full OpenUSD in WebAssembly). | Not used: the Isaac worker exports meshes on the backend. Maybe later for a "preview a USD file" feature. |
+
+What viser gives us:
+- The web UI is written entirely in Python. There is no Node.js and no build step, and there is nothing in the repo to build.
+- Panels (folders, tabs, number and vector inputs, dropdowns, buttons, modals, file upload) are generated from the
+  Pydantic models of the project, the physics section of the active simulator and the element types. Adding a field to
+  a model adds it to the UI.
+- Gizmos move and rotate elements. On release, the gizmo writes the new pose to the project (D7) and the scene is rebuilt.
+- Lights from `visual` map one to one to viser's light nodes.
+
+Limits and the way out:
+- viser's panels cannot do docked layouts, a drag-and-drop tree or a custom file dialog. The project tree is a folder
+  list, and files are chosen from a dropdown of the workspace folders.
+- If the editor outgrows this after M3, extend viser's open-source React client (custom components) instead of
+  starting a new frontend. The worker protocol stays neutral, so that change would not touch the workers.
+
+Coordinate frames: the simulators and viser both use Z up, so poses pass through unchanged. viser's quaternions are
+`wxyz`, the same as MuJoCo's. Isaac's must be checked when its worker is written.
 
 ## 4. Configuration
 
@@ -117,7 +150,7 @@ schema_version: 1
 name: anymal_harness_test
 simulator: mujoco                   # global: mujoco | isaac
 
-visual:                             # shared, drawn by three.js
+visual:                             # shared, drawn by viser
   lights: [{type: directional, dir: [-1, -1, -2], intensity: 1.0}]
   sky: gradient
 
@@ -199,7 +232,7 @@ USD references under `/World/<id>`.
 - Checks that versions fit together, using the rules files: driver vs torch CUDA, GPU and VRAM against Isaac's
   requirements, free disk space.
 - For each problem it prints the fix as commands to run. It never runs `sudo` itself.
-- `--json` output is used by the web UI's "System" page.
+- `--json` output is used by the web UI's "System" panel.
 
 ## 7. Command-line interface
 
@@ -221,13 +254,12 @@ robot_studio/
     config.py           app config
     project.py          project model, migrations, undo history
     doctor/             probes, checks, rules/*.yaml
-    server/             FastAPI app, REST, WebSocket
+    app.py              viser server, scene sync (worker geometry and poses -> viser nodes)
+    ui/                 viser panels: project, elements, physics, simulation, system (doctor)
     protocol.py         worker messages
     workers/            base.py, mujoco_worker.py, isaac_worker.py
     generators/         stairs, ramp, wall, ...
     converters/
-    web_dist/           built frontend (generated)
-  web/                  frontend source (React + three.js)
   tests/
   docs/
 ```
@@ -237,10 +269,10 @@ robot_studio/
 | | Delivers | Done when |
 |---|---|---|
 | M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
-| M1 | MuJoCo worker; three.js view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi) |
+| M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi) |
 | M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
 | M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release) | the robot hangs in the harness, is released at 1 s and lands |
 | M4 | Isaac worker with the same protocol; Isaac physics panel; USD loading and conversion | the same project runs after switching `simulator` |
-| Later | Simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
+| Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
 
 Not planned: several users at once, remote access without a tunnel, running two simulators at the same time.
