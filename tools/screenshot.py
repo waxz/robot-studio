@@ -40,6 +40,8 @@ def main() -> int:
     ap.add_argument("--joint", help="joint to select, as ELEMENT/JOINT (controls and drag ring)")
     ap.add_argument("--search", help="text for the explorer's search box")
     ap.add_argument("--isolate", action="store_true", help="isolate the selection")
+    ap.add_argument("--checks", action="store_true", help="run the physical-property checks first")
+    ap.add_argument("--tab", help="click this tab before the shot (Explore, Checks, Scene)")
     ap.add_argument("--move", action="append", default=[], help="ELEMENT/JOINT=VALUE (rad or m), in order")
     args = ap.parse_args()
 
@@ -67,6 +69,8 @@ def main() -> int:
         if args.search:
             app.search.value = args.search
             app._render_results()
+        if args.checks:
+            app.run_checks()
         if args.isolate:
             app.isolate = True
             app._apply_visibility()
@@ -90,6 +94,9 @@ def main() -> int:
             client.camera.position = tuple(float(v) for v in args.camera.split(","))
             client.camera.look_at = tuple(float(v) for v in args.look_at.split(","))
             page.wait_for_timeout(int(args.wait * 1000))
+            if args.tab:
+                page.get_by_role("tab", name=args.tab).click()
+                page.wait_for_timeout(600)
             page.screenshot(path=args.out)
             browser.close()
         for e in errors:

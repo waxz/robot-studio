@@ -370,6 +370,35 @@ class MujocoWorker(SimWorker, ContactLimits):
         mujoco.mj_kinematics(self.m, self.d)
         return out
 
+    def inspect_data(self):
+        """Bodies, collision shapes (visual where a body has none) and robot roots, in world coordinates."""
+        from mjviser.conversions import merge_geoms
+
+        m, d = self._require()
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        bodies, shapes, roots = [], [], {}
+        for b in range(1, m.nbody):
+            element = self._element_of(m.body(b).name)
+            if element is None:
+                continue
+            r = d.ximat[b].reshape(3, 3)
+            bodies.append({"index": b, "name": m.body(b).name, "element": element, "group": int(m.body_weldid[b]),
+                           "parent": int(m.body_parentid[b]),
+                           "mass": float(m.body_mass[b]), "com": d.xipos[b].tolist(),
+                           "inertia": r @ np.diag(m.body_inertia[b]) @ r.T})
+            geoms = [g for g in range(m.ngeom) if m.geom_bodyid[g] == b
+                     and int(m.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_PLANE)]
+            solid = [g for g in geoms if m.geom_contype[g] or m.geom_conaffinity[g]] or geoms
+            t = _body_tf(d, b)
+            for g in solid:
+                mesh = merge_geoms(m, [g])
+                mesh.apply_transform(t)
+                shapes.append({"body": b, "mesh": mesh})
+            if m.body_parentid[b] == 0 or self._element_of(m.body(int(m.body_parentid[b])).name) != element:
+                roots.setdefault(element, t)
+        return bodies, shapes, roots
+
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (every body welded to it), in the body's frame: what moves with it.
         Visual geometry when the part has some, else collision geometry."""

@@ -25,7 +25,7 @@ from studio.project import Project, load_project, worker_payload
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
-TYPES = ("All", "Robots", "Links", "Joints")
+TYPES = ("All", "Links", "Joints")
 
 
 def _node(body_name: str) -> str:
@@ -132,6 +132,43 @@ def ring_delta(r_start: np.ndarray, r_now: np.ndarray, p_start: np.ndarray, p_no
     return float(r_start[:, 0] @ (p_now - p_start))
 
 
+# ---- HTML for the panels (viser's markdown has no tables with alignment, nor a height limit) --------------------------
+CSS = ("font-family:system-ui,sans-serif;font-size:12px;line-height:1.35;color:#2b2f36;")
+SEVERITY = {"error": ("#c62828", "error"), "warning": ("#b26a00", "warning"), "info": ("#4a6fa5", "info"),
+            "ok": ("#2e7d32", "ok")}
+
+
+def html_box(inner: str, height: int = 230) -> str:
+    """A fixed-height scroll window: the panel below it never jumps when the content changes length."""
+    return (f'<div style="{CSS}height:{height}px;overflow:auto;border:1px solid #dde1e6;border-radius:4px;'
+            f'padding:6px 8px;background:#fbfbfc">{inner}</div>')
+
+
+def html_table(rows: list[list], header: list[str] | None = None, align: str = "") -> str:
+    """align: one letter per column, l or r (numbers right-aligned)."""
+    def cell(v, i, tag="td"):
+        a = "right" if (align[i:i + 1] or "l") == "r" else "left"
+        return f'<{tag} style="text-align:{a};padding:1px 6px 1px 0;white-space:nowrap">{v}</{tag}>'
+    head = ("<tr style='color:#6b7280'>" + "".join(cell(h, i, "th") for i, h in enumerate(header)) + "</tr>"
+            if header else "")
+    body = "".join("<tr>" + "".join(cell(v, i) for i, v in enumerate(r)) + "</tr>" for r in rows)
+    return f'<table style="border-collapse:collapse;width:100%">{head}{body}</table>'
+
+
+def badge(severity: str) -> str:
+    color, text = SEVERITY[severity]
+    return (f'<span style="color:#fff;background:{color};border-radius:3px;padding:0 4px;font-size:10px">'
+            f'{text}</span>')
+
+
+def section(title: str) -> str:
+    return f'<div style="margin:6px 0 2px;font-weight:600;color:#374151">{title}</div>'
+
+
+def kv(rows: list[tuple[str, str]]) -> str:
+    return html_table([[f"<span style='color:#6b7280'>{k}</span>", v] for k, v in rows], align="ll")
+
+
 class StudioApp:
     def __init__(self, cfg: AppConfig, project: Project, project_path: Path | None = None,
                  host: str | None = None, port: int | None = None, verbose: bool = True):
@@ -163,6 +200,8 @@ class StudioApp:
         self._move_lock = threading.Lock()
         self._pending: tuple | None = None
         self.type_filter = "All"
+        self.element_filter = "All"
+        self.report: dict | None = None  # last physical-property check
         self.isolate = False
         self.results = None
         self._result_sel: dict[str, tuple] = {}
@@ -209,7 +248,8 @@ class StudioApp:
             return
         self.scene = reply["scene"]
         self.poses = self.scene["poses"]
-        self.sel, self.free, self.last_limit = None, {}, ""
+        self.sel, self.free, self.last_limit, self.report = None, {}, "", None
+        self.element_filter = "All"
         self._body_meshes.clear()
         self._highlight_nodes, self._ring = [], None
         self.q, self.joint_info = {}, {}
@@ -323,6 +363,7 @@ class StudioApp:
             reply = self.worker.request({"op": "set_joints", "element": element, "joints": {joint: float(value)},
                                          "check": check})
         self.set_poses(reply["poses"])
+        self.free = {}  # contact-free ranges depend on every joint: stale now
         reached = float(reply.get("values", {}).get(joint, value))
         self.q[(element, joint)] = reached
         lim = reply.get("limited", {}).get(joint)
@@ -531,17 +572,29 @@ class StudioApp:
 
     MAX_RESULTS = 40
 
+    def element_options(self) -> list[str]:
+        """Layer 1 of the explorer: every robot (and, later, equipment) with links."""
+        return [eid for eid, e in self.scene["elements"].items() if e.get("joints") is not None
+                and e["type"] != "ground"] if self.scene else []
+
     def _render_results(self) -> None:
-        """The results as a row of buttons (viser's dropdown is always a text input). Empty search, type "All": the
-        robots and every joint. The selection is marked ▶."""
+        """Layered filters: element (robot or equipment), then type (links / joints), then the search text. The results
+        are a row of buttons (viser's dropdown is always a text input); empty search and type "All" lists the element
+        itself and its joints. The selection is marked ▶."""
         if not hasattr(self, "explorer"):
             return
         if self.results is not None:
             self.results.remove()
             self.results = None
-        kind = {"All": None, "Robots": "robot", "Links": "link", "Joints": "joint"}[self.type_filter]
+        kind = {"All": None, "Links": "link", "Joints": "joint"}[self.type_filter]
         text = self.search.value.strip().lower()
-        everything = self.entries()
+
+        def element_of(sel):
+            return sel[1] if sel[0] == "robot" else sel[1][0] if sel[0] == "joint" else \
+                self.scene["bodies"][sel[1]]["element"]
+
+        everything = [e for e in self.entries()
+                      if self.element_filter == "All" or element_of(e[0]) == self.element_filter]
         if not text and kind is None:
             matches = [e for e in everything if e[0][0] in ("robot", "joint")]
         else:
@@ -553,9 +606,11 @@ class StudioApp:
             label = ("▶ " if sel == self.sel else "") + self._label(sel)
             self._result_sel[label] = sel
             labels.append(label)
-        what = "robots and joints" if not text and kind is None else self.type_filter.lower()
-        more = f" (first {self.MAX_RESULTS}: type to narrow)" if len(matches) > len(shown) else ""
-        self.count.content = f"<small>{len(matches)} {what}{more}</small>" if matches else "<small>no match</small>"
+        scope = "all elements" if self.element_filter == "All" else self.element_filter
+        what = "robot and joints" if not text and kind is None else self.type_filter.lower()
+        more = f" · first {self.MAX_RESULTS}, type to narrow" if len(matches) > len(shown) else ""
+        self.count.content = (f"<small>{len(matches)} · {what} · {scope}{more}</small>" if matches else
+                              "<small>no match</small>")
         if labels:
             with self.explorer:
                 self.results = self.server.gui.add_button_group("Results", labels)
@@ -647,54 +702,167 @@ class StudioApp:
                     self.free[_key] = self.worker.request({"op": "free_range", "element": _key[0], "joint": _key[1]})
                     self._update_details()
 
-    def _update_details(self) -> None:
-        if not self.scene or not hasattr(self, "details"):
-            return
-        lines = []
+    def details_html(self) -> str:
+        """The selection's properties (and, after "Run checks", its check results) as HTML."""
+        if not self.scene or not self.sel:
+            return "<span style='color:#6b7280'>Select a robot, link or joint in the explorer, or click a part in the 3D view.</span>"
         sb = self.scene["bodies"]
-        if self.sel and self.sel[0] == "robot":
-            e = self.scene["elements"][self.sel[1]]
+        out = []
+        if self.sel[0] == "robot":
+            eid = self.sel[1]
+            e = self.scene["elements"][eid]
             lk = e.get("looks") or {}
-            lines += [f"**Robot `{self.sel[1]}`** · {e['mass']:.3f} kg",
-                      f"- {e['nbody']} links · {len(e['joints'])} joints · nq {e['nq']} · nv {e['nv']} · "
-                      f"{e['nu']} actuators",
-                      f"- visual geoms {lk.get('visual', 0)}: {lk.get('textured', 0)} textured, "
-                      f"{lk.get('colored', 0)} coloured, {lk.get('default', 0)} default grey",
-                      f"- <small>{e['asset']}</small>"]
-        elif self.sel and self.sel[0] == "link":
-            b = sb[self.sel[1]]
-            pos = self.poses["pos"][self.sel[1]] if self.poses else [0, 0, 0]
-            lines += [f"**Link `{_short(b['name'])}`** · {b['element']}",
-                      f"- mass {b['mass']:.4f} kg (with children {b['subtree_mass']:.4f} kg)",
-                      f"- centre of mass {_vec(b.get('com', [0, 0, 0]))} m",
-                      f"- inertia {_vec(b.get('inertia', [0, 0, 0]), 5)} kg·m² (body frame)",
-                      f"- world position {_vec(pos, 3)} m"]
-        elif self.sel and self.sel[0] == "joint":
+            out.append(section(f"◆ Robot {eid}"))
+            out.append(kv([("mass", f"{e['mass']:.3f} kg (asset {e['source_mass']:.3f} kg)"),
+                           ("links / joints", f"{e['nbody']} / {len(e['joints'])}"),
+                           ("nq / nv / actuators", f"{e['nq']} / {e['nv']} / {e['nu']}"),
+                           ("visual geoms", f"{lk.get('visual', 0)}: {lk.get('textured', 0)} textured, "
+                                            f"{lk.get('colored', 0)} coloured, {lk.get('default', 0)} grey"),
+                           ("asset", f"<span style='font-size:11px'>{e['asset']}</span>")]))
+            rob = (self.report or {}).get("robots", {}).get(eid)
+            if rob:
+                out.append(section("Checks"))
+                out.append(kv([("centre of mass (root frame)", _vec(rob["com"], 3) + " m"),
+                               ("mirrored pairs", str(len(rob["pairs"])))]))
+        elif self.sel[0] == "link":
+            i = self.sel[1]
+            b = sb[i]
+            pos = self.poses["pos"][i] if self.poses else [0, 0, 0]
+            out.append(section(f"▣ Link {_short(b['name'])}"))
+            out.append(kv([("mass", f"{b['mass']:.4f} kg"), ("with children", f"{b['subtree_mass']:.4f} kg"),
+                           ("centre of mass", _vec(b.get('com', [0, 0, 0])) + " m (link frame)"),
+                           ("inertia", _vec(b.get('inertia', [0, 0, 0]), 5) + " kg·m²"),
+                           ("world position", _vec(pos, 3) + " m")]))
+            out += self._check_html(i)
+        else:
             eid, name = self.sel[1]
             j = self.joint_info[self.sel[1]]
             rng = j["range"]
-            lines += [f"**Joint `{name}`** · {j['type']} · {eid}",
-                      f"- axis {_vec(j['axis'], 3)} in the child link's frame",
-                      f"- limits {_fmt(rng[0], j['type'])} … {_fmt(rng[1], j['type'])}" if rng else "- no limits",
-                      f"- value {_fmt(self.q[self.sel[1]], j['type'])}"]
+            out.append(section(f"⟳ Joint {name} · {j['type']}"))
+            rows = [("value", _fmt(self.q[self.sel[1]], j["type"])),
+                    ("limits", f"{_fmt(rng[0], j['type'])} … {_fmt(rng[1], j['type'])}" if rng else "none"),
+                    ("axis", _vec(j["axis"], 3) + " (child link frame)")]
             fr = self.free.get(self.sel[1])
             if fr:
                 def why(pairs):
                     return "limit" if not pairs else ", ".join(f"{_short(a)} ↔ {_short(b)}" for a, b in pairs)
-                lines.append(f"- contact-free {_fmt(fr['lo'], j['type'])} ({why(fr['blocked_lo'])}) … "
-                             f"{_fmt(fr['hi'], j['type'])} ({why(fr['blocked_hi'])})")
+                rows.append(("contact-free", f"{_fmt(fr['lo'], j['type'])} ({why(fr['blocked_lo'])}) … "
+                                             f"{_fmt(fr['hi'], j['type'])} ({why(fr['blocked_hi'])})"))
+            out.append(kv(rows))
             if self.last_limit:
-                lines += [f"- ⚠ {self.last_limit}"]
+                out.append(f"<div style='margin-top:4px'>{badge('warning')} {self.last_limit}</div>")
             if not self.can_collide:
-                lines += [f"- <small>no collision check: {self.scene.get('capabilities', {}).get('note', '')}</small>"]
-        self.details.content = "\n".join(lines) or "Select a robot, link or joint (or click a part in the 3D view)."
+                note = self.scene.get("capabilities", {}).get("note", "")
+                out.append(f"<div style='margin-top:4px;color:#6b7280'>no collision check: {note}</div>")
+        return "".join(out)
+
+    def _check_html(self, body: int) -> list[str]:
+        if not self.report:
+            return [f"<div style='margin-top:6px;color:#6b7280'>Checks: run them in the Checks tab.</div>"]
+        out = [section("Checks")]
+        link = self.report["links"].get(str(body)) or self.report["links"].get(body)
+        part = next((p for p in self.report["parts"] if body in self._group(p["body"])), None)
+        rows = []
+        if part:
+            n = len(part["links"])
+            rows.append(("rigid part", f"{_short(part['name'])} · {n} link{'s' if n != 1 else ''} · "
+                                       f"{part['mass']:.3f} kg"))
+            if "density" in part:
+                rows.append(("hull volume", f"{part['volume'] * 1e3:.3f} L"))
+                rows.append(("density", f"{part['density']:.0f} kg/m³ (lower bound) ≈ {part['material']}"))
+            if "inertia_ratio" in part:
+                rows.append(("inertia / uniform solid", " / ".join(f"{r:.2f}" for r in part["inertia_ratio"])))
+        if link:
+            rows.append(("principal inertia", _vec(link["principal"], 5) + " kg·m²"))
+        for rob in self.report["robots"].values():  # mirror comparison, from either side of the pair
+            for p in rob["pairs"]:
+                if body in (p["a_index"], p["b_index"]):
+                    other = p["b"] if body == p["a_index"] else p["a"]
+                    rows.append(("mirror", f"{_short(other)}: Δ mass {100 * p['dmass']:+.1f}%, Δ inertia "
+                                           f"{100 * p['dinertia']:.1f}%, Δ CoM {1000 * p['dcom']:.1f} mm"))
+        out.append(kv(rows))
+        found = (link or {}).get("issues", []) + (part or {}).get("issues", [])
+        mirrors = {p["a_index"] for r in self.report["robots"].values() for p in r["pairs"] if p["b_index"] == body}
+        found += [i for i in self.report["issues"] if (i.get("body") == body or i.get("body") in mirrors)
+                  and i not in found]
+        out += [f"<div>{badge(i['severity'])} {i['message']}</div>" for i in found] or [
+            f"<div>{badge('ok')} no issue</div>"]
+        return out
+
+    def _update_details(self) -> None:
+        if self.scene and hasattr(self, "details"):
+            self.details.content = html_box(self.details_html(), height=200)
+
+    # ---- checks ----------------------------------------------------------------------------------------------------
+    def run_checks(self) -> None:
+        """Physical-property checks at the current pose (studio/workers/inspect.py, in the worker)."""
+        try:
+            self.report = self.worker.request({"op": "inspect"})["report"]
+        except WorkerError as e:
+            self.checks_html.content = html_box(f"{badge('error')} {e}", height=120)
+            return
+        self.report["links"] = {int(k): v for k, v in self.report["links"].items()}
+        self._render_checks()
+        self._update_details()
+
+    def checks_summary_html(self) -> str:
+        r = self.report
+        counts = {k: sum(i["severity"] == k for i in r["issues"]) for k in ("error", "warning", "info")}
+        out = [section("Summary"),
+               " ".join(f"{badge(k)} {n}" for k, n in counts.items()) + f" · {len(r['parts'])} rigid parts"]
+        for eid, rob in r["robots"].items():
+            out.append(kv([(f"{eid} mass", f"{rob['mass']:.3f} kg"),
+                           ("centre of mass", _vec(rob["com"], 3) + " m (root frame)"),
+                           ("mirrored pairs", str(len(rob["pairs"])))]))
+        out.append(section("Issues"))
+        if r["issues"]:
+            out.append(html_table([[badge(i["severity"]), _short(self.scene["bodies"][i["body"]]["name"])
+                                    if i["body"] else (i["element"] or "-"), i["message"]] for i in r["issues"]],
+                                  align="lll"))
+        else:
+            out.append(f"{badge('ok')} nothing found")
+        out.append(section("Rigid parts (heaviest first)"))
+        parts = sorted(r["parts"], key=lambda p: -p["mass"])
+        out.append(html_table([[_short(p["name"]), f"{p['mass']:.3f}", f"{p.get('volume', 0) * 1e3:.2f}",
+                                f"{p.get('density', 0):.0f}", p.get("material", "-"),
+                                "/".join(f"{x:.1f}" for x in p.get("inertia_ratio", [])) or "-"] for p in parts],
+                              ["part", "kg", "L", "kg/m³", "like", "I / solid"], "lrrrlr"))
+        for eid, rob in r["robots"].items():
+            if rob["pairs"]:
+                out.append(section(f"Mirrored pairs · {eid}"))
+                out.append(html_table([[f"{_short(p['a'])} / {_short(p['b'])}", f"{100 * p['dmass']:+.1f}%",
+                                        f"{100 * p['dinertia']:.1f}%", f"{1000 * p['dcom']:.1f}"]
+                                       for p in rob["pairs"]], ["pair", "Δ mass", "Δ inertia", "Δ CoM mm"], "lrrr"))
+        return "".join(out)
+
+    def _render_checks(self) -> None:
+        if self.flagged is not None:
+            self.flagged.remove()
+            self.flagged = None
+        if not self.report:
+            return
+        self.checks_html.content = html_box(self.checks_summary_html(), height=320)
+        bodies = []
+        for i in self.report["issues"]:
+            if i["body"] and i["body"] not in bodies:
+                bodies.append(i["body"])
+        if bodies:
+            mapping = {self._label(("link", b)): ("link", b) for b in bodies[: self.MAX_RESULTS]}
+            with self.tab_checks:
+                self.flagged = self.server.gui.add_button_group("Flagged", list(mapping))
+            self.flagged.on_click(lambda event: self.select(mapping[event.target.value]))
 
     # ---- GUI -----------------------------------------------------------------------------------------------------
     def _static_gui(self) -> None:
         gui = self.server.gui
-        gui.configure_theme(control_width="medium", show_share_button=False)
+        gui.configure_theme(control_width="large", show_share_button=False, brand_color=(46, 104, 168))
         self.header = gui.add_markdown("**Robot Studio**")
-        with gui.add_folder("Scene", expand_by_default=False):
+        tabs = gui.add_tab_group()
+        self.tab_explore = tabs.add_tab("Explore", icon=None)
+        self.tab_checks = tabs.add_tab("Checks", icon=None)
+        self.tab_scene = tabs.add_tab("Scene", icon=None)
+        self.flagged = None
+        with self.tab_scene:
             self.cb_visual = gui.add_checkbox("Visual geometry", True)
             self.cb_collision = gui.add_checkbox("Collision geometry", False)
             self.cb_frames = gui.add_checkbox("Link frames", False)
@@ -702,9 +870,10 @@ class StudioApp:
                                              hint="joint moves stop at the last contact-free point")
             self.cb_ring = gui.add_checkbox("Drag ring", True, hint="a ring on the selected joint: drag it to turn "
                                                                     "the joint (an arrow for sliding joints)")
-            reload_btn = gui.add_button("Reload project", hint="re-read the project file and rebuild the scene",
-                                        disabled=self.project_path is None)
-            reset_btn = gui.add_button("Reset joints")
+            with gui.add_folder("Project", expand_by_default=True):
+                reload_btn = gui.add_button("Reload project", hint="re-read the project file and rebuild the scene",
+                                            disabled=self.project_path is None)
+                reset_btn = gui.add_button("Reset joints", color="gray")
 
         @self.cb_visual.on_update
         def _(_):
@@ -735,19 +904,22 @@ class StudioApp:
                         if (eid, j["name"]) in self.q:
                             self.q[(eid, j["name"])] = float(j["value"])
                             self._sync_widgets(eid, j["name"])
-                self.last_limit = ""
+                self.last_limit, self.free = "", {}
                 self._update_details()
 
     def _clear_gui(self) -> None:
         for h in self._results + self._editor + self._gui:
             h.remove()
         self.results = None  # removed with the explorer folder
+        if self.flagged is not None:
+            self.flagged.remove()
+            self.flagged = None
         self._gui, self._results, self._editor = [], [], []
         self.widgets = {}
         self.isolate = False
         if self._ring is not None:
             self._ring = None
-        for attr in ("explorer", "details_box", "details"):
+        for attr in ("explorer", "details_box", "details", "checks_html"):
             self.__dict__.pop(attr, None)
 
     def _show_error(self, message: str, detail: str = "") -> None:
@@ -755,7 +927,8 @@ class StudioApp:
         text = f"**Error:** {message}"
         if detail:
             text += "\n\n```\n" + detail[-3000:] + "\n```"
-        self._gui.append(self.server.gui.add_markdown(text))
+        with self.tab_explore:
+            self._gui.append(self.server.gui.add_markdown(text))
 
     def _scene_gui(self, scene: dict) -> None:
         gui = self.server.gui
@@ -765,26 +938,52 @@ class StudioApp:
                                f"<small>{src}</small>")
         self.cb_check.disabled = not self.can_collide
         self.cb_check.value = self.can_collide
-        info = gui.add_folder("Mass and warnings", expand_by_default=False)
-        with info:
-            gui.add_markdown(mass_markdown(scene))
-            if scene["warnings"]:
-                gui.add_markdown("\n".join(f"- {'**' + w['element'] + '**: ' if w['element'] else ''}{w['message']}"
-                                           for w in scene["warnings"]))
-        self._gui.append(info)
 
-        explorer = gui.add_folder("Explorer")
-        self._gui.append(explorer)
-        with explorer:
-            self.search = gui.add_text("Search", "", hint="part of a robot, link or joint name")
-            self.filter = gui.add_button_group("Type", TYPES)
-            self.count = gui.add_markdown("")
-        self.explorer = explorer  # the results row is appended here
+        # Scene tab: mass and warnings
+        with self.tab_scene:
+            info = gui.add_folder("Mass and warnings", expand_by_default=True)
+            with info:
+                warn = "".join(f"<div>{badge('warning')} {('<b>' + w['element'] + '</b>: ') if w['element'] else ''}"
+                               f"{w['message']}</div>" for w in scene["warnings"]) or f"{badge('ok')} no warnings"
+                gui.add_html(html_box(html_table(
+                    [[eid, f"{e['mass']:.3f}", f"{e['source_mass']:.3f}",
+                      badge("ok") if abs(e["mass"] - e["source_mass"]) <= 1e-4 * max(1.0, e["source_mass"])
+                      else badge("warning")] for eid, e in scene["elements"].items() if e["type"] == "robot"],
+                    ["element", "kg in scene", "kg asset", ""], "lrrl") + section("Warnings") + warn, height=160))
+            self._gui.append(info)
+
+        # Explore tab: layered filters, then the results
+        with self.tab_explore:
+            explorer = gui.add_folder("Explorer")
+            self._gui.append(explorer)
+            with explorer:
+                elements = self.element_options()
+                self.element_buttons = gui.add_button_group("Element", ["All", *elements] if len(elements) > 1
+                                                            else elements or ["All"])
+                self.filter = gui.add_button_group("Type", TYPES)
+                self.search = gui.add_text("Search", "", hint="part of a link or joint name")
+                self.count = gui.add_markdown("")
+            self.explorer = explorer  # the results row is appended here
+            self.element_filter = "All" if len(elements) != 1 else elements[0]
+
+        # Checks tab
+        with self.tab_checks:
+            run = gui.add_button("Run checks (current pose)", hint="inertia, mass against geometry and material, "
+                                                                 "symmetry of mirrored links")
+            self.checks_html = gui.add_html(html_box(
+                "<span style='color:#6b7280'>Checks the physical properties the simulator loaded: inertia "
+                "(positive, possible), each rigid part's mass against its geometry (density, likely material) and "
+                "against a uniform solid of its shape, and mirrored links (mass, inertia, centre of mass). Click "
+                "<b>Run checks</b>.</span>", height=320))
+            self._gui += [run, self.checks_html]
+        run.on_click(lambda _e: self.run_checks())
+
+        # Details: below the tabs, visible from every tab
         details = gui.add_folder("Details")
         self._gui.append(details)
         with details:
-            self.details = gui.add_markdown("")
-        self.details_box = details  # joint controls are appended below the properties
+            self.details = gui.add_html("")
+        self.details_box = details  # relations, actions and joint controls are appended below the text
 
         @self.search.on_update
         def _(_):
@@ -794,6 +993,11 @@ class StudioApp:
         @self.filter.on_click
         def _(event):
             self.type_filter = event.target.value
+            self._render_results()
+
+        @self.element_buttons.on_click
+        def _(event):
+            self.element_filter = event.target.value
             self._render_results()
 
         self._render_results()

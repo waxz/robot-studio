@@ -9,7 +9,7 @@ import pytest
 
 from studio.config import AppConfig, SimulatorConfig
 from studio.project import load_project, worker_payload
-from studio.worker_client import WorkerClient
+from studio.worker_client import WorkerClient, WorkerError
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "anymal_d" / "project.yaml"
 MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
@@ -112,7 +112,8 @@ def test_explorer_selection_and_joint_move():
         shank = _body(app.scene, "LF_SHANK")
         app.select_body(shank)  # as a click in the 3D view does
         assert app.sel == ("link", shank) and app._highlight_nodes, "nothing highlighted"
-        assert "Link `LF_SHANK`" in app.details.content and ("anymal", "LF_KFE") not in app.widgets  # no joint controls
+        assert "Link LF_SHANK" in app.details.content and ("anymal", "LF_KFE") not in app.widgets  # no joint controls
+        assert "height:200px;overflow:auto" in app.details.content  # a fixed scroll window
         # the explorer: one list, search and type filter
         # details: what the link connects to, as clickable rows
         rows = dict(app.relations())
@@ -143,7 +144,7 @@ def test_explorer_selection_and_joint_move():
         app._render_results()
         assert app.result_labels == ["▣ LF_SHANK", "▣ LF_shank_fixed"]  # any case
         app.select_joint("anymal", "LF_HAA")
-        assert "Joint `LF_HAA`" in app.details.content and len(app.widgets[("anymal", "LF_HAA")]) == 2
+        assert "Joint LF_HAA" in app.details.content and len(app.widgets[("anymal", "LF_HAA")]) == 2
         assert app._ring is not None  # the drag ring sits on the joint
         app.move_joint("anymal", "LF_HAA", -0.78)  # collision check is on by default
         assert app.q[("anymal", "LF_HAA")] > -0.70
@@ -214,3 +215,69 @@ def test_drag_ring_maps_to_joint_angle():
     assert ring_delta(r0, rot(joint_axis, -1.2) @ r0, 0, 0, True) == pytest.approx(-1.2)
     p0 = np.zeros(3)
     assert ring_delta(r0, r0, p0, p0 + 0.05 * r0[:, 0] + 0.2 * r0[:, 1], False) == pytest.approx(0.05)
+
+
+def _inspect(w, project):
+    w.request({"op": "build", "project": worker_payload(project, ASSETS_DIR)})
+    return w.request({"op": "inspect"})["report"]
+
+
+ASSETS_DIR = Path(__file__).parent / "assets"
+
+
+@needs_mujoco
+def test_checks_find_broken_physics(mujoco):
+    from studio.project import Project, RobotElement
+
+    w, _ = mujoco
+    report = _inspect(w, Project(name="bad", elements=[RobotElement(id="bad", asset="bad_inertia.urdf",
+                                                                      base="fixed")]))
+    messages = [i["message"] for i in report["issues"]]
+    assert any("left_leg / right_leg: masses differ by -23.1%" in m or "right_leg / left_leg" in m for m in messages)
+    assert any("denser than steel" in m for m in messages)
+    box = next(p for p in report["parts"] if p["name"].endswith("/box"))
+    assert box["density"] == pytest.approx(50000, rel=0.01) and box["material"] == "tungsten"
+
+
+@needs_isaac
+@needs_mujoco
+def test_checks_agree_between_simulators(mujoco, isaac):
+    """ANYmal D: no issues, same robot mass and centre of mass, the same mirrored pairs, from MuJoCo and from USD."""
+    reports = {}
+    for name, (w, _) in (("mujoco", mujoco), ("isaac", isaac)):
+        _build(w)
+        reports[name] = w.request({"op": "inspect"})["report"]
+    for r in reports.values():
+        assert not [i for i in r["issues"] if i["severity"] != "info"], r["issues"]
+    a, b = reports["mujoco"]["robots"]["anymal"], reports["isaac"]["robots"]["anymal"]
+    assert a["mass"] == pytest.approx(b["mass"], abs=1e-3)
+    assert np.allclose(a["com"], b["com"], atol=1e-4)
+    assert {(p["a"], p["b"]) for p in a["pairs"]} >= {("anymal/LF_HFE_drive", "anymal/RF_HFE_drive")}
+    assert all(abs(p["dmass"]) < 1e-6 for p in a["pairs"] + b["pairs"])
+
+
+@needs_mujoco
+def test_mujoco_refuses_impossible_inertia(mujoco, tmp_path):
+    """MuJoCo's compiler rejects a link whose principal moments break the triangle inequality: the studio shows
+    its message (the model never loads, so the checks cannot run on it)."""
+    from studio.project import Project, RobotElement
+
+    bad = (ASSETS_DIR / "bad_inertia.urdf").read_text().replace(
+        '<inertia ixx="0.083" iyy="0.083" izz="0.083"', '<inertia ixx="0.01" iyy="0.01" izz="0.083"')
+    f = tmp_path / "rod.urdf"
+    f.write_text(bad)
+    w, _ = mujoco
+    with pytest.raises(WorkerError, match="A \\+ B >= C"):
+        w.request({"op": "build", "project": worker_payload(
+            Project(name="x", elements=[RobotElement(id="x", asset=str(f), base="fixed")]), None)})
+    _build(w)  # leave the shared worker with a scene
+
+
+def test_analyze_flags_impossible_inertia():
+    from studio.workers.inspect import analyze
+
+    body = {"index": 1, "name": "r/rod", "element": "r", "group": 1, "parent": 0, "mass": 0.5,
+            "com": [0, 0, 0], "inertia": np.diag([0.001, 0.001, 0.01])}
+    report = analyze([body], [], {"r": np.eye(4)})
+    assert [i["message"] for i in report["issues"]] == [
+        "impossible inertia: 0.001 + 0.001 < 0.01 (triangle inequality)"]

@@ -34,6 +34,15 @@ class SimWorker(ABC):
     def body_mesh(self, body: int) -> dict:
         """{"vertices", "faces"} of a body in its frame, for highlighting."""
 
+    def inspect(self) -> dict:
+        """Physical-property checks of the current scene (studio/workers/inspect.py)."""
+        from studio.workers.inspect import analyze
+
+        return analyze(*self.inspect_data())
+
+    def inspect_data(self) -> tuple[list[dict], list[dict], dict]:
+        raise NotImplementedError
+
     @abstractmethod
     def reset(self) -> dict:
         """Back to the initial state of the last build; return POSES."""
@@ -51,6 +60,8 @@ class SimWorker(ABC):
             return {"ok": True, **self.free_range(msg["element"], msg["joint"], int(msg.get("steps", 180)))}
         if op == "body_mesh":
             return {"ok": True, **self.body_mesh(int(msg["body"]))}
+        if op == "inspect":
+            return {"ok": True, "report": self.inspect()}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")
@@ -144,6 +155,9 @@ class ContactLimits:
         """Sweep one joint from its value to each limit; stop at the first new contact (other joints fixed)."""
         q0 = self._joint_get(element, joint)
         limits = list(self._joint_limits(element, joint))
+        limits = [max(limits[0], q0 - 2 * np.pi), min(limits[1], q0 + 2 * np.pi)]  # "unlimited" joints: one turn
+        # as fine as a checked move: with a fixed 180 steps, +-540 degrees meant 6 degree steps that can miss a contact
+        steps = max(steps, int(np.ceil(max(limits[1] - q0, q0 - limits[0]) / self.PATH_STEP)))
         before = self._contacts()
         out = {"limits": limits, "collision_checked": True}
         for side, end in (("lo", limits[0]), ("hi", limits[1])):

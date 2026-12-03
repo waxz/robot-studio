@@ -244,6 +244,9 @@ def _gprim_parts(prim: Usd.Prim):
                 m.visual = trimesh.visual.TextureVisuals(uv=uv[corners.ravel()])
             else:
                 m = trimesh.Trimesh(pts, idx[corners], process=False)
+                # a subset's faces use a few of the mesh's points: keeping all of them made every part of a
+                # multi-material mesh carry the whole point set (hull volumes 9x too large, GLBs too big)
+                m.remove_unreferenced_vertices()
             parts.append((m, look))
         return parts
     if t == "Cube":
@@ -407,8 +410,10 @@ class Robot:
             mass = m.GetMassAttr().Get() if p.HasAPI(UsdPhysics.MassAPI) else None
             com = m.GetCenterOfMassAttr().Get() if p.HasAPI(UsdPhysics.MassAPI) else None
             inertia = m.GetDiagonalInertiaAttr().Get() if p.HasAPI(UsdPhysics.MassAPI) else None
+            axes = m.GetPrincipalAxesAttr().Get() if p.HasAPI(UsdPhysics.MassAPI) else None
             out.append((float(mass or 0.0), list(com) if com is not None else [0, 0, 0],
-                        list(inertia) if inertia is not None else [0, 0, 0]))
+                        list(inertia) if inertia is not None else [0, 0, 0],
+                        _quat(axes) if axes is not None else (1.0, 0.0, 0.0, 0.0)))
         return out
 
     def geometry(self):
@@ -602,7 +607,10 @@ class IsaacWorker(SimWorker, ContactLimits):
                                and robot.joint[i]["type"] != "fixed" else []})
                 self.scene_bodies.append((eid, i))
             looks = {"visual": 0, "textured": 0, "colored": 0, "default": 0}
-            for b, kind, mesh, look in robot.geometry():
+            robot.shapes = robot.geometry()  # kept for the checks (inspect)
+            robot.mass_props = masses
+            robot.offset = offset
+            for b, kind, mesh, look in robot.shapes:
                 meshes.append({"body": offset + b, "kind": kind, "glb": _glb(mesh, look)})
                 if kind == "visual":
                     looks["visual"] += 1
@@ -704,6 +712,32 @@ class IsaacWorker(SimWorker, ContactLimits):
             return self.sweep_range(element, joint, steps)
         lo, hi = self._joint_limits(element, joint)
         return {"lo": lo, "hi": hi, "limits": [lo, hi], "blocked_lo": [], "blocked_hi": [], "collision_checked": False}
+
+    def inspect_data(self):
+        """Bodies (USD MassAPI), collision shapes (visual where a body has none) and robot roots, in world
+        coordinates at the current pose."""
+        bodies, shapes, roots = [], [], {}
+        for eid, robot in self.robots.items():
+            world = robot.fk()
+            for i, prim in enumerate(robot.prims):
+                mass, com, diag, axes = robot.mass_props[i]
+                t = world[i]
+                r = t[:3, :3] / np.cbrt(np.linalg.det(t[:3, :3]))
+                pa = _tf((0, 0, 0), axes)[:3, :3]
+                k = robot.offset + i
+                bodies.append({"index": k, "name": f"{eid}/{prim.GetName()}", "element": eid,
+                               "group": robot.offset + min(robot.rigid_group(i)), "mass": mass,
+                               "parent": robot.offset + robot.parent[i] if robot.parent[i] >= 0 else 0,
+                               "com": (t[:3, :3] @ np.asarray(com, float) + t[:3, 3]).tolist(),
+                               "inertia": r @ pa @ np.diag(diag) @ pa.T @ r.T})
+                mine = [(kind, mesh) for b, kind, mesh, _ in robot.shapes if b == i]
+                solid = [mesh for kind, mesh in mine if kind == "collision"] or [mesh for _, mesh in mine]
+                for mesh in solid:
+                    w = mesh.copy()
+                    w.apply_transform(t)
+                    shapes.append({"body": k, "mesh": w})
+            roots[eid] = world[[i for i, p in enumerate(robot.parent) if p < 0][0]]
+        return bodies, shapes, roots
 
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (bodies joined by fixed joints), in the body's frame."""

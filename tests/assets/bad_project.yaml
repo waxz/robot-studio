@@ -1,0 +1,6 @@
+# A robot with deliberately wrong physics, for the Checks tab (tests/assets/bad_inertia.urdf)
+schema_version: 1
+name: broken physics
+elements:
+  - {id: ground, type: ground}
+  - {id: bad, type: robot, asset: bad_inertia.urdf, base: fixed, pose: {pos: [0, 0, 0.4]}}

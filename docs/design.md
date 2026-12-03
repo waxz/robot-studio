@@ -234,12 +234,19 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 
 ### 3.6 Explorer and joints
 
-- Two blocks. Explorer: a search box, a type filter (all / robots / links / joints) and the results as a row of
-  buttons. viser's dropdown is always a searchable text input (hard-coded in its frontend), so it is not used for
-  choosing. With an empty search and "all", the results are the robots and every joint. Clicking a part in the 3D
-  view selects its link. Details: the selection's properties, then rows of buttons for what it connects to, click to
-  jump: a link's robot, joint, parent, children and child joints; a joint's parent and child link; a robot's root link
-  and joints. Only a joint shows joint controls (slider and number input in degrees, "Free range") and a drag ring.
+- Layout: three tabs (Explore, Checks, Scene) and, below them, Details, visible from every tab.
+  - Explore: layered filters: element (each robot, later equipment), then type (all / links / joints), then a search
+    box; the results are a row of buttons (viser's dropdown is always a searchable text input, hard-coded in its
+    frontend). With an empty search and "all", the element and its joints. Clicking a part in the 3D view selects its
+    link.
+  - Details: the properties in a fixed-height scroll window (HTML), so the controls below never jump; then rows of
+    buttons for what the selection connects to (a link's robot, joint, parent, children, child joints; a joint's parent
+    and child link; a robot's root link and joints), click to jump; "Isolate"; and, only for a joint, the joint
+    controls (slider and number input in degrees, "Free range") and a drag ring.
+  - Scene: display options, collision check, drag ring, reload and reset, mass and warnings.
+- "Free range" results are dropped when any joint moves (they depend on every joint), and the sweep uses the same
+  0.02 rad step as checked moves (a fixed 180 steps over +-540 degrees was 6 degrees per step and could miss a contact);
+  "unlimited" joints are swept one turn each way.
 - Isolate: shows only the selection (a link's rigid part, a joint's two links, a robot); the floor stays. Isolation
   follows the selection until "Show all". Workers report each body's rigid group for this (MuJoCo `body_weldid`;
   Isaac: bodies joined by fixed joints).
@@ -261,6 +268,25 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
     let a knee fold the shank through the thigh); bodies welded together never collide.
 - Found with it: in the ANYmal D example, straight legs reach 0.6785 m below the base, so the old height of 0.62 m put
   the feet 5.9 cm into the floor. The example now stands at 0.69 m.
+
+### 3.7 Checks: physical properties
+
+`studio/workers/inspect.py`, run by every worker on its own data (MuJoCo's compiled model, or the USD's MassAPI and
+collision shapes), at the current pose. Nothing is changed; the Checks tab shows a summary, the issues, the rigid
+parts and the mirrored pairs, and the flagged links as buttons. A link's details show its part's results.
+- Per link: inertia positive and possible (triangle inequality of the principal moments); placeholder masses
+  (<= 1 g on a link with geometry). MuJoCo refuses an impossible inertia at load ("use balanceinertia"), so on MuJoCo
+  that case shows as a build error; the USD reader loads it and the check reports it.
+- Per rigid part (links welded together, named after its top link): mass against the convex-hull volume of its
+  collision geometry (visual where a link has none): density, a lower bound, and the material of nearest density;
+  inertia against a uniform solid of the same shape and mass; centre of mass inside the geometry's bounding box.
+  Warnings below 200 or above 12 000 kg/m³, or an inertia ratio outside 0.25 to 4.
+- Per robot: mirrored pairs by name (LF/RF, LH/RH, left/right, _l/_r ...): mass (> 2 %), principal moments (> 5 %),
+  and the centre of mass mirrored across the root frame's x-z plane (> 5 mm, current pose).
+- ANYmal D: no issue in MuJoCo or from the USD (a test), 15 mirrored pairs equal. `tests/assets/bad_inertia.urdf`
+  plants a 23 % mass difference between mirrored legs and a 50 000 kg/m³ box: both are found.
+- Found with it: the USD reader gave every material subset of a multi-material mesh the whole mesh's points; the
+  display was right, but hulls were 9 times too large (and the GLBs too big). Fixed.
 
 ## 4. Configuration
 
