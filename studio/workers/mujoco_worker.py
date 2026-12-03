@@ -213,6 +213,7 @@ class MujocoWorker(SimWorker, ContactLimits):
             bodies.append({"name": name, "element": self._element_of(name), "parent": int(m.body_parentid[b]),
                            "mass": float(m.body_mass[b]), "subtree_mass": float(m.body_subtreemass[b]),
                            "com": m.body_ipos[b].tolist(), "inertia": m.body_inertia[b].tolist(),
+                           "group": int(m.body_weldid[b]),  # bodies welded together share it
                            "joints": joints})
 
         groups: dict[tuple[int, str], list[int]] = {}

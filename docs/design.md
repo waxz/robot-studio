@@ -234,10 +234,15 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 
 ### 3.6 Explorer and joints
 
-- Two blocks. Explorer: a search box, a type filter (all / robots / links / joints) and one result list (a dropdown:
-  viser has no list box) in tree order, with each joint right above the link it moves. Clicking a part in the 3D view
-  selects its link. Details: the selection's properties; only a joint shows joint controls (slider and number input in
-  degrees, "Free range") and a drag ring. A link offers its joint one click away.
+- Two blocks. Explorer: a search box, a type filter (all / robots / links / joints) and the results as a row of
+  buttons. viser's dropdown is always a searchable text input (hard-coded in its frontend), so it is not used for
+  choosing. With an empty search and "all", the results are the robots and every joint. Clicking a part in the 3D
+  view selects its link. Details: the selection's properties, then rows of buttons for what it connects to, click to
+  jump: a link's robot, joint, parent, children and child joints; a joint's parent and child link; a robot's root link
+  and joints. Only a joint shows joint controls (slider and number input in degrees, "Free range") and a drag ring.
+- Isolate: shows only the selection (a link's rigid part, a joint's two links, a robot); the floor stays. Isolation
+  follows the selection until "Show all". Workers report each body's rigid group for this (MuJoCo `body_weldid`;
+  Isaac: bodies joined by fixed joints).
 - The selection is highlighted: the link's whole rigid part (links welded to it: what moves with it) in orange, its
   frame axes, and the joint axis.
 - Dragging (evaluated): viser cannot drag a mesh itself (meshes only report clicks), but its transform controls can.

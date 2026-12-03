@@ -2,10 +2,11 @@
 
 The project file is the source of truth (design D7); "Reload project" re-reads it and rebuilds.
 Two blocks:
-- Explorer: one list of robots, links and joints in tree order (a joint above the link it moves), with a search box
-  and a type filter. Clicking a part in the 3D view selects its link.
-- Details: the selection's properties. Only a joint shows joint controls: slider, number input, "Free range", and a
-  drag ring in the 3D view aligned with the joint axis.
+- Explorer: a search box, a type filter and the results as a row of buttons (viser's dropdown is always a text input).
+  Clicking a part in the 3D view selects its link.
+- Details: the selection's properties; rows of buttons for what it connects to (robot, joint, parent, children, child
+  joints; a joint's parent and child link), click to jump; "Isolate" shows only the selection. Only a joint shows
+  joint controls: slider, number input, "Free range", and a drag ring in the 3D view on the joint axis.
 Joints move kinematically (no physics). With "Collision check" on (MuJoCo, or Isaac with PhysX), a move that would
 create a new contact, or deepen one, stops at the last contact-free point.
 """
@@ -162,6 +163,9 @@ class StudioApp:
         self._move_lock = threading.Lock()
         self._pending: tuple | None = None
         self.type_filter = "All"
+        self.isolate = False
+        self.results = None
+        self._result_sel: dict[str, tuple] = {}
         self._static_gui()
 
     # ---- lifecycle ----------------------------------------------------------------------------------------------
@@ -251,18 +255,56 @@ class StudioApp:
             sc.add_grid(f"/ground/{p['element'] or 'plane'}", width=20, height=20, cell_size=0.5, section_size=1.0,
                         plane_color=(225, 228, 232), plane_opacity=1.0, shadow_opacity=0.3,
                         position=tuple(p["pos"]), wxyz=tuple(p["quat"]))
-        has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
+        self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
+        self._mesh_body: dict[int, tuple[str, int]] = {}  # id(handle) -> (kind, body)
         pos, quat = scene["poses"]["pos"], scene["poses"]["quat"]
         for i, b in enumerate(scene["bodies"]):
             self.frames[i] = sc.add_frame(_node(b["name"]), show_axes=False, axes_length=0.15, axes_radius=0.006,
                                           position=tuple(pos[i]), wxyz=tuple(quat[i]))
         for k, m in enumerate(scene["meshes"]):
             b = scene["bodies"][m["body"]]
-            visible = m["kind"] == "visual" or b["element"] not in has_visual
-            h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=visible)
+            h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
             if b["element"] is not None:
                 h.on_click(lambda _e, _b=m["body"]: self.select(("link", _b)))
             self.meshes[m["kind"]].append(h)
+            self._mesh_body[id(h)] = (m["kind"], m["body"])
+
+    # ---- visibility and isolation ----------------------------------------------------------------------------------
+    def _visible(self, kind: str, body: int) -> bool:
+        element = self.scene["bodies"][body]["element"]
+        if kind == "visual":
+            shown = self.cb_visual.value
+        else:  # collision geometry stands in for elements without separate visual geometry
+            shown = self.cb_collision.value or element not in getattr(self, "_has_visual", set())
+        iso = self.isolated()
+        return shown and (iso is None or body in iso)
+
+    def _apply_visibility(self) -> None:
+        with self.server.atomic():
+            for handles in self.meshes.values():
+                for h in handles:
+                    kind, body = self._mesh_body[id(h)]
+                    h.visible = self._visible(kind, body)
+
+    def _group(self, body: int) -> set[int]:
+        """The rigid part a link belongs to (links welded to it)."""
+        sb = self.scene["bodies"]
+        g, e = sb[body].get("group", body), sb[body]["element"]
+        return {k for k, x in enumerate(sb) if x["element"] == e and x.get("group", k) == g} | {body}
+
+    def isolated(self) -> set[int] | None:
+        """Bodies to show while isolating the selection: a link's rigid part, a joint's two links' parts, a robot's
+        links. None: show everything."""
+        if not self.isolate or self.sel is None or not self.scene:
+            return None
+        sb = self.scene["bodies"]
+        if self.sel[0] == "robot":
+            return {k for k, x in enumerate(sb) if x["element"] == self.sel[1]}
+        if self.sel[0] == "link":
+            return self._group(self.sel[1])
+        child = self.joint_info[self.sel[1]]["body"]
+        parent = sb[child]["parent"]
+        return self._group(child) | (self._group(parent) if sb[parent]["element"] is not None else set())
 
     def set_poses(self, poses: dict) -> None:
         self.poses = poses
@@ -395,12 +437,8 @@ class StudioApp:
     def select(self, sel: tuple | None) -> None:
         self.sel = sel
         self.last_limit = ""
-        if sel is not None and hasattr(self, "results") and sel not in getattr(self, "_sel_label", {}):
-            self._syncing = True  # selected elsewhere (3D view) but filtered out: show everything again
-            try:
-                self.search.value, self.type_filter = "", "All"
-            finally:
-                self._syncing = False
+        if self.isolate:
+            self._apply_visibility()  # isolation follows the selection
         self._render_results()
         self._rebuild_editor()
         self._highlight()
@@ -481,31 +519,94 @@ class StudioApp:
                 out.append((("link", i), f"{pad}▣ {_short(b['name'])}", b["name"].lower()))
         return out
 
+    def _label(self, sel: tuple) -> str:
+        robots = [e for e, x in self.scene["elements"].items() if x["type"] == "robot"]
+        prefix = (lambda e: f"{e}/") if len(robots) > 1 else (lambda e: "")
+        if sel[0] == "robot":
+            return f"◆ {sel[1]}"
+        if sel[0] == "joint":
+            return f"⟳ {prefix(sel[1][0])}{sel[1][1]}"
+        b = self.scene["bodies"][sel[1]]
+        return f"▣ {prefix(b['element'])}{_short(b['name'])}"
+
+    MAX_RESULTS = 40
+
     def _render_results(self) -> None:
-        """Fill the result list (a dropdown: viser has no list box) with the entries matching search and type."""
-        if not hasattr(self, "results"):
+        """The results as a row of buttons (viser's dropdown is always a text input). Empty search, type "All": the
+        robots and every joint. The selection is marked ▶."""
+        if not hasattr(self, "explorer"):
             return
+        if self.results is not None:
+            self.results.remove()
+            self.results = None
         kind = {"All": None, "Robots": "robot", "Links": "link", "Joints": "joint"}[self.type_filter]
         text = self.search.value.strip().lower()
-        matches = [e for e in self.entries() if (kind is None or e[0][0] == kind) and (not text or text in e[2])]
-        if text or kind:  # a flat list when searching or filtering
-            matches = [(sel, label.replace("· ", ""), t) for sel, label, t in matches]
-        self._label_sel, self._sel_label = {}, {}
-        options = [self.NOTHING]
-        for sel, label, _ in matches:
-            while label in self._label_sel:  # labels must be unique in a dropdown
-                label += " "
-            self._label_sel[label], self._sel_label[sel] = sel, label
-            options.append(label)
-        self._syncing = True
-        try:
-            self.results.options = options
-            self.results.value = self._sel_label.get(self.sel, self.NOTHING)
-        finally:
-            self._syncing = False
-        self.count.content = f"<small>{len(matches)} of {len(self.entries())} · showing {self.type_filter.lower()}</small>"
+        everything = self.entries()
+        if not text and kind is None:
+            matches = [e for e in everything if e[0][0] in ("robot", "joint")]
+        else:
+            matches = [e for e in everything if (kind is None or e[0][0] == kind) and (not text or text in e[2])]
+        shown = matches[: self.MAX_RESULTS]
+        self._result_sel = {}
+        labels = []
+        for sel, _, _ in shown:
+            label = ("▶ " if sel == self.sel else "") + self._label(sel)
+            self._result_sel[label] = sel
+            labels.append(label)
+        what = "robots and joints" if not text and kind is None else self.type_filter.lower()
+        more = f" (first {self.MAX_RESULTS}: type to narrow)" if len(matches) > len(shown) else ""
+        self.count.content = f"<small>{len(matches)} {what}{more}</small>" if matches else "<small>no match</small>"
+        if labels:
+            with self.explorer:
+                self.results = self.server.gui.add_button_group("Results", labels)
 
-    NOTHING = "(select)"
+            @self.results.on_click
+            def _(event):
+                sel = self._result_sel.get(event.target.value)
+                if sel is not None:
+                    self.select(sel)
+
+    @property
+    def result_labels(self) -> list[str]:
+        return list(self._result_sel)
+
+    def relations(self) -> list[tuple[str, list[tuple]]]:
+        """(label, [selection]) rows for the details block: what the selection connects to."""
+        if not self.sel or not self.scene:
+            return []
+        sb = self.scene["bodies"]
+
+        def joints_of(body: int) -> list[tuple]:
+            return [("joint", (sb[body]["element"], _short(j))) for j in sb[body]["joints"]
+                    if (sb[body]["element"], _short(j)) in self.joint_info]
+
+        def children(body: int) -> list[int]:
+            return [k for k, x in enumerate(sb) if k and x["parent"] == body and x["element"] == sb[body]["element"]]
+
+        rows: list[tuple[str, list[tuple]]] = []
+        if self.sel[0] == "robot":
+            e = self.scene["elements"][self.sel[1]]
+            rows.append(("Root link", [("link", e["root_body"])]))
+            rows.append(("Joints", [("joint", (self.sel[1], j["name"])) for j in e["joints"]
+                                    if (self.sel[1], j["name"]) in self.joint_info]))
+        elif self.sel[0] == "link":
+            i = self.sel[1]
+            b = sb[i]
+            rows.append(("Robot", [("robot", b["element"])]))
+            rows.append(("Joint", joints_of(i)))
+            if sb[b["parent"]]["element"] == b["element"]:
+                rows.append(("Parent", [("link", b["parent"])]))
+            kids = children(i)
+            rows.append(("Children", [("link", k) for k in kids]))
+            rows.append(("Child joints", [j for k in kids for j in joints_of(k)]))
+        else:
+            child = self.joint_info[self.sel[1]]["body"]
+            parent = sb[child]["parent"]
+            rows.append(("Robot", [("robot", self.sel[1][0])]))
+            if sb[parent]["element"] is not None:
+                rows.append(("Parent link", [("link", parent)]))
+            rows.append(("Child link", [("link", child)]))
+        return [(label, sels) for label, sels in rows if sels]
 
     def _rebuild_editor(self) -> None:
         for h in self._editor:
@@ -513,11 +614,27 @@ class StudioApp:
         for key in list(self.widgets):
             self.widgets[key] = [h for h in self.widgets[key] if h not in self._editor]
         self._editor = []
-        if not hasattr(self, "details_box"):
+        if not hasattr(self, "details_box") or not self.sel:
             return
         gui = self.server.gui
         with self.details_box:
-            if self.sel and self.sel[0] == "joint":
+            for label, sels in self.relations():  # click to jump
+                mapping = {self._label(x): x for x in sels}
+                row = gui.add_button_group(label, list(mapping))
+                row.on_click(lambda event, _m=mapping: self.select(_m[event.target.value]))
+                self._editor.append(row)
+            iso = gui.add_button("Show all" if self.isolate else "Isolate", color="gray" if self.isolate else None,
+                                 hint="show only the selection (a link's rigid part, a joint's two links, a robot); "
+                                      "it follows the selection until 'Show all'")
+            self._editor.append(iso)
+
+            @iso.on_click
+            def _(_e):
+                self.isolate = not self.isolate
+                self._apply_visibility()
+                self._rebuild_editor()
+
+            if self.sel[0] == "joint":
                 eid, name = self.sel[1]
                 self._editor.append(self._joint_widget(eid, name))
                 self._editor.append(self._joint_widget(eid, name, number=True))
@@ -529,14 +646,6 @@ class StudioApp:
                 def _(_e, _key=(eid, name)):
                     self.free[_key] = self.worker.request({"op": "free_range", "element": _key[0], "joint": _key[1]})
                     self._update_details()
-            elif self.sel and self.sel[0] == "link":
-                b = self.scene["bodies"][self.sel[1]]
-                for jn in b["joints"]:  # a link's joint is one click away
-                    key = (b["element"], _short(jn))
-                    if key in self.joint_info:
-                        btn = gui.add_button(f"Joint {key[1]}")
-                        btn.on_click(lambda _e, _k=key: self.select(("joint", _k)))
-                        self._editor.append(btn)
 
     def _update_details(self) -> None:
         if not self.scene or not hasattr(self, "details"):
@@ -554,22 +663,18 @@ class StudioApp:
                       f"- <small>{e['asset']}</small>"]
         elif self.sel and self.sel[0] == "link":
             b = sb[self.sel[1]]
-            children = [_short(sb[i]["name"]) for i, c in enumerate(sb) if i and c["parent"] == self.sel[1]]
             pos = self.poses["pos"][self.sel[1]] if self.poses else [0, 0, 0]
             lines += [f"**Link `{_short(b['name'])}`** · {b['element']}",
                       f"- mass {b['mass']:.4f} kg (with children {b['subtree_mass']:.4f} kg)",
                       f"- centre of mass {_vec(b.get('com', [0, 0, 0]))} m",
                       f"- inertia {_vec(b.get('inertia', [0, 0, 0]), 5)} kg·m² (body frame)",
-                      f"- parent `{_short(sb[b['parent']]['name'] or 'world')}`"
-                      + (f" · children {', '.join(f'`{c}`' for c in children)}" if children else ""),
                       f"- world position {_vec(pos, 3)} m"]
         elif self.sel and self.sel[0] == "joint":
             eid, name = self.sel[1]
             j = self.joint_info[self.sel[1]]
             rng = j["range"]
             lines += [f"**Joint `{name}`** · {j['type']} · {eid}",
-                      f"- moves `{_short(sb[j['body']]['name'])}` (parent `{_short(sb[sb[j['body']]['parent']]['name'] or 'world')}`)",
-                      f"- axis {_vec(j['axis'], 3)} in the moved link's frame",
+                      f"- axis {_vec(j['axis'], 3)} in the child link's frame",
                       f"- limits {_fmt(rng[0], j['type'])} … {_fmt(rng[1], j['type'])}" if rng else "- no limits",
                       f"- value {_fmt(self.q[self.sel[1]], j['type'])}"]
             fr = self.free.get(self.sel[1])
@@ -603,13 +708,11 @@ class StudioApp:
 
         @self.cb_visual.on_update
         def _(_):
-            for h in self.meshes["visual"]:
-                h.visible = self.cb_visual.value
+            self._apply_visibility()
 
         @self.cb_collision.on_update
         def _(_):
-            for h in self.meshes["collision"]:
-                h.visible = self.cb_collision.value
+            self._apply_visibility()
 
         @self.cb_frames.on_update
         def _(_):
@@ -638,11 +741,15 @@ class StudioApp:
     def _clear_gui(self) -> None:
         for h in self._results + self._editor + self._gui:
             h.remove()
+        if self.results is not None:
+            self.results.remove()
+            self.results = None
         self._gui, self._results, self._editor = [], [], []
         self.widgets = {}
+        self.isolate = False
         if self._ring is not None:
             self._ring = None
-        for attr in ("results", "details_box", "details"):
+        for attr in ("explorer", "details_box", "details"):
             self.__dict__.pop(attr, None)
 
     def _show_error(self, message: str, detail: str = "") -> None:
@@ -673,9 +780,8 @@ class StudioApp:
         with explorer:
             self.search = gui.add_text("Search", "", hint="part of a robot, link or joint name")
             self.filter = gui.add_button_group("Type", TYPES)
-            self.results = gui.add_dropdown("Item", [self.NOTHING], hint="robots, links and joints in tree order; a "
-                                                                         "joint sits above the link it moves")
             self.count = gui.add_markdown("")
+        self.explorer = explorer  # the results row is appended here
         details = gui.add_folder("Details")
         self._gui.append(details)
         with details:
@@ -691,11 +797,6 @@ class StudioApp:
         def _(event):
             self.type_filter = event.target.value
             self._render_results()
-
-        @self.results.on_update
-        def _(_):
-            if not self._syncing and self.results.value in self._label_sel:
-                self.select(self._label_sel[self.results.value])
 
         self._render_results()
         self._update_details()

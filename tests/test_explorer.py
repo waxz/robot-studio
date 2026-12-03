@@ -114,15 +114,34 @@ def test_explorer_selection_and_joint_move():
         assert app.sel == ("link", shank) and app._highlight_nodes, "nothing highlighted"
         assert "Link `LF_SHANK`" in app.details.content and ("anymal", "LF_KFE") not in app.widgets  # no joint controls
         # the explorer: one list, search and type filter
-        assert app.results.value == "▣ LF_SHANK" or app.results.value.strip().endswith("LF_SHANK")
+        # details: what the link connects to, as clickable rows
+        rows = dict(app.relations())
+        assert rows["Joint"] == [("joint", ("anymal", "LF_KFE"))]
+        assert rows["Parent"] == [("link", _body(app.scene, "LF_KFE_drive"))]
+        assert ("link", _body(app.scene, "LF_shank_fixed")) in rows["Children"]
+        # isolation: only the shank's rigid part stays visible, and it follows the selection
+        app.isolate = True
+        app._apply_visibility()
+        shown = {app._mesh_body[id(h)][1] for h in app.meshes["visual"] if h.visible}
+        assert shown and shown <= app._group(shank) and _body(app.scene, "base") not in shown
+        app.select_joint("anymal", "LF_KFE")
+        shown = {app._mesh_body[id(h)][1] for h in app.meshes["visual"] if h.visible}
+        assert app._group(_body(app.scene, "LF_KFE_drive")) & shown  # the joint shows both of its links
+        app.isolate = False
+        app._apply_visibility()
+        assert all(h.visible for h in app.meshes["visual"])
+        # the explorer: results as buttons, search and type filter
+        app.search.value = ""
+        app.type_filter = "All"
+        app._render_results()
+        assert "◆ anymal" in app.result_labels and len(app.result_labels) == 13  # robots and joints by default
         app.search.value = "kfe"
         app._render_results()
-        labels = app.results.options[1:]
-        assert any("LF_KFE" in label for label in labels) and all("SHANK" not in label for label in labels)
+        assert all("KFE" in label for label in app.result_labels) and len(app.result_labels) == 8
         app.type_filter = "Links"
         app.search.value = "lf_shank"
         app._render_results()
-        assert app.results.options[1:] == ("▣ LF_SHANK", "▣ LF_shank_fixed")  # any case
+        assert app.result_labels == ["▣ LF_SHANK", "▣ LF_shank_fixed"]  # any case
         app.select_joint("anymal", "LF_HAA")
         assert "Joint `LF_HAA`" in app.details.content and len(app.widgets[("anymal", "LF_HAA")]) == 2
         assert app._ring is not None  # the drag ring sits on the joint

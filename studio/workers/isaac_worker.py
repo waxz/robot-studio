@@ -597,6 +597,7 @@ class IsaacWorker(SimWorker, ContactLimits):
                 bodies.append({"name": f"{eid}/{p.GetName()}", "element": eid,
                                "parent": offset + parent if parent >= 0 else 0, "mass": masses[i][0],
                                "subtree_mass": 0.0, "com": masses[i][1], "inertia": masses[i][2],
+                               "group": offset + min(robot.rigid_group(i)),  # bodies joined by fixed joints
                                "joints": [f"{eid}/{robot.joint[i]['name']}"] if robot.joint[i] is not None
                                and robot.joint[i]["type"] != "fixed" else []})
                 self.scene_bodies.append((eid, i))
