@@ -1,0 +1,20 @@
+<!-- Test model: one body with two visual meshes, each with its own texture (UVs inline). A worker that merges
+     them into one mesh loses both textures. -->
+<mujoco model="textured">
+  <asset>
+    <texture name="red" type="2d" builtin="checker" rgb1="1 0 0" rgb2="0.5 0 0" width="16" height="16"/>
+    <texture name="blue" type="2d" builtin="checker" rgb1="0 0 1" rgb2="0 0 0.5" width="16" height="16"/>
+    <material name="red" texture="red"/>
+    <material name="blue" texture="blue"/>
+    <mesh name="quad" vertex="0 0 0  1 0 0  1 1 0  0 1 0  0.5 0.5 0.3" texcoord="0 0  1 0  1 1  0 1  0.5 0.5"
+          face="0 1 4  1 2 4  2 3 4  3 0 4  0 2 1  0 3 2"/>
+  </asset>
+  <worldbody>
+    <body name="block" pos="0 0 0.5">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+      <geom type="mesh" mesh="quad" material="red" contype="0" conaffinity="0" mass="0"/>
+      <geom type="mesh" mesh="quad" material="blue" pos="0 0 0.2" contype="0" conaffinity="0" mass="0"/>
+    </body>
+  </worldbody>
+</mujoco>

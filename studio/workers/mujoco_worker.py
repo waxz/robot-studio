@@ -183,7 +183,11 @@ class MujocoWorker(SimWorker):
                 continue
             kind = "collision" if (m.geom_contype[g] or m.geom_conaffinity[g]) else "visual"
             groups.setdefault((int(m.geom_bodyid[g]), kind), []).append(g)
-        meshes = [{"body": b, "kind": kind, "glb": _mesh_glb(m, ids)} for (b, kind), ids in sorted(groups.items())]
+        from mjviser.conversions import group_geoms_by_visual_compat
+
+        # one mesh per texture: merging differently textured geoms into one mesh drops every texture
+        meshes = [{"body": b, "kind": kind, "glb": _mesh_glb(m, part)}
+                  for (b, kind), ids in sorted(groups.items()) for part in group_geoms_by_visual_compat(m, ids)]
 
         elements = {}
         for el in project["elements"]:

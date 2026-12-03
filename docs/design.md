@@ -135,8 +135,15 @@ Coordinate frames: the simulators and viser both use Z up, so poses pass through
   (D5). MuJoCo's attach warnings are shown in the UI, so this is visible (ANYmal D's file asks for 0.0025 s and
   `implicitfast`).
 - A floating base adds a free joint `floating_base` to the root body if the file has none; a fixed base removes it.
-- Geometry is sent per body and kind: `visual` (geoms without contacts) and `collision`. Elements without separate
-  visual geometry show their collision geometry.
+- Geometry is sent per body, kind (`visual`: geoms without contacts, `collision`) and texture: geoms with different
+  textures are never merged into one mesh, which would drop every texture. Elements without separate visual
+  geometry show their collision geometry.
+- Colours and textures come from the model file only; the studio adds nothing per robot. A URDF cannot carry them
+  into MuJoCo (MuJoCo ignores URDF `<material>`), so a robot that should look right needs an MJCF with materials.
+  `examples/anymal_d/build_model.py` builds one for ANYmal D + Boxi (textures that sit unused next to the URDF's
+  meshes, Boxi's CAD parts instead of its bounding box). It also works around two problems in MuJoCo 3.11's XML
+  writer (`MjSpec.to_xml`), both caught by its per-body mass check: with `fusestatic` on, fused bodies lose their
+  `<inertial>` (base 0.0001 kg instead of 39.3 kg); `inertiafromgeom="false"` is not written (+14.48 kg).
 
 Visual check: `tools/screenshot.py` starts the studio on a project and saves a screenshot from headless Chromium
 (Playwright, software WebGL), so changes to the UI can be looked at without a display.

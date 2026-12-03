@@ -155,3 +155,20 @@ def test_app_draws_scene():
         assert app.scene["total_mass"] == pytest.approx(16.0)
     finally:
         app.close()
+
+
+@needs_mujoco
+def test_worker_keeps_textures(worker):
+    """Differently textured geoms of one body are sent as separate meshes, each with its texture image."""
+    import json
+    import struct
+
+    project = Project(name="t", elements=[RobotElement(id="r", asset=str(ASSETS / "textured.xml"))])
+    scene = worker.request({"op": "build", "project": worker_payload(project, None)})["scene"]
+    visual = [m for m in scene["meshes"] if m["kind"] == "visual"]
+    assert len(visual) == 2
+    for m in visual:
+        (json_len,) = struct.unpack("<I", m["glb"][12:16])
+        gltf = json.loads(m["glb"][20:20 + json_len])
+        assert gltf.get("images") and gltf.get("textures"), "texture lost"
+    assert scene["elements"]["r"]["mass"] == pytest.approx(1.0)
