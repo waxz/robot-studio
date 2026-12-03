@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Boxi's meshes only (box_model/box_model/urdf/box/mesh of leggedrobotics/grand_tour_box, MIT), packaged so URDFs can
+     refer to them as package://grand_tour_box/meshes/<name>.dae. -->
+<package format="3">
+  <name>grand_tour_box</name>
+  <version>0.0.0</version>
+  <description>GrandTour sensor payload (Boxi) meshes</description>
+  <maintainer email="none@example.com">none</maintainer>
+  <license>MIT</license>
+</package>

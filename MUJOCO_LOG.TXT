@@ -78,3 +78,7 @@ WARNING Thu Dec  3 22:48:05 2026: Attach conflict when attaching 'anymal' to 'an
 timestep: parent has 0.002 (default), child has 0.0025, keeping parent value
 integrator: parent has 0 (default), child has 3, keeping parent value
 
+WARNING Thu Dec  3 22:48:50 2026: Attach conflict when attaching 'anymal' to 'ANYmal D (GrandTour)', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0025, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+

@@ -17,7 +17,7 @@ from studio.worker_client import WorkerClient, WorkerError
 ASSETS = Path(__file__).parent / "assets"
 ARM = ASSETS / "arm.urdf"
 MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
-ANYMAL = Path("~/.cache/anymal_d_mujoco/b45a7c27/anymal_d.urdf").expanduser()
+ANYMAL = Path(__file__).parents[1] / "examples" / "anymal_d" / "urdf" / "anymal_d_grandtour.urdf"
 needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
 
 
@@ -97,22 +97,20 @@ def test_worker_errors_keep_it_alive(worker, tmp_path):
 
 
 @needs_mujoco
-@pytest.mark.skipif(not ANYMAL.exists(), reason="ANYmal D GrandTour URDF not built on this machine")
-def test_anymal_d_compiled_mass(worker):
-    """M1 'done when': ANYmal D + Boxi in the scene has the compiled mass of the asset, 64.49 kg."""
+def test_anymal_d_example(worker):
+    """M1 'done when': ANYmal D + Boxi from the example's original URDF and meshes (COLLADA with JPEG textures).
+
+    Mass exactly the URDF's: links without <inertial> are massless (URDF semantics), not given their collision
+    geoms' mass (MuJoCo's default gave 116.2 kg). Looks: 37 textured (ANYbotics), 26 coloured (Boxi), 1 grey (Boxi's
+    spider mount has no material in its file)."""
     scene = worker.request({"op": "build", "project": worker_payload(quick_project(ANYMAL), None)})["scene"]
     robot = scene["elements"]["robot"]
-    assert robot["mass"] == pytest.approx(64.49, abs=0.01)
-    # the URDF's <mass> values add up to 64.49221 kg; its compiler gives each of the 27 massless frame links
-    # boundmass = 0.1 g: 64.49491 kg compiled. Within the worker's tolerance, so no warning.
     assert robot["source_mass"] == pytest.approx(64.49221, abs=1e-5)
-    assert robot["mass"] == pytest.approx(64.49491, abs=1e-5)
-    # the original URDF has no materials: reported (examples/anymal_d/make_urdf.py writes one that has them)
-    assert [w["message"] for w in scene["warnings"] if w["element"] == "robot"] == [
-        "no colours or textures: drawn in default grey"]
-    assert robot["looks"]["default"] == robot["looks"]["visual"] == 38
+    assert robot["mass"] == pytest.approx(64.49221, abs=1e-5)
+    assert robot["looks"] == {"visual": 64, "textured": 37, "colored": 26, "default": 1}
+    assert not [w for w in scene["warnings"] if w["element"] == "robot"], scene["warnings"]
     assert robot["nq"] == 19 and len([j for j in robot["joints"] if j["type"] == "hinge"]) == 12
-    assert robot["nbody"] == 89  # every URDF link stays a body (no fusion), camera and sensor frames included
+    assert robot["nbody"] == 89  # all 89 URDF links stay bodies (no fusion)
 
 
 def test_worker_not_configured():

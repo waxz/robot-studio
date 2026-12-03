@@ -25,7 +25,7 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 ## View a robot (M1)
 
 ```bash
-~/.venv-studio/bin/studio serve examples/anymal_d            # a project folder (project.yaml)
+~/.venv-studio/bin/studio serve examples/anymal_d            # ANYmal D + Boxi, URDF and meshes included
 ~/.venv-studio/bin/studio serve --robot path/to/robot.urdf   # one robot on a ground plane, no project
 ```
 

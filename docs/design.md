@@ -158,7 +158,8 @@ Where a visual's look can come from, in this order (both paths below follow it):
 | how | URDF rewritten for MuJoCo's parser (`package://` resolved, visuals removed, other collision mesh formats converted to OBJ); every visual added back as visual-only geoms, one per material (trimesh splits meshes per material; parts written as OBJ with UVs, textures as PNG); cached per URDF and mesh files | URDF -> USD with UsdPreviewSurface materials, textures copied, per-material face subsets |
 | runs | in the worker, about 1 s for ANYmal D (cached afterwards) | as plain Python, without starting Isaac Sim: 0.8 s for ANYmal D. It avoids `omni.kit.asset_converter`, which does not load on Ubuntu 26.04 (missing `libxml2.so.2`) |
 | `package://` | the URDF's parent folders (a folder of that name, or a `package.xml` with that name), then `ROS_PACKAGE_PATH` | `--package name=path` |
-| physics | unchanged: the added geoms have no contacts and no mass | URDF masses as given (no MuJoCo `boundmass`) |
+| physics | URDF semantics: a link without `<inertial>` is massless (`inertiafromgeom` off unless the file's `<mujoco>` block sets it; MuJoCo's default gave ANYmal D 116.2 kg instead of 64.5 kg). The added geoms have no contacts and no mass | URDF masses as given |
+| sharing | one conversion per mesh file and scale, one texture per image: ANYmal D has 14 textures, not 37 copies | the same: 14 textures copied |
 
 Checks: the worker reports per robot how many visual geoms are textured, coloured or default grey, shown in the
 robot's panel; a robot with only default grey gets a warning. The M4 worker should report the same from the USD.
@@ -174,9 +175,24 @@ Found on the way:
   bodies' `<inertial>` is not written (base 0.0001 kg instead of 39.3 kg), and `inertiafromgeom="false"` is not
   written (+14.48 kg). The studio therefore never writes MJCF; it attaches specs directly.
 
-Example: `examples/anymal_d/make_urdf.py` turns robot_world's ANYmal D URDF into one with standard looks (its
-textures were only linked by file name; Boxi was its bounding box). Same file, both simulators: red textured robot
-with Boxi's CAD parts. That step belongs in the tool that writes the URDF (PolicyIK's `mujoco_model.build`).
+Example: `examples/anymal_d/` is self-contained: `urdf/anymal_d_grandtour.urdf` (PolicyIK's GrandTour URDF; Boxi's
+own meshes added as visuals instead of its bounding box, physics byte-for-byte unchanged), the original ANYbotics
+meshes (`anymal_d_simple_description/`, COLLADA with JPEG textures, BSD-3) and Boxi's meshes (`grand_tour_box/`,
+coloured COLLADA, MIT), referenced as `package://` URIs. Both paths read it as is, with no conversion done by hand:
+
+| | MuJoCo (studio) | Isaac (urdf-usd-converter, rendered with RTX) |
+|---|---|---|
+| mass | 64.49221 kg, as in the URDF | 64.49221 kg |
+| looks | 64 visual geoms: 37 textured, 26 coloured, 1 grey | 41 meshes, 40 with materials (14 textured) |
+| the grey part | Boxi's spider mount: its file has no material | the same, unbound |
+| time | 9 s the first time (DAE conversion), 4 s with the conversion cached, 0.2 s per reload | 1.1 s |
+
+Also found:
+- MuJoCo's URDF default `discardvisual=true` drops every geom without contacts at compile time. The converter turns it
+  off; inside the studio it was hidden because `attach` uses the scene's compiler.
+- the browser gets textures scaled to at most 1024 px, and GLBs are cached across rebuilds: encoding 37 PNGs of 2048 px
+  took 7.4 s of a 10 s build. The model keeps its full textures.
+- `base.dae` contains a line object (`LineSet`); neither path draws it.
 
 ## 4. Configuration
 

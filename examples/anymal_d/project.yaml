@@ -1,8 +1,9 @@
-# ANYmal D + Boxi (GrandTour), 64.49 kg, with textures and Boxi's CAD parts.
-# Build the model once (from the URDF robot_world uses, real2sim.robot_model.anymal_d_grandtour()):
-#   python3 examples/anymal_d/make_urdf.py
+# ANYmal D + Boxi (GrandTour), 64.49 kg. Self-contained: the URDF and its original meshes are in this folder.
+#   urdf/anymal_d_grandtour.urdf      PolicyIK's GrandTour URDF + Boxi's meshes as visuals
+#   anymal_d_simple_description/      ANYbotics' meshes (COLLADA + JPEG textures), BSD-3
+#   grand_tour_box/                   Boxi's meshes (COLLADA, coloured), MIT
+# Meshes are referenced as package:// URIs; the studio finds the packages next to the URDF.
 #   ~/.venv-studio/bin/studio serve examples/anymal_d
-# The plain URDF (~/.cache/anymal_d_mujoco/b45a7c27/anymal_d.urdf) also works: all grey, a box for Boxi.
 schema_version: 1
 name: ANYmal D (GrandTour)
 simulator: mujoco
@@ -10,6 +11,6 @@ elements:
   - {id: ground, type: ground}
   - id: anymal
     type: robot
-    asset: ~/.cache/robot_studio/assets/anymal_d_grandtour/anymal_d.urdf
+    asset: urdf/anymal_d_grandtour.urdf
     base: floating
     pose: {pos: [0, 0, 0.62]}

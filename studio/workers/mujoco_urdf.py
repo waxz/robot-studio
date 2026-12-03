@@ -31,7 +31,7 @@ import numpy as np
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "mujoco"
 MUJOCO_MESH = {".stl", ".obj", ".msh"}
-CONVERTER_VERSION = 2  # bump to invalidate caches when the conversion changes
+CONVERTER_VERSION = 4  # bump to invalidate caches when the conversion changes
 
 
 # ---- URDF reading -----------------------------------------------------------------------------------------------
@@ -288,6 +288,14 @@ def load_urdf(path: Path, packages: dict[str, Path] | None = None) -> tuple[mujo
     stripped = cache / "robot.urdf"
     tree.write(stripped)
     spec = mujoco.MjSpec.from_file(str(stripped))
+    # URDF default discardvisual=true drops every geom without contacts at compile time: our visual geoms. (Hidden in
+    # the studio, where attach uses the scene's compiler; visible when this spec is compiled on its own.)
+    spec.compiler.discardvisual = False
+    compiler = root.find("mujoco/compiler")
+    if compiler is None or "inertiafromgeom" not in compiler.attrib:
+        # URDF semantics: a link without <inertial> has no mass. MuJoCo's default ("auto") would give it the mass of
+        # its collision geoms at 1000 kg/m^3: ANYmal D's original URDF came out at 116.2 kg instead of 64.5 kg.
+        spec.compiler.inertiafromgeom = mujoco.mjtInertiaFromGeom.mjINERTIAFROMGEOM_FALSE
 
     # 2. visuals back, one geom per material
     n_textured = n_colored = 0
@@ -312,13 +320,17 @@ def load_urdf(path: Path, packages: dict[str, Path] | None = None) -> tuple[mujo
         if not vis.mesh.exists():
             warnings.append(f"visual mesh not found: {vis.mesh}")
             continue
-        stem = f"visual_{k}"
+        # one conversion per mesh file and scale, shared by every visual that uses it (ANYmal's four legs share
+        # drive.dae: converting per visual gave four copies of each 2048 px texture)
+        stem = "mesh_" + hashlib.sha1(f"{vis.mesh.resolve()}:{vis.scale.tolist()}".encode()).hexdigest()[:12]
         parts = cached_mesh_parts(vis.mesh, vis.scale, cache, stem)
         looks = _part_looks(vis, cache, stem, parts, warnings)
         for j, (obj, rgba, tex) in enumerate(looks):
-            mesh = spec.add_mesh(name=f"{vis.link}/{stem}_{j}", file=str(obj))
-            mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL  # visual shells need not be closed
-            geom = body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name, **common)
+            mesh_name = f"{stem}_{j}"
+            if spec.mesh(mesh_name) is None:  # one mesh asset per part file, shared by every geom using it
+                mesh = spec.add_mesh(name=mesh_name, file=str(obj))
+                mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL  # visual shells need not be closed
+            geom = body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh_name, **common)
             if tex is not None:
                 name = materials.get(tex)
                 if name is None:  # one texture and material per image file, shared by every geom using it

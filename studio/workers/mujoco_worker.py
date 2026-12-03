@@ -18,6 +18,7 @@ Scene building:
 
 from __future__ import annotations
 
+import hashlib
 import io
 import sys
 import warnings as pywarnings
@@ -99,12 +100,44 @@ def load_robot(path: Path, base: str) -> tuple[mujoco.MjSpec, float, list[str]]:
     return spec, source_mass, warnings
 
 
+WEB_TEXTURE_MAX = 1024  # px: textures sent to the browser are scaled down to this (the model keeps its own)
+_GLB_CACHE: dict[bytes, bytes] = {}  # geometry key -> GLB, kept across rebuilds in this worker
+
+
+def _glb_key(m: mujoco.MjModel, geom_ids: list[int]) -> bytes:
+    """What the GLB depends on: geom type, size, placement, colour, material, and the mesh's vertices."""
+    h = hashlib.sha1()
+    for g in geom_ids:
+        h.update(np.array([m.geom_type[g]], np.int32).tobytes())
+        for arr in (m.geom_size[g], m.geom_pos[g], m.geom_quat[g], m.geom_rgba[g]):
+            h.update(np.asarray(arr, np.float64).tobytes())
+        mat = int(m.geom_matid[g])
+        h.update((m.material(mat).name if mat >= 0 else "").encode())
+        mesh = int(m.geom_dataid[g])
+        if int(m.geom_type[g]) == int(mujoco.mjtGeom.mjGEOM_MESH) and mesh >= 0:
+            adr, n = m.mesh_vertadr[mesh], m.mesh_vertnum[mesh]
+            h.update(m.mesh_vert[adr:adr + n].tobytes())
+    return h.digest()
+
+
 def _mesh_glb(m: mujoco.MjModel, geom_ids: list[int]) -> bytes:
+    """GLB of geoms merged in their body frame (all share one texture, see group_geoms_by_visual_compat)."""
+    key = _glb_key(m, geom_ids)
+    if key in _GLB_CACHE:
+        return _GLB_CACHE[key]
     from mjviser.conversions import merge_geoms
 
+    mesh = merge_geoms(m, geom_ids)
+    mat = getattr(mesh.visual, "material", None)
+    for attr in ("image", "baseColorTexture"):  # SimpleMaterial / PBRMaterial (mjviser builds PBR)
+        image = getattr(mat, attr, None)
+        if image is not None and max(image.size) > WEB_TEXTURE_MAX:  # encoding 2048 px PNGs dominated the build
+            setattr(mat, attr, image.resize((WEB_TEXTURE_MAX * image.size[0] // max(image.size),
+                                             WEB_TEXTURE_MAX * image.size[1] // max(image.size))))
     buf = io.BytesIO()
-    merge_geoms(m, geom_ids).export(buf, file_type="glb")
-    return buf.getvalue()
+    mesh.export(buf, file_type="glb")
+    _GLB_CACHE[key] = buf.getvalue()
+    return _GLB_CACHE[key]
 
 
 class MujocoWorker(SimWorker):
