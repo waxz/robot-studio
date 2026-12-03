@@ -34,11 +34,12 @@ class SimWorker(ABC):
     def body_mesh(self, body: int) -> dict:
         """{"vertices", "faces"} of a body in its frame, for highlighting."""
 
-    def inspect(self) -> dict:
-        """Physical-property checks of the current scene (studio/workers/inspect.py)."""
+    def inspect(self, mirror: dict | None = None) -> dict:
+        """Physical-property checks of the current scene (studio/workers/inspect.py). mirror: {"frame": body index,
+        "normal": "x" | "y" | "z", "tolerance": m}."""
         from studio.workers.inspect import analyze
 
-        return analyze(*self.inspect_data())
+        return analyze(*self.inspect_data(), mirror=mirror)
 
     def inspect_data(self) -> tuple[list[dict], list[dict], dict]:
         raise NotImplementedError
@@ -61,7 +62,7 @@ class SimWorker(ABC):
         if op == "body_mesh":
             return {"ok": True, **self.body_mesh(int(msg["body"]))}
         if op == "inspect":
-            return {"ok": True, "report": self.inspect()}
+            return {"ok": True, "report": self.inspect(msg.get("mirror"))}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")

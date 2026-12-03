@@ -13,6 +13,7 @@ create a new contact, or deepen one, stops at the last contact-free point.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -161,6 +162,50 @@ def badge(severity: str) -> str:
             f'{text}</span>')
 
 
+def tile(color: str, value: str, label: str) -> str:
+    return (f'<div style="display:inline-block;min-width:58px;margin:0 6px 6px 0;padding:4px 8px;border-radius:6px;'
+            f'background:#f3f4f6;text-align:center"><div style="font-size:17px;font-weight:700;color:{color}">'
+            f'{value}</div><div style="font-size:10px;color:#6b7280">{label}</div></div>')
+
+
+def pill(text: str, bg: str, fg: str) -> str:
+    return (f'<span style="display:inline-block;margin:1px 3px 1px 0;padding:0 6px;border-radius:9px;background:{bg};'
+            f'color:{fg};font-size:11px">{text}</span>')
+
+
+def issue_html(i: dict, where: str | None = None) -> str:
+    color = SEVERITY[i["severity"]][0]
+    head = f"<b>{where}</b> · " if where else ""
+    return (f'<div style="margin:2px 0;padding:2px 6px;border-left:3px solid {color};background:#f9fafb">'
+            f'{head}{i["message"]}</div>')
+
+
+def mass_bar(mass: float, top: float) -> str:
+    w = max(2.0, 100 * mass / top) if top > 0 else 0
+    return (f'<div style="min-width:80px;background:linear-gradient(to right,#cfe0f5 {w:.0f}%,transparent {w:.0f}%);'
+            f'padding:0 3px">{mass:.3f}</div>')
+
+
+def ratio_chips(ratios) -> str:
+    """Inertia / uniform solid per principal axis: green 0.5-2, amber up to the limits 0.25-4, red beyond."""
+    out = []
+    for r in ratios:
+        bg, fg = (("#d9f2df", "#1d6b33") if 0.5 <= r <= 2 else ("#fdecc8", "#8a5300") if 0.25 <= r <= 4
+                  else ("#fbd5d5", "#a11d1d"))
+        out.append(pill(f"{r:.2f}", bg, fg))
+    return "".join(out)
+
+
+def pct_chip(v: float, limit: float) -> str:
+    bad = abs(v) > limit
+    return pill(f"{100 * v:+.1f}%", "#fbd5d5" if bad else "#d9f2df", "#a11d1d" if bad else "#1d6b33")
+
+
+def mm_chip(v: float, limit: float) -> str:
+    bad = abs(v) > limit
+    return pill(f"{1000 * v:.1f} mm", "#fbd5d5" if bad else "#d9f2df", "#a11d1d" if bad else "#1d6b33")
+
+
 def section(title: str) -> str:
     return f'<div style="margin:6px 0 2px;font-weight:600;color:#374151">{title}</div>'
 
@@ -203,8 +248,9 @@ class StudioApp:
         self.element_filter = "All"
         self.report: dict | None = None  # last physical-property check
         self.isolate = False
-        self.results = None
+        self.result_rows: list = []
         self._result_sel: dict[str, tuple] = {}
+        self.mirror: dict = {}  # mirror plane for the checks: {"frame": body, "normal": axis, "tolerance": m}
         self._static_gui()
 
     # ---- lifecycle ----------------------------------------------------------------------------------------------
@@ -250,6 +296,9 @@ class StudioApp:
         self.poses = self.scene["poses"]
         self.sel, self.free, self.last_limit, self.report = None, {}, "", None
         self.element_filter = "All"
+        robots = [e for e, x in self.scene["elements"].items() if x["type"] == "robot"]
+        self.mirror = {"frame": self.scene["elements"][robots[0]]["root_body"], "normal": "y",
+                       "tolerance": 0.025} if robots else {}
         self._body_meshes.clear()
         self._highlight_nodes, self._ring = [], None
         self.q, self.joint_info = {}, {}
@@ -577,15 +626,50 @@ class StudioApp:
         return [eid for eid, e in self.scene["elements"].items() if e.get("joints") is not None
                 and e["type"] != "ground"] if self.scene else []
 
+    MATRIX_MAX = 150
+
+    def _branch(self, sel: tuple) -> tuple[str, int | None]:
+        """(element, the child of the element's root on the way to the selection): a leg, an arm, a fixed part."""
+        sb = self.scene["bodies"]
+        if sel[0] == "robot":
+            return sel[1], None
+        body = self.joint_info[sel[1]]["body"] if sel[0] == "joint" else sel[1]
+        e = sb[body]["element"]
+        while sb[sb[body]["parent"]]["element"] == e and sb[sb[sb[body]["parent"]]["parent"]]["element"] == e:
+            body = sb[body]["parent"]
+        return e, (body if sb[sb[body]["parent"]]["element"] == e else None)
+
+    def _rows(self, matches: list[tuple]) -> list[tuple[str, list[tuple]]]:
+        """Group results into rows: the robot, one row per branch with joints (named after what its members share,
+        e.g. "LF"), and one row for the fixed parts."""
+        rows: dict[tuple, list[tuple]] = {}
+        for m in matches:
+            rows.setdefault(self._branch(m[0]), []).append(m)
+        moving = {k for k, v in rows.items() if any(x[0][0] == "joint" for x in v)
+                  or any(self.scene["bodies"][x[0][1]]["joints"] for x in v if x[0][0] == "link")}
+        out, fixed = [], {}
+        for (e, top), members in rows.items():
+            if top is None:
+                out.append((f"{e}" if members[0][0][0] == "robot" else f"{e} root", members))
+            elif (e, top) in moving:
+                names = [_short(self.scene["bodies"][top]["name"])] + [
+                    x[0][1][1] if x[0][0] == "joint" else _short(self.scene["bodies"][x[0][1]]["name"]) for x in members]
+                common = os.path.commonprefix(names).rstrip("_- ")
+                out.append((common if len(common) >= 2 else names[0], members))
+            else:
+                fixed.setdefault(e, []).extend(members)
+        out += [(f"{e} fixed", members) for e, members in fixed.items()]
+        return out
+
     def _render_results(self) -> None:
-        """Layered filters: element (robot or equipment), then type (links / joints), then the search text. The results
-        are a row of buttons (viser's dropdown is always a text input); empty search and type "All" lists the element
-        itself and its joints. The selection is marked ▶."""
+        """Layered filters: element, then type (links / joints), then the search text. Results are a matrix of
+        buttons, one row per branch (each leg or arm, the fixed parts); a search gives one flat row. Empty search and
+        type "All": the robot and its joints. The selection is marked ▶."""
         if not hasattr(self, "explorer"):
             return
-        if self.results is not None:
-            self.results.remove()
-            self.results = None
+        for h in self.result_rows:
+            h.remove()
+        self.result_rows = []
         kind = {"All": None, "Links": "link", "Joints": "joint"}[self.type_filter]
         text = self.search.value.strip().lower()
 
@@ -599,27 +683,24 @@ class StudioApp:
             matches = [e for e in everything if e[0][0] in ("robot", "joint")]
         else:
             matches = [e for e in everything if (kind is None or e[0][0] == kind) and (not text or text in e[2])]
-        shown = matches[: self.MAX_RESULTS]
+        shown = matches[: self.MATRIX_MAX]
+        rows = [("Results", shown)] if text else self._rows(shown)
         self._result_sel = {}
-        labels = []
-        for sel, _, _ in shown:
-            label = ("▶ " if sel == self.sel else "") + self._label(sel)
-            self._result_sel[label] = sel
-            labels.append(label)
+        with self.explorer:
+            for label, members in rows:
+                mapping = {}
+                for sel, _, _ in members:
+                    name = ("▶ " if sel == self.sel else "") + self._label(sel)
+                    mapping[name] = sel
+                    self._result_sel[name] = sel
+                row = self.server.gui.add_button_group(label, list(mapping))
+                row.on_click(lambda event, _m=mapping: self.select(_m[event.target.value]))
+                self.result_rows.append(row)
         scope = "all elements" if self.element_filter == "All" else self.element_filter
         what = "robot and joints" if not text and kind is None else self.type_filter.lower()
-        more = f" · first {self.MAX_RESULTS}, type to narrow" if len(matches) > len(shown) else ""
+        more = f" · first {self.MATRIX_MAX}, type to narrow" if len(matches) > len(shown) else ""
         self.count.content = (f"<small>{len(matches)} · {what} · {scope}{more}</small>" if matches else
                               "<small>no match</small>")
-        if labels:
-            with self.explorer:
-                self.results = self.server.gui.add_button_group("Results", labels)
-
-            @self.results.on_click
-            def _(event):
-                sel = self._result_sel.get(event.target.value)
-                if sel is not None:
-                    self.select(sel)
 
     @property
     def result_labels(self) -> list[str]:
@@ -758,35 +839,38 @@ class StudioApp:
 
     def _check_html(self, body: int) -> list[str]:
         if not self.report:
-            return [f"<div style='margin-top:6px;color:#6b7280'>Checks: run them in the Checks tab.</div>"]
+            return ["<div style='margin-top:6px;color:#6b7280'>Checks: run them in the Checks tab.</div>"]
         out = [section("Checks")]
-        link = self.report["links"].get(str(body)) or self.report["links"].get(body)
-        part = next((p for p in self.report["parts"] if body in self._group(p["body"])), None)
+        link = self.report["links"].get(body)
         rows = []
-        if part:
-            n = len(part["links"])
-            rows.append(("rigid part", f"{_short(part['name'])} · {n} link{'s' if n != 1 else ''} · "
-                                       f"{part['mass']:.3f} kg"))
-            if "density" in part:
-                rows.append(("hull volume", f"{part['volume'] * 1e3:.3f} L"))
-                rows.append(("density", f"{part['density']:.0f} kg/m³ (lower bound) ≈ {part['material']}"))
-            if "inertia_ratio" in part:
-                rows.append(("inertia / uniform solid", " / ".join(f"{r:.2f}" for r in part["inertia_ratio"])))
-        if link:
-            rows.append(("principal inertia", _vec(link["principal"], 5) + " kg·m²"))
-        for rob in self.report["robots"].values():  # mirror comparison, from either side of the pair
-            for p in rob["pairs"]:
+        if link and link["mass"] > 1e-3:
+            rows.append(("own geometry", f"{link['shapes']} shape{'s' if link['shapes'] != 1 else ''}"))
+            if "inertia_ratio" in link:
+                rows.append(("inertia / uniform solid", ratio_chips(link["inertia_ratio"])))
+            if "com_inside" in link:
+                rows.append(("centre of mass", "inside its geometry" if link["com_inside"] else "outside!"))
+        part = next((p for p in self.report["parts"] if body in self._group(p["body"])), None)
+        if part and part.get("bare"):
+            rows.append(("rigid part", f"{_short(part['name'])}: {part['mass']:.3f} kg, of it on links without "
+                                       f"geometry: {', '.join(_short(n) for n in part['bare'])}"))
+        sym = self.report.get("mirror")
+        if sym:
+            for p in sym["pairs"]:
                 if body in (p["a_index"], p["b_index"]):
                     other = p["b"] if body == p["a_index"] else p["a"]
-                    rows.append(("mirror", f"{_short(other)}: Δ mass {100 * p['dmass']:+.1f}%, Δ inertia "
-                                           f"{100 * p['dinertia']:.1f}%, Δ CoM {1000 * p['dcom']:.1f} mm"))
-        out.append(kv(rows))
-        found = (link or {}).get("issues", []) + (part or {}).get("issues", [])
-        mirrors = {p["a_index"] for r in self.report["robots"].values() for p in r["pairs"] if p["b_index"] == body}
-        found += [i for i in self.report["issues"] if (i.get("body") == body or i.get("body") in mirrors)
-                  and i not in found]
-        out += [f"<div>{badge(i['severity'])} {i['message']}</div>" for i in found] or [
-            f"<div>{badge('ok')} no issue</div>"]
+                    rows.append(("mirror", f"{_short(other)} · Δ mass {pct_chip(p['dmass'], 0.02)} · Δ inertia "
+                                           f"{pct_chip(p['dinertia'], 0.05)} · Δ CoM {mm_chip(p['dcom'], 0.005)}"))
+            for o in sym["on_plane"]:
+                if o["index"] == body:
+                    rows.append(("mirror", f"on the plane ({1000 * o['offset']:+.1f} mm)"))
+            for u in sym["unmatched"]:
+                if u["index"] == body:
+                    rows.append(("mirror", f"no partner ({1000 * u['offset']:+.0f} mm from the plane)"))
+        if rows:
+            out.append(kv(rows))
+        mirrors = {p["a_index"] for p in (sym or {}).get("pairs", []) if p["b_index"] == body}
+        found = [i for i in self.report["issues"] if i.get("body") == body or i.get("body") in mirrors]
+        out += [issue_html(i) for i in found] or [f"<div style='margin-top:3px'>{badge('ok')} no issue</div>"]
         return out
 
     def _update_details(self) -> None:
@@ -797,57 +881,155 @@ class StudioApp:
     def run_checks(self) -> None:
         """Physical-property checks at the current pose (studio/workers/inspect.py, in the worker)."""
         try:
-            self.report = self.worker.request({"op": "inspect"})["report"]
+            self.report = self.worker.request({"op": "inspect", "mirror": self.mirror or None})["report"]
         except WorkerError as e:
-            self.checks_html.content = html_box(f"{badge('error')} {e}", height=120)
+            self.checks_html.content = html_box(issue_html({"severity": "error", "message": str(e), "body": None,
+                                                            "element": None}), height=120)
             return
         self.report["links"] = {int(k): v for k, v in self.report["links"].items()}
         self._render_checks()
         self._update_details()
 
-    def checks_summary_html(self) -> str:
+    def _mirror_text(self) -> str:
+        if not self.mirror or not self.scene:
+            return "<small>no robot</small>"
+        plane = {"x": "y-z", "y": "x-z", "z": "x-y"}[self.mirror["normal"]]
+        frame = _short(self.scene["bodies"][self.mirror["frame"]]["name"])
+        return (f"<small>Mirror plane: the <b>{plane}</b> plane of <b>{frame}</b> (normal {self.mirror['normal']}), "
+                f"pairs within {1000 * self.mirror['tolerance']:.0f} mm. Set the joints symmetric first.</small>")
+
+    def summary_html(self) -> str:
+        """Left panel: counts, robot masses and the issues."""
         r = self.report
+        sb = self.scene["bodies"]
         counts = {k: sum(i["severity"] == k for i in r["issues"]) for k in ("error", "warning", "info")}
-        out = [section("Summary"),
-               " ".join(f"{badge(k)} {n}" for k, n in counts.items()) + f" · {len(r['parts'])} rigid parts"]
+        out = ["<div>" + "".join(tile(SEVERITY[k][0], str(n), k + ("s" if n != 1 else "")) for k, n in counts.items())]
         for eid, rob in r["robots"].items():
-            out.append(kv([(f"{eid} mass", f"{rob['mass']:.3f} kg"),
-                           ("centre of mass", _vec(rob["com"], 3) + " m (root frame)"),
-                           ("mirrored pairs", str(len(rob["pairs"])))]))
-        out.append(section("Issues"))
-        if r["issues"]:
-            out.append(html_table([[badge(i["severity"]), _short(self.scene["bodies"][i["body"]]["name"])
-                                    if i["body"] else (i["element"] or "-"), i["message"]] for i in r["issues"]],
-                                  align="lll"))
-        else:
-            out.append(f"{badge('ok')} nothing found")
-        out.append(section("Rigid parts (heaviest first)"))
-        parts = sorted(r["parts"], key=lambda p: -p["mass"])
-        out.append(html_table([[_short(p["name"]), f"{p['mass']:.3f}", f"{p.get('volume', 0) * 1e3:.2f}",
-                                f"{p.get('density', 0):.0f}", p.get("material", "-"),
-                                "/".join(f"{x:.1f}" for x in p.get("inertia_ratio", [])) or "-"] for p in parts],
-                              ["part", "kg", "L", "kg/m³", "like", "I / solid"], "lrrrlr"))
-        for eid, rob in r["robots"].items():
-            if rob["pairs"]:
-                out.append(section(f"Mirrored pairs · {eid}"))
-                out.append(html_table([[f"{_short(p['a'])} / {_short(p['b'])}", f"{100 * p['dmass']:+.1f}%",
-                                        f"{100 * p['dinertia']:.1f}%", f"{1000 * p['dcom']:.1f}"]
-                                       for p in rob["pairs"]], ["pair", "Δ mass", "Δ inertia", "Δ CoM mm"], "lrrr"))
+            out.append(tile("#374151", f"{rob['mass']:.2f}", f"kg · {eid}"))
+        out.append("</div>")
+        out += [issue_html(i, _short(sb[i["body"]]["name"]) if i["body"] else i["element"]) for i in r["issues"]] or [
+            f"<div>{badge('ok')} nothing found</div>"]
         return "".join(out)
+
+    def report_html(self) -> str:
+        """Right panel: the tables."""
+        r = self.report
+        out = []
+        links = sorted((v for v in r["links"].values() if v["mass"] > 1e-3), key=lambda v: -v["mass"])
+        top = links[0]["mass"] if links else 1.0
+        out.append(section(f"Links with mass ({len(links)}) · inertia: model against a uniform solid of the link's "
+                           f"own shape and mass"))
+        rows = []
+        for v in links:
+            if "inertia_ratio" in v:
+                model = " ".join(f"{x:.2g}" for x in v["inertia_model"])
+                est = " ".join(f"{x:.2g}" for x in v["inertia_estimate"])
+                ratio = ratio_chips(v["inertia_ratio"])
+            else:
+                model = " ".join(f"{x:.2g}" for x in v["principal"])
+                est, ratio = "<span style='color:#9ca3af'>no geometry</span>", ""
+            com = "" if "com_inside" not in v else ("✓" if v["com_inside"] else
+                                                    "<span style='color:#c62828'>outside</span>")
+            rows.append([_short(v["name"]), mass_bar(v["mass"], top), f"<small>{model}</small>",
+                         f"<small>{est}</small>", ratio, com])
+        out.append(html_table(rows, ["link", "mass kg", "I model kg·m²", "I estimate", "model / estimate", "CoM"],
+                              "llllll"))
+        bare = [p for p in r["parts"] if p.get("bare")]
+        if bare:
+            out.append(section("Mass on links without geometry (checked as rigid parts)"))
+            out.append(html_table([[_short(p["name"]), f"{p['mass']:.3f}", ", ".join(_short(n) for n in p["bare"]),
+                                    ratio_chips(p["inertia_ratio"]) if "inertia_ratio" in p else "-"]
+                                   for p in bare], ["part", "kg", "mass on", "model / estimate"], "lrll"))
+        sym = r.get("mirror")
+        if sym:
+            out.append(section(f"Mirror symmetry · {len(sym['pairs'])} pairs"))
+            out.append(self._mirror_text())
+            out.append(html_table([[f"{_short(p['a'])} ↔ {_short(p['b'])}", f"{p['mass_a']:.3f} / {p['mass_b']:.3f}",
+                                    pct_chip(p["dmass"], 0.02), pct_chip(p["dinertia"], 0.05),
+                                    mm_chip(p["dcom"], 0.005)] for p in sym["pairs"]],
+                                  ["pair", "kg", "Δ mass", "Δ inertia", "Δ CoM"], "lrlll"))
+            if sym["on_plane"]:
+                out.append("<div style='margin-top:4px'><small style='color:#6b7280'>on the plane:</small> " +
+                           "".join(pill(_short(o["name"]), "#e5e7eb", "#374151") for o in sym["on_plane"]) + "</div>")
+            if sym["unmatched"]:
+                out.append("<div style='margin-top:2px'><small style='color:#6b7280'>no partner:</small> " +
+                           "".join(pill(f"{_short(u['name'])} {1000 * u['offset']:+.0f} mm", "#fdecc8", "#8a5300")
+                                   for u in sym["unmatched"]) + "</div>")
+        return f'<div style="{CSS}">' + "".join(out) + "</div>"
+
+    def chart_figures(self) -> list[tuple[str, object, float]]:
+        """(title, plotly figure, aspect) for the Charts tab."""
+        import plotly.graph_objects as go
+
+        r = self.report
+        layout = dict(margin=dict(l=8, r=8, t=34, b=8), font=dict(size=11), template="plotly_white", height=None)
+        figs = []
+        links = sorted((v for v in r["links"].values() if v["mass"] > 1e-3), key=lambda v: v["mass"])[-30:]
+        f = go.Figure(go.Bar(x=[v["mass"] for v in links], y=[_short(v["name"]) for v in links], orientation="h",
+                             marker_color="#5b8fc9"))
+        f.update_layout(title="Mass per link (kg), heaviest 30", **layout)
+        figs.append(("mass", f, 1.1))
+
+        xs, ys, names, colors = [], [], [], []
+        for v in r["links"].values():
+            if "inertia_ratio" not in v:
+                continue
+            for k, (model, est) in enumerate(zip(v["inertia_model"], v["inertia_estimate"])):
+                xs.append(est)
+                ys.append(model)
+                names.append(f"{_short(v['name'])} · axis {k + 1}<br>model {model:.3g}, estimate {est:.3g}")
+                ratio = model / max(est, 1e-12)
+                colors.append("#2e7d32" if 0.5 <= ratio <= 2 else "#b26a00" if 0.25 <= ratio <= 4 else "#c62828")
+        if xs:
+            lo, hi = min(xs + ys) / 2, max(xs + ys) * 2
+            f = go.Figure()
+            for k, dash in ((1, "solid"), (0.25, "dot"), (4, "dot")):
+                f.add_trace(go.Scatter(x=[lo, hi], y=[k * lo, k * hi], mode="lines", hoverinfo="skip",
+                                       line=dict(color="#9ca3af", dash=dash, width=1), showlegend=False))
+            f.add_trace(go.Scatter(x=xs, y=ys, mode="markers", text=names, hovertemplate="%{text}<extra></extra>",
+                                   marker=dict(color=colors, size=7, line=dict(width=0.5, color="#fff")),
+                                   showlegend=False))
+            f.update_layout(title="Principal inertia: model against estimate from mass and shape (kg·m²)",
+                            xaxis=dict(type="log", title="estimate (uniform solid)"),
+                            yaxis=dict(type="log", title="model"), **layout)
+            figs.append(("inertia", f, 1.0))
+
+        sym = r.get("mirror")
+        if sym and sym["pairs"]:
+            labels = [f"{_short(p['a'])}↔{_short(p['b'])}" for p in sym["pairs"]]
+            f = go.Figure([go.Bar(name="Δ mass %", x=labels, y=[100 * abs(p["dmass"]) for p in sym["pairs"]],
+                                  marker_color="#5b8fc9"),
+                           go.Bar(name="Δ inertia %", x=labels, y=[100 * p["dinertia"] for p in sym["pairs"]],
+                                  marker_color="#e3a43b"),
+                           go.Bar(name="Δ CoM mm", x=labels, y=[1000 * p["dcom"] for p in sym["pairs"]],
+                                  marker_color="#9b6bc4")])
+            f.add_hline(y=2, line=dict(color="#c62828", dash="dot", width=1))
+            f.update_layout(title="Mirror pairs (red line: 2 % / 2 mm)", barmode="group",
+                            legend=dict(orientation="h", y=-0.35), xaxis=dict(tickangle=-45), **layout)
+            figs.append(("mirror", f, 1.2))
+        return figs
 
     def _render_checks(self) -> None:
         if self.flagged is not None:
             self.flagged.remove()
             self.flagged = None
+        self.mirror_md.content = self._mirror_text()
         if not self.report:
             return
-        self.checks_html.content = html_box(self.checks_summary_html(), height=320)
+        self.checks_html.content = html_box(self.summary_html(), height=260)
+        self.report_view.content = self.report_html()
+        for h in self.charts:
+            h.remove()
+        self.charts = []
+        with self.tab_charts:
+            for _, fig, aspect in self.chart_figures():
+                self.charts.append(self.server.gui.add_plotly(fig, aspect=aspect))
         bodies = []
         for i in self.report["issues"]:
-            if i["body"] and i["body"] not in bodies:
+            if i["body"] and i["severity"] != "info" and i["body"] not in bodies:
                 bodies.append(i["body"])
         if bodies:
-            mapping = {self._label(("link", b)): ("link", b) for b in bodies[: self.MAX_RESULTS]}
+            mapping = {self._label(("link", b)): ("link", b) for b in bodies[:60]}
             with self.tab_checks:
                 self.flagged = self.server.gui.add_button_group("Flagged", list(mapping))
             self.flagged.on_click(lambda event: self.select(mapping[event.target.value]))
@@ -856,6 +1038,19 @@ class StudioApp:
     def _static_gui(self) -> None:
         gui = self.server.gui
         gui.configure_theme(control_width="large", show_share_button=False, brand_color=(46, 104, 168))
+        # two panels around the 3D view: controls on the left, the report and charts on the right
+        gui.main_panel.dock_left()
+        gui.main_panel.set_width(390)
+        self.report_panel = gui.add_panel()
+        self.report_panel.dock_right()
+        self.report_panel.set_width(660)
+        self.tab_report = self.report_panel.add_tab("Report")
+        self.tab_charts = self.report_panel.add_tab("Charts")
+        with self.tab_report:
+            self.report_view = gui.add_html(html_box(
+                "<span style='color:#6b7280'>Run the checks (Checks tab, left) to see the report here.</span>",
+                height=120))
+        self.charts: list = []
         self.header = gui.add_markdown("**Robot Studio**")
         tabs = gui.add_tab_group()
         self.tab_explore = tabs.add_tab("Explore", icon=None)
@@ -907,10 +1102,18 @@ class StudioApp:
                 self.last_limit, self.free = "", {}
                 self._update_details()
 
+    def _clear_report(self) -> None:
+        for h in self.charts:
+            h.remove()
+        self.charts = []
+        self.report_view.content = html_box(
+            "<span style='color:#6b7280'>Run the checks (Checks tab, left) to see the report here.</span>", height=120)
+
     def _clear_gui(self) -> None:
         for h in self._results + self._editor + self._gui:
             h.remove()
-        self.results = None  # removed with the explorer folder
+        self.result_rows = []  # removed with the explorer folder
+        self._clear_report()
         if self.flagged is not None:
             self.flagged.remove()
             self.flagged = None
@@ -966,17 +1169,42 @@ class StudioApp:
             self.explorer = explorer  # the results row is appended here
             self.element_filter = "All" if len(elements) != 1 else elements[0]
 
-        # Checks tab
+        # Checks tab: the mirror plane, then the report
         with self.tab_checks:
-            run = gui.add_button("Run checks (current pose)", hint="inertia, mass against geometry and material, "
-                                                                 "symmetry of mirrored links")
+            plane = gui.add_folder("Mirror plane", expand_by_default=False)
+            with plane:
+                self.mirror_md = gui.add_markdown(self._mirror_text())
+                use = gui.add_button("Use selected link as frame", color="gray")
+                normal = gui.add_button_group("Normal", ["x", "y", "z"])
+                tol = gui.add_number("Tolerance (mm)", 25.0, min=1.0, max=200.0, step=1.0)
+            run = gui.add_button("Run checks (current pose)",
+                                 hint="inertia, each link's mass against its geometry, mirror symmetry")
             self.checks_html = gui.add_html(html_box(
-                "<span style='color:#6b7280'>Checks the physical properties the simulator loaded: inertia "
-                "(positive, possible), each rigid part's mass against its geometry (density, likely material) and "
-                "against a uniform solid of its shape, and mirrored links (mass, inertia, centre of mass). Click "
-                "<b>Run checks</b>.</span>", height=320))
-            self._gui += [run, self.checks_html]
+                "<span style='color:#6b7280'>Checks what the simulator loaded: each link's inertia (positive, "
+                "possible) and, against its own geometry, a uniform solid of its shape and its centre of mass; mass "
+                "on links without geometry; mirror symmetry about the plane above (links paired by their mirrored "
+                "centres of mass). Click <b>Run checks</b>; the full report and charts open on the right.</span>",
+                height=260))
+            self._gui += [plane, run, self.checks_html]
         run.on_click(lambda _e: self.run_checks())
+
+        @use.on_click
+        def _(_e):
+            if self.sel_body is not None:
+                self.mirror["frame"] = self.sel_body
+                self.mirror_md.content = self._mirror_text()
+
+        @normal.on_click
+        def _(event):
+            if self.mirror:
+                self.mirror["normal"] = event.target.value
+                self.mirror_md.content = self._mirror_text()
+
+        @tol.on_update
+        def _(_e):
+            if self.mirror:
+                self.mirror["tolerance"] = float(tol.value) / 1000
+                self.mirror_md.content = self._mirror_text()
 
         # Details: below the tabs, visible from every tab
         details = gui.add_folder("Details")

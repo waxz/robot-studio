@@ -8,7 +8,7 @@ version = "0.0.1"
 description = "Local web studio for robot simulation scenes (MuJoCo or Isaac Sim)"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.6", "pyyaml>=6", "numpy>=1.26", "viser>=1.0"]
+dependencies = ["pydantic>=2.6", "pyyaml>=6", "numpy>=1.26", "viser>=1.1", "plotly>=5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

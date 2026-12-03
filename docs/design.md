@@ -272,21 +272,27 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 ### 3.7 Checks: physical properties
 
 `studio/workers/inspect.py`, run by every worker on its own data (MuJoCo's compiled model, or the USD's MassAPI and
-collision shapes), at the current pose. Nothing is changed; the Checks tab shows a summary, the issues, the rigid
-parts and the mirrored pairs, and the flagged links as buttons. A link's details show its part's results.
-- Per link: inertia positive and possible (triangle inequality of the principal moments); placeholder masses
-  (<= 1 g on a link with geometry). MuJoCo refuses an impossible inertia at load ("use balanceinertia"), so on MuJoCo
-  that case shows as a build error; the USD reader loads it and the check reports it.
-- Per rigid part (links welded together, named after its top link): mass against the convex-hull volume of its
-  collision geometry (visual where a link has none): density, a lower bound, and the material of nearest density;
-  inertia against a uniform solid of the same shape and mass; centre of mass inside the geometry's bounding box.
-  Warnings below 200 or above 12 000 kg/m³, or an inertia ratio outside 0.25 to 4.
-- Per robot: mirrored pairs by name (LF/RF, LH/RH, left/right, _l/_r ...): mass (> 2 %), principal moments (> 5 %),
-  and the centre of mass mirrored across the root frame's x-z plane (> 5 mm, current pose).
-- ANYmal D: no issue in MuJoCo or from the USD (a test), 15 mirrored pairs equal. `tests/assets/bad_inertia.urdf`
-  plants a 23 % mass difference between mirrored legs and a 50 000 kg/m³ box: both are found.
-- Found with it: the USD reader gave every material subset of a multi-material mesh the whole mesh's points; the
-  display was right, but hulls were 9 times too large (and the GLBs too big). Fixed.
+collision shapes), at the current pose. Nothing is changed.
+- Every link with mass (> 1 g): inertia positive and possible (triangle inequality); against its own geometry (collision
+  shapes, else visual): a rough inertia from mass and shape (the shapes' convex hulls filled uniformly) compared with
+  the model's principal moments (warning outside 0.25 to 4 times), and the centre of mass inside the geometry. Mass on
+  links without geometry is checked with its rigid part. Placeholder masses (<= 1 g on a link with geometry) are
+  listed. (Density and "likely material" were tried and dropped: robot shells are mostly empty space.)
+- MuJoCo refuses an impossible inertia at load ("use balanceinertia"), so on MuJoCo that case is a build error; the USD
+  reader loads it and the check reports it.
+- Mirror symmetry about a plane the user chooses: a frame (any link: "Use selected link as frame") and the plane's
+  normal axis, with a tolerance. Links are paired geometrically, not by name: a link's centre of mass, mirrored, must
+  land within the tolerance of its partner's. Pairs are compared on mass (2 %), principal moments (5 %) and the
+  mirrored centre of mass (5 mm); links on the plane and links without a partner are listed. At the current pose.
+- ANYmal D (plane: x-z of `base`): 15 pairs equal, 11 links on the plane; without a partner: Boxi (centre of mass 19 mm
+  off the plane, as identified) and the depth cameras (front pair 43 mm to one side, rear pair to the other: point
+  symmetric, not mirrored). Boxi is checked as its own link (inertia 1.2-1.3 times the uniform-solid estimate). The
+  same from MuJoCo and from the USD (a test); USD stores masses as float32 (0.001 kg is 0.00100000005), so the 1 g
+  threshold has a margin.
+- Layout: two panels around the 3D view (viser's dockable panels). Left: the controls; its Checks tab has the mirror
+  plane, "Run checks", count tiles, the issues and the flagged links. Right: a report panel with "Report" (HTML tables:
+  each link's mass bar, model and estimated principal inertia, ratio chips; mirror pairs) and "Charts" (plotly: mass per
+  link; model against estimated inertia on log axes with the 0.25-4 band; mirror differences).
 
 ## 4. Configuration
 

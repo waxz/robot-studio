@@ -736,7 +736,7 @@ class IsaacWorker(SimWorker, ContactLimits):
                     w = mesh.copy()
                     w.apply_transform(t)
                     shapes.append({"body": k, "mesh": w})
-            roots[eid] = world[[i for i, p in enumerate(robot.parent) if p < 0][0]]
+                roots[k] = t  # every body can be the mirror frame
         return bodies, shapes, roots
 
     def body_mesh(self, body: int) -> dict:

@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!-- Deliberately broken physics for the checks (studio/workers/inspect.py):
      - left_leg / right_leg: mirrored pair with masses 1.0 vs 1.3 kg (30 %)
-     - box: 0.1 x 0.1 x 0.1 m and 50 kg (50 000 kg/m3, denser than steel)
+     - box: 0.1 x 0.1 x 0.1 m, 2 kg, inertia 0.00002 kg m2: about 166 times too small for a uniform cube (0.0033)
      (an impossible inertia cannot be tested through MuJoCo: its compiler refuses the model) -->
 <robot name="bad">
   <link name="base">
@@ -21,7 +21,7 @@
   <joint name="right_hip" type="revolute"><parent link="base"/><child link="right_leg"/><origin xyz="0 -0.12 -0.05"/>
     <axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/></joint>
   <link name="box">
-    <inertial><mass value="50"/><inertia ixx="0.083" iyy="0.083" izz="0.083" ixy="0" ixz="0" iyz="0"/></inertial>
+    <inertial><mass value="2"/><inertia ixx="0.00002" iyy="0.00002" izz="0.00002" ixy="0" ixz="0" iyz="0"/></inertial>
     <collision><geometry><box size="0.1 0.1 0.1"/></geometry></collision>
   </link>
   <joint name="box_mount" type="revolute"><parent link="base"/><child link="box"/><origin xyz="0.2 0 0.1"/>

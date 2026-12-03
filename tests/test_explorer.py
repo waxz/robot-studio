@@ -217,9 +217,10 @@ def test_drag_ring_maps_to_joint_angle():
     assert ring_delta(r0, r0, p0, p0 + 0.05 * r0[:, 0] + 0.2 * r0[:, 1], False) == pytest.approx(0.05)
 
 
-def _inspect(w, project):
-    w.request({"op": "build", "project": worker_payload(project, ASSETS_DIR)})
-    return w.request({"op": "inspect"})["report"]
+def _inspect(w, project, frame_name: str, normal: str = "y"):
+    scene = w.request({"op": "build", "project": worker_payload(project, ASSETS_DIR)})["scene"]
+    frame = [b["name"] for b in scene["bodies"]].index(frame_name)
+    return w.request({"op": "inspect", "mirror": {"frame": frame, "normal": normal, "tolerance": 0.025}})["report"]
 
 
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -230,30 +231,41 @@ def test_checks_find_broken_physics(mujoco):
     from studio.project import Project, RobotElement
 
     w, _ = mujoco
-    report = _inspect(w, Project(name="bad", elements=[RobotElement(id="bad", asset="bad_inertia.urdf",
-                                                                      base="fixed")]))
+    project = Project(name="bad", elements=[RobotElement(id="bad", asset="bad_inertia.urdf", base="fixed")])
+    report = _inspect(w, project, "bad/base")
     messages = [i["message"] for i in report["issues"]]
-    assert any("left_leg / right_leg: masses differ by -23.1%" in m or "right_leg / left_leg" in m for m in messages)
-    assert any("denser than steel" in m for m in messages)
-    box = next(p for p in report["parts"] if p["name"].endswith("/box"))
-    assert box["density"] == pytest.approx(50000, rel=0.01) and box["material"] == "tungsten"
+    assert "mirror right_leg / left_leg: masses differ by +23.1%" in messages  # paired by geometry, not by name
+    box = next(v for v in report["links"].values() if v["name"] == "bad/box")
+    assert max(box["inertia_ratio"]) < 0.25 and any("× a uniform solid of its shape" in m for m in messages)
+    legs = report["mirror"]["pairs"]
+    assert len(legs) == 1 and {legs[0]["a"], legs[0]["b"]} == {"bad/left_leg", "bad/right_leg"}
+    # the same robot mirrored about its y-z plane instead: the legs are not mirror images there
+    report = _inspect(w, project, "bad/base", normal="x")
+    assert not report["mirror"]["pairs"]
+    _build(w)
 
 
 @needs_isaac
 @needs_mujoco
 def test_checks_agree_between_simulators(mujoco, isaac):
-    """ANYmal D: no issues, same robot mass and centre of mass, the same mirrored pairs, from MuJoCo and from USD."""
+    """ANYmal D: no warnings, the same links, mass, centre of mass and mirror pairs, from MuJoCo and from the USD."""
     reports = {}
     for name, (w, _) in (("mujoco", mujoco), ("isaac", isaac)):
-        _build(w)
-        reports[name] = w.request({"op": "inspect"})["report"]
+        scene = _build(w)
+        base = [b["name"] for b in scene["bodies"]].index("anymal/base")
+        reports[name] = w.request({"op": "inspect", "mirror": {"frame": base, "normal": "y", "tolerance": 0.025}})[
+            "report"]
     for r in reports.values():
         assert not [i for i in r["issues"] if i["severity"] != "info"], r["issues"]
-    a, b = reports["mujoco"]["robots"]["anymal"], reports["isaac"]["robots"]["anymal"]
-    assert a["mass"] == pytest.approx(b["mass"], abs=1e-3)
-    assert np.allclose(a["com"], b["com"], atol=1e-4)
-    assert {(p["a"], p["b"]) for p in a["pairs"]} >= {("anymal/LF_HFE_drive", "anymal/RF_HFE_drive")}
-    assert all(abs(p["dmass"]) < 1e-6 for p in a["pairs"] + b["pairs"])
+    a, b = reports["mujoco"], reports["isaac"]
+    assert a["robots"]["anymal"]["mass"] == pytest.approx(b["robots"]["anymal"]["mass"], abs=1e-3)
+    assert np.allclose(a["robots"]["anymal"]["com"], b["robots"]["anymal"]["com"], atol=1e-4)
+    pairs = [{frozenset((p["a"], p["b"])) for p in r["mirror"]["pairs"]} for r in (a, b)]
+    assert pairs[0] == pairs[1] and len(pairs[0]) == 15
+    unmatched = [{u["name"] for u in r["mirror"]["unmatched"]} for r in (a, b)]
+    assert unmatched[0] == unmatched[1] and "anymal/boxi_payload" in unmatched[0]  # Boxi's CoM is 19 mm off
+    boxi = next(v for v in a["links"].values() if v["name"] == "anymal/boxi_payload")
+    assert boxi["shapes"] > 0 and boxi["com_inside"] and 0.5 < min(boxi["inertia_ratio"])  # checked on its own
 
 
 @needs_mujoco
@@ -263,7 +275,8 @@ def test_mujoco_refuses_impossible_inertia(mujoco, tmp_path):
     from studio.project import Project, RobotElement
 
     bad = (ASSETS_DIR / "bad_inertia.urdf").read_text().replace(
-        '<inertia ixx="0.083" iyy="0.083" izz="0.083"', '<inertia ixx="0.01" iyy="0.01" izz="0.083"')
+        '<inertia ixx="0.00002" iyy="0.00002" izz="0.00002"', '<inertia ixx="0.00001" iyy="0.00001" izz="0.0001"')
+    assert bad != (ASSETS_DIR / "bad_inertia.urdf").read_text()
     f = tmp_path / "rod.urdf"
     f.write_text(bad)
     w, _ = mujoco
@@ -279,5 +292,6 @@ def test_analyze_flags_impossible_inertia():
     body = {"index": 1, "name": "r/rod", "element": "r", "group": 1, "parent": 0, "mass": 0.5,
             "com": [0, 0, 0], "inertia": np.diag([0.001, 0.001, 0.01])}
     report = analyze([body], [], {"r": np.eye(4)})
-    assert [i["message"] for i in report["issues"]] == [
-        "impossible inertia: 0.001 + 0.001 < 0.01 (triangle inequality)"]
+    messages = [i["message"] for i in report["issues"]]
+    assert "impossible inertia: 0.001 + 0.001 < 0.01 (triangle inequality)" in messages
+    assert "0.5 kg without any geometry" in messages

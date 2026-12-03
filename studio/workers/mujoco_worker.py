@@ -395,8 +395,7 @@ class MujocoWorker(SimWorker, ContactLimits):
                 mesh = merge_geoms(m, [g])
                 mesh.apply_transform(t)
                 shapes.append({"body": b, "mesh": mesh})
-            if m.body_parentid[b] == 0 or self._element_of(m.body(int(m.body_parentid[b])).name) != element:
-                roots.setdefault(element, t)
+            roots[b] = t  # every body can be the mirror frame
         return bodies, shapes, roots
 
     def body_mesh(self, body: int) -> dict:
