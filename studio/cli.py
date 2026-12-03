@@ -37,6 +37,30 @@ def _config(args) -> int:
     return 0
 
 
+def _serve(args) -> int:
+    from pathlib import Path
+
+    from studio.app import StudioApp
+    from studio.project import load_project, quick_project
+
+    cfg, _ = load_config(args.config)
+    if bool(args.project) == bool(args.robot):
+        print("give a project file or --robot FILE (not both)", file=sys.stderr)
+        return 2
+    if args.project:
+        path = Path(args.project).expanduser()
+        if path.is_dir():
+            path = path / "project.yaml"
+        project = load_project(path)
+    else:
+        path, project = None, quick_project(args.robot, simulator=args.simulator)
+    app = StudioApp(cfg, project, path, host=args.host, port=args.port)
+    app.start()
+    print(f"Robot Studio: {app.url}  (Ctrl-C to stop)")
+    app.serve_forever()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="studio", description="Robot Studio")
     p.add_argument("--version", action="version", version=f"robot-studio {__version__}")
@@ -54,6 +78,14 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--no-import", action="store_true", help="do not import torch (faster, no CUDA check)")
     d.add_argument("--rules", help="rules file (default: the built-in studio/doctor/rules/default.yaml)")
     d.set_defaults(func=_doctor)
+
+    s = sub.add_parser("serve", help="start the web UI")
+    s.add_argument("project", nargs="?", help="project.yaml, or a folder containing one")
+    s.add_argument("--robot", help="view a single robot file (URDF/MJCF) on a ground plane, without a project")
+    s.add_argument("--simulator", default="mujoco", choices=["mujoco", "isaac"], help="with --robot")
+    s.add_argument("--host", help="default: [server] host in studio.toml (127.0.0.1)")
+    s.add_argument("--port", type=int, help="default: [server] port in studio.toml (8090)")
+    s.set_defaults(func=_serve)
 
     c = sub.add_parser("config", help="show or create the app config")
     c.add_argument("action", choices=["show", "init"])

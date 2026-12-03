@@ -4,7 +4,7 @@ A local web application for building robot simulation scenes (robots, props, ter
 in one simulator at a time: MuJoCo or Isaac Sim. It also includes a `studio doctor` command that checks the machine and
 the installed software.
 
-Status: M0 (`studio doctor`). Design: [docs/design.md](docs/design.md).
+Status: M1 (MuJoCo scene viewer) and `studio doctor`. Design: [docs/design.md](docs/design.md).
 
 ## Install (M0)
 
@@ -21,3 +21,18 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 
 `studio doctor` exits with 1 if any check fails. The version and install rules are in
 `studio/doctor/rules/default.yaml`; use `--rules` to try another file.
+
+## View a robot (M1)
+
+```bash
+~/.venv-studio/bin/studio serve examples/anymal_d            # a project folder (project.yaml)
+~/.venv-studio/bin/studio serve --robot path/to/robot.urdf   # one robot on a ground plane, no project
+```
+
+Open http://127.0.0.1:8090 (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`). The studio starts the simulator
+worker with the interpreter set in `studio.toml`. The panel shows the compiled mass of each robot against its file,
+warnings, joint sliders (kinematics only) and the body tree. "Reload project" re-reads the file after you edit it.
+Worker log: `~/.cache/robot_studio/workers/mujoco.log`.
+
+Screenshot without a display (needs the `visual` extra and `python -m playwright install chromium`):
+`~/.venv-studio/bin/python tools/screenshot.py examples/anymal_d /tmp/anymal.png`

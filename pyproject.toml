@@ -8,10 +8,11 @@ version = "0.0.1"
 description = "Local web studio for robot simulation scenes (MuJoCo or Isaac Sim)"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.6", "pyyaml>=6"]
+dependencies = ["pydantic>=2.6", "pyyaml>=6", "numpy>=1.26", "viser>=1.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+visual = ["playwright>=1.40"]  # tools/screenshot.py; then: python -m playwright install chromium
 
 [project.scripts]
 studio = "studio.cli:main"
@@ -21,6 +22,7 @@ include = ["studio*"]
 
 [tool.setuptools.package-data]
 "studio.doctor" = ["rules/*.yaml", "smoke/*.py"]
+"studio.workers" = ["*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

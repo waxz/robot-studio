@@ -1,0 +1,109 @@
+"""Start a simulator worker in its own venv and talk to it (studio side of studio/protocol.py)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from studio import protocol
+from studio.config import AppConfig
+
+WORKERS = {"mujoco": Path(__file__).with_name("workers") / "mujoco_worker.py"}
+LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "workers"
+
+
+class WorkerError(RuntimeError):
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+class WorkerClient:
+    """One worker process. Thread-safe: requests from GUI callbacks are serialized."""
+
+    def __init__(self, simulator: str, python: str | Path, start_timeout: float = 60.0):
+        if simulator not in WORKERS:
+            raise WorkerError(f"no worker for simulator '{simulator}' yet (Isaac Sim arrives in M4)")
+        self.simulator = simulator
+        self.python = str(Path(python).expanduser())
+        self.log = LOG_DIR / f"{simulator}.log"
+        self._lock = threading.Lock()
+        self._start(start_timeout)
+
+    @classmethod
+    def from_config(cls, cfg: AppConfig, simulator: str) -> "WorkerClient":
+        python = cfg.simulator(simulator).python_path()
+        if python is None:
+            raise WorkerError(f"no Python configured for '{simulator}': set python under [simulators.{simulator}] "
+                              f"in studio.toml (`studio config init`, then `studio doctor`)")
+        return cls(simulator, python)
+
+    def _start(self, timeout: float) -> None:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        listener, key = protocol.listen()
+        host, port = listener.address
+        self._logf = self.log.open("w")
+        self.proc = subprocess.Popen(
+            [self.python, "-I", str(WORKERS[self.simulator]), "--address", f"{host}:{port}"],
+            stdout=self._logf, stderr=subprocess.STDOUT, env={**os.environ, protocol.AUTHKEY_ENV: key})
+        accepted: dict = {}
+        t = threading.Thread(target=lambda: accepted.update(conn=listener.accept()), daemon=True)
+        t.start()
+        deadline = time.monotonic() + timeout
+        while t.is_alive():
+            if self.proc.poll() is not None:
+                listener.close()
+                raise WorkerError(f"{self.simulator} worker exited with code {self.proc.returncode}", self.log_tail())
+            if time.monotonic() > deadline:
+                self.proc.kill()
+                listener.close()
+                raise WorkerError(f"{self.simulator} worker did not connect within {timeout:.0f} s", self.log_tail())
+            t.join(0.05)
+        listener.close()
+        self.conn = accepted["conn"]
+        self.info = self.request({"op": "ping"})
+
+    def log_tail(self, n: int = 30) -> str:
+        try:
+            return "\n".join(self.log.read_text(errors="replace").splitlines()[-n:])
+        except OSError:
+            return ""
+
+    def request(self, msg: dict, timeout: float = 300.0) -> dict:
+        with self._lock:
+            if self.proc.poll() is not None:
+                raise WorkerError(f"{self.simulator} worker is not running (exit code {self.proc.returncode})",
+                                  self.log_tail())
+            try:
+                self.conn.send(msg)
+                if not self.conn.poll(timeout):
+                    raise WorkerError(f"{self.simulator} worker did not answer '{msg.get('op')}' in {timeout:.0f} s")
+                reply = self.conn.recv()
+            except (EOFError, OSError) as e:
+                raise WorkerError(f"{self.simulator} worker connection lost: {e}", self.log_tail()) from e
+        if not reply.get("ok"):
+            raise WorkerError(reply.get("error", "unknown worker error"), reply.get("traceback", ""))
+        return reply
+
+    def close(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                with self._lock:
+                    self.conn.send({"op": "shutdown"})
+                    self.conn.poll(5) and self.conn.recv()
+        except (EOFError, OSError):
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self._logf.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

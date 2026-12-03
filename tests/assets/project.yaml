@@ -1,0 +1,15 @@
+schema_version: 1
+name: two arms
+simulator: mujoco
+elements:
+  - {id: ground, type: ground}
+  - id: left
+    type: robot
+    asset: arm.urdf
+    pose: {pos: [0, -0.5, 0.5]}
+    initial_joints: {hip: 0.5}
+  - id: right
+    type: robot
+    asset: arm.urdf
+    base: fixed
+    pose: {pos: [0, 0.5, 0.5], rpy_deg: [0, 0, 90]}

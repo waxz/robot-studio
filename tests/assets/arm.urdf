@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- Test robot: 5 kg base, 2 kg sensor on a FIXED joint (MuJoCo fuses it into the base), 1 kg link on a hinge.
+     Total 8 kg: a loader that loses the fused link's mass shows 6 kg. -->
+<robot name="arm">
+  <link name="base">
+    <inertial><origin xyz="0 0 0"/><mass value="5"/><inertia ixx="0.05" iyy="0.05" izz="0.05" ixy="0" ixz="0" iyz="0"/></inertial>
+    <collision><geometry><box size="0.4 0.3 0.1"/></geometry></collision>
+  </link>
+  <link name="sensor">
+    <inertial><origin xyz="0 0 0"/><mass value="2"/><inertia ixx="0.01" iyy="0.01" izz="0.01" ixy="0" ixz="0" iyz="0"/></inertial>
+    <collision><geometry><sphere radius="0.05"/></geometry></collision>
+  </link>
+  <joint name="sensor_mount" type="fixed"><parent link="base"/><child link="sensor"/><origin xyz="0.15 0 0.1"/></joint>
+  <link name="link1">
+    <inertial><origin xyz="0 0 -0.15"/><mass value="1"/><inertia ixx="0.01" iyy="0.01" izz="0.001" ixy="0" ixz="0" iyz="0"/></inertial>
+    <collision><origin xyz="0 0 -0.15"/><geometry><cylinder radius="0.03" length="0.3"/></geometry></collision>
+  </link>
+  <joint name="hip" type="revolute"><parent link="base"/><child link="link1"/><origin xyz="-0.15 0 -0.05"/>
+    <axis xyz="0 1 0"/><limit lower="-1.5" upper="1.5" effort="50" velocity="10"/></joint>
+</robot>

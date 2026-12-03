@@ -4,7 +4,7 @@ Robot Studio is a local web application for building robot simulation scenes. Py
 simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 done on 2026-12-03. Next step: M1.
+Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03. Next step: M2.
 
 ## 1. Decisions
 
@@ -27,14 +27,18 @@ Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0
  browser: viser client (React + three.js, shipped inside the viser package)
      |  viser WebSocket: scene nodes, meshes (once), pose updates, GUI panels and events
      v
- studio app (Python, light venv: viser, pydantic, pyzmq, trimesh; no torch, no Isaac)
+ studio app (Python, light venv: viser, pydantic, numpy; no torch, no Isaac)
      |-- project model (Pydantic) + undo/redo history
      |-- ui/: panels, scene tree, gizmos, all written in Python with viser
-     |  worker protocol (ZeroMQ + msgpack)
+     |  worker protocol (multiprocessing.connection: local TCP + auth key, standard library only)
      v
  one worker process, in the active simulator's venv
      mujoco_worker (~/.venv-robot, uses mjviser.conversions)   or   isaac_worker (~/.venv-isaac)
 ```
+
+The worker protocol needs only the standard library and numpy (decided in M1, instead of ZeroMQ + msgpack): the
+simulators' venvs need no extra package, and a worker loads the studio package from its own file location without
+installing it there. The full message list is in `studio/protocol.py`.
 
 The studio app does not import a simulator. Workers send neutral geometry (glTF or vertex/face arrays plus
 primitives), and the app turns it into viser scene nodes. Pose frames are applied inside one viser `atomic()` block, so
@@ -116,6 +120,26 @@ Limits and the way out:
 
 Coordinate frames: the simulators and viser both use Z up, so poses pass through unchanged. viser's quaternions are
 `wxyz`, the same as MuJoCo's. Isaac's must be checked when its worker is written.
+
+### 3.3 MuJoCo scene building (M1)
+
+- Each robot is attached with `MjSpec.attach` under the prefix `<element id>/`.
+- **Fixed links are never fused** (`fusestatic` off for the whole scene; `attach` ignores a robot file's own
+  setting). Every link of the file stays a body, so the body tree matches the file and no mass is merged away. With
+  fusion on, MuJoCo fuses a fixed-base robot's jointless root into the world body, with its mass. ANYmal D has 89
+  bodies this way, 13 with fusion; rigidly attached bodies simulate like one. A `fusestatic` option can come with
+  the physics panel (M2) if speed needs it.
+- **Mass check against data**: every robot's mass in the compiled scene is compared with a reference: the sum of a
+  URDF's `<mass>` values, or an MJCF compiled on its own. A difference above 1e-4 of the mass is a warning.
+- Option settings inside a robot file (timestep, integrator) are not used: the project's physics section decides
+  (D5). MuJoCo's attach warnings are shown in the UI, so this is visible (ANYmal D's file asks for 0.0025 s and
+  `implicitfast`).
+- A floating base adds a free joint `floating_base` to the root body if the file has none; a fixed base removes it.
+- Geometry is sent per body and kind: `visual` (geoms without contacts) and `collision`. Elements without separate
+  visual geometry show their collision geometry.
+
+Visual check: `tools/screenshot.py` starts the studio on a project and saves a screenshot from headless Chromium
+(Playwright, software WebGL), so changes to the UI can be looked at without a display.
 
 ## 4. Configuration
 
@@ -282,7 +306,7 @@ robot_studio/
 | | Delivers | Done when |
 |---|---|---|
 | M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
-| M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi) |
+| M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi). **Done**: 64.495 kg compiled vs 64.492 kg in the URDF's `<mass>` values (the file's `boundmass` gives 27 massless frame links 0.1 g each) |
 | M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
 | M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release) | the robot hangs in the harness, is released at 1 s and lands |
 | M4 | Isaac worker with the same protocol; Isaac physics panel; USD loading and conversion | the same project runs after switching `simulator` |
