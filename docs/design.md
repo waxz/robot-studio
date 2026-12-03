@@ -1,0 +1,246 @@
+# Robot Studio: design
+
+Robot Studio is a local web application for building robot simulation scenes. Python serves the web UI and runs one
+simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
+software.
+
+Status: design agreed on 2026-12-03, implementation not started. Next step: M0.
+
+## 1. Decisions
+
+| # | Decision |
+|---|---|
+| D1 | One simulator per project, set globally in the project file (`simulator: mujoco \| isaac`). Only one simulator worker runs at a time. Changing the simulator restarts the worker. |
+| D2 | Each simulator runs in a **worker process** inside its own Python environment. MuJoCo and Isaac Sim cannot share a process: Isaac needs its own Python, the Kit runtime and a EULA, and on w1 it has a separate venv (`~/.venv-isaac`). The web server stays light: no torch, no Isaac. |
+| D3 | Rendering: the backend sends the geometry once, then streams body poses. The browser draws everything with **three.js**. The simulator is the single source of truth (see section 3). |
+| D4 | Assets are checked against the active simulator. MuJoCo accepts URDF and MJCF. Isaac accepts USD, and converts URDF and MJCF once with its importers, caching the result. Every name the project refers to must exist in the **compiled** model. |
+| D5 | Physics settings belong to one simulator and are written in that simulator's own terms, in one section per simulator. Nothing is mapped between simulators. Settings for the inactive simulator are kept but ignored. Visual settings (lights, sky) are shared, because three.js draws them. |
+| D6 | The project contains **elements** (robots, props, ground, generated shapes such as stairs) and **constraints** (weld, ball, slider, tether, each with an optional release time). This also covers "hang the robot in the air". |
+| D7 | Edits change the project model, never the running simulation. The scene is rebuilt from the project after each edit. This gives undo/redo, save and reload, and the same result on every backend. |
+| D8 | Extensions (simulator adapters, converters, generators, doctor checks, and later controllers) are Python entry points. Config files only enable or disable them. |
+| D9 | Local and single user: the server listens on `127.0.0.1` by default, and the file browser is limited to the configured workspace folders. |
+| D10 | This is a separate repository from `robot_world`. |
+
+## 2. Architecture
+
+```
+ browser (React + three.js)
+     |  REST: projects, files, schema      WebSocket: scene geometry (once), poses (binary, per frame), warnings, status
+     v
+ studio server (FastAPI, light venv)  --- project model (Pydantic) --- undo/redo history
+     |  worker protocol (ZeroMQ + msgpack)
+     v
+ one worker process, in the active simulator's venv
+     mujoco_worker (~/.venv-robot)   or   isaac_worker (~/.venv-isaac)
+```
+
+Worker protocol (the "unified adapter"):
+
+| Message | Direction | Content |
+|---|---|---|
+| `build(project)` | server → worker | full project; the worker compiles the scene |
+| `scene` | worker → server | bodies, geometry (glTF meshes and primitives), materials, total mass and mass per robot, warnings |
+| `control` | server → worker | play, pause, step n, reset, set joint targets, release constraint |
+| `poses` | worker → server | sim time, then position and quaternion for every body, as a flat float32 array |
+| `error` / `warning` | worker → server | messages tied to an element or constraint id |
+
+Worker base class (sketch):
+
+```python
+class SimWorker(ABC):
+    formats: set[str]                                   # {"urdf", "mjcf"} or {"usd", "urdf", "mjcf"}
+    def check(self, project) -> list[Issue]: ...        # assets, names, unsupported constraints
+    def build(self, project) -> SceneGeometry: ...
+    def step(self, n: int) -> None: ...
+    def poses(self) -> PoseFrame: ...
+    def control(self, cmd: Command) -> None: ...
+```
+
+## 3. Frontend: three.js or the MuJoCo WASM viewer
+
+MuJoCo WASM (DeepMind's official `@mujoco/mujoco` npm package) is MuJoCo **compiled to run in the browser**, not a
+separate renderer. Its demo viewer, and community viewers such as `zalo/mujoco_wasm` and `mujoco-react`, still draw
+with three.js. The real choice is therefore *where the physics runs*.
+
+| | A. three.js, physics on the backend | B. MuJoCo WASM, physics in the browser | C. Hybrid: WASM only for drawing |
+|---|---|---|---|
+| How it works | backend sends meshes once, then streams poses | browser loads the MJCF, simulates and draws | browser compiles the MJCF for geometry, backend streams `qpos`, browser computes body poses locally |
+| Isaac | same messages, works unchanged | impossible (no browser build of PhysX or Isaac) | MuJoCo only, Isaac would need path A anyway |
+| Source of truth | one: the backend | browser, so it can disagree with the backend run | backend, but two compilers (browser and Python MuJoCo versions must match) |
+| Backend Python, GPU, torch policies, custom actuator models | yes | no | yes |
+| Assets | backend reads the disk | every mesh must be sent to the browser's virtual file system | same as B |
+| URDF | yes (compiled on the backend) | needs MuJoCo's URDF compiler in WASM, which does not support every ROS feature | same as B |
+| Bandwidth | about 7 floats per body per frame; trivial on localhost | none after loading | `nq` floats per frame, smallest |
+| Smoothness | limited by the websocket; 60 Hz is fine on localhost | best | good |
+| Static, shareable page without a server | no | yes | no |
+| Work | one geometry exporter per worker plus a generic three.js scene | MuJoCo-specific frontend | both paths |
+
+**Choice: A.** It is the only option that keeps D1 (either simulator), D2 (worker processes) and D7 (one source of
+truth). B is worth adding later as an optional "export a MuJoCo project as a static web page" feature. C saves
+bandwidth we do not need.
+
+UI around the 3D view: **React with react-three-fiber**. The panels are built from the JSON Schema of the Pydantic
+models. The built frontend ships inside the Python package, so users do not need Node.js.
+
+Coordinate frames: the simulators use Z up and three.js uses Y up. The frontend converts once, at the root of the scene.
+
+## 4. Configuration
+
+| File | Where | Content |
+|---|---|---|
+| App config | `~/.config/robot_studio/studio.toml` | host, port, workspace folders, Python interpreter for each simulator, enabled plugins |
+| Project | `<project>/project.yaml` (assets in `<project>/assets/`, cache in `<project>/.studio/`) | `schema_version`, simulator, visual, physics per simulator, elements, constraints |
+| Doctor rules | `studio/doctor/rules/*.yaml` | version-compatibility tables, install hints |
+
+Every file has a Pydantic model and a `schema_version`. Migrations upgrade old files when they are loaded.
+
+Example app config:
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 8090
+workspaces = ["~/dev/robot_projects"]
+
+[simulators.mujoco]
+python = "~/.venv-robot/bin/python"
+
+[simulators.isaac]
+python = "~/.venv-isaac/bin/python"
+accept_eula = false
+```
+
+## 5. Project file
+
+```yaml
+schema_version: 1
+name: anymal_harness_test
+simulator: mujoco                   # global: mujoco | isaac
+
+visual:                             # shared, drawn by three.js
+  lights: [{type: directional, dir: [-1, -1, -2], intensity: 1.0}]
+  sky: gradient
+
+physics:                            # one section per simulator; only the active one is used
+  mujoco:
+    timestep: 0.002
+    gravity: [0, 0, -9.81]
+    integrator: implicitfast
+    default_contact: {condim: 3, friction: [0.8, 0.005, 0.0001]}
+  isaac:
+    dt: 0.005
+    gravity: [0, 0, -9.81]
+    default_material: {static_friction: 0.8, dynamic_friction: 0.6, restitution: 0.0, combine: average}
+
+elements:
+  - {id: ground, type: ground, shape: plane}
+  - id: stairs1
+    type: generator
+    kind: stairs
+    params: {steps: 6, rise: 0.15, run: 0.30, width: 1.5}
+    pose: {pos: [2.0, 0, 0]}
+  - id: ramp1
+    type: generator
+    kind: ramp
+    params: {length: 2.0, width: 1.5, angle_deg: 15}
+    pose: {pos: [-2.5, 0, 0]}
+  - id: box1
+    type: prop
+    shape: box
+    size: [0.3, 0.3, 0.3]
+    dynamic: true
+    mass: 2.0
+    pose: {pos: [1, 1, 0.15]}
+  - id: anymal
+    type: robot
+    asset: assets/anymal_d.urdf
+    base: floating
+    pose: {pos: [0, 0, 0.8]}
+    initial_joints: {LF_HFE: 0.6}
+
+constraints:
+  - id: harness
+    type: tether
+    a: {element: world, point: [0, 0, 1.6]}
+    b: {element: anymal, link: base}
+    stiffness: 5000
+    damping: 100
+    rest_length: 0.8
+    release_at: 1.0              # seconds, or "manual"
+```
+
+Element types:
+
+| Type | Purpose |
+|---|---|
+| `robot` | URDF/MJCF/USD asset, pose, fixed or floating base, initial joint angles |
+| `prop` | primitive or mesh; static or dynamic; mass; contact material for the active simulator |
+| `generator` | shape described by a few numbers (stairs, ramp, wall, gap, steps, random terrain). The numbers stay in the file; the shape is generated when the scene is built. New generators are plugins. |
+| `ground` | plane or heightfield |
+
+Constraints and how each simulator does them:
+
+| Constraint | MuJoCo | Isaac (PhysX) |
+|---|---|---|
+| `weld` | `equality weld` (`solref` makes it soft) | fixed joint |
+| `ball` | `equality connect` | spherical joint |
+| `slider` | mocap body + slide joint | prismatic joint |
+| `tether` | spatial tendon with a spring and a length limit | D6 joint with a spring drive (approximate, gives a warning) |
+| release | `eq_active` switched off while running | joint disabled while running |
+
+Several robots in MuJoCo are combined with `MjSpec.attach`, using the element id as a name prefix. In Isaac they are
+USD references under `/World/<id>`.
+
+## 6. `studio doctor`
+
+- Reports the OS, CPU, RAM, disk, GPU (model, VRAM, compute capability) and the NVIDIA driver with its CUDA version.
+- Runs a small probe script with **each configured interpreter**: Python, torch with its CUDA build and
+  `cuda.is_available()`, MuJoCo, mujoco-warp/Warp, Isaac Sim, Isaac Lab, the EULA flag.
+- Checks that versions fit together, using the rules files: driver vs torch CUDA, GPU and VRAM against Isaac's
+  requirements, free disk space.
+- For each problem it prints the fix as commands to run. It never runs `sudo` itself.
+- `--json` output is used by the web UI's "System" page.
+
+## 7. Command-line interface
+
+```
+studio doctor [--json]               check the machine and the simulator environments
+studio serve [--port N] [project]    start the web UI
+studio new <dir> [--simulator S]     create a project
+studio check <project>               validate a project against its simulator, without the UI
+studio convert <asset> --to usd|mjcf
+```
+
+## 8. Repository layout
+
+```
+robot_studio/
+  pyproject.toml
+  studio/
+    cli.py
+    config.py           app config
+    project.py          project model, migrations, undo history
+    doctor/             probes, checks, rules/*.yaml
+    server/             FastAPI app, REST, WebSocket
+    protocol.py         worker messages
+    workers/            base.py, mujoco_worker.py, isaac_worker.py
+    generators/         stairs, ramp, wall, ...
+    converters/
+    web_dist/           built frontend (generated)
+  web/                  frontend source (React + three.js)
+  tests/
+  docs/
+```
+
+## 9. Milestones
+
+| | Delivers | Done when |
+|---|---|---|
+| M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
+| M1 | MuJoCo worker; three.js view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi) |
+| M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
+| M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release) | the robot hangs in the harness, is released at 1 s and lands |
+| M4 | Isaac worker with the same protocol; Isaac physics panel; USD loading and conversion | the same project runs after switching `simulator` |
+| Later | Simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
+
+Not planned: several users at once, remote access without a tunnel, running two simulators at the same time.
