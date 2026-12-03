@@ -134,7 +134,7 @@ def _free_port() -> int:
 
 @needs_mujoco
 def test_app_draws_scene():
-    from studio.app import StudioApp, body_tree_markdown, mass_markdown
+    from studio.app import StudioApp, mass_markdown
 
     cfg = AppConfig(simulators={"mujoco": SimulatorConfig(python=str(MUJOCO_PY)), "isaac": SimulatorConfig()})
     app = StudioApp(cfg, load_project(ASSETS / "project.yaml"), ASSETS / "project.yaml", port=_free_port(),
@@ -146,12 +146,12 @@ def test_app_draws_scene():
         assert len(app.frames) == len(scene["bodies"])
         assert len(app.meshes["collision"]) > 0
         assert "16.000 kg" in mass_markdown(scene)
-        tree = body_tree_markdown(scene, "left")
-        assert "`base` 5.000 kg · floating_base" in tree
-        assert "  - `sensor` 2.000 kg · fixed" in tree  # fixed links stay bodies: nothing is fused away
-        assert "  - `link1` 1.000 kg · hip" in tree
-        right = body_tree_markdown(scene, "right")
-        assert "`base` 5.000 kg · fixed" in right and "  - `sensor` 2.000 kg · fixed" in right  # fixed: not fused
+        state = app.state()
+        by_name = {b["name"]: b for b in state["bodies"]}
+        assert by_name["left/base"]["mass"] == pytest.approx(5.0)
+        assert by_name["left/link1"]["joints"] == ["hip"]
+        assert by_name["right/sensor"]["mass"] == pytest.approx(2.0)  # fixed links stay bodies
+        assert state["bodies"][by_name["right/sensor"]["parent"]]["name"] == "right/base"
         app.reload()  # re-reads the file, same worker
         assert app.scene["total_mass"] == pytest.approx(16.0)
     finally:

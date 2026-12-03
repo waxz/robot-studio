@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robot Studio</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <main id="viewer">
+    <iframe id="viser" title="3D view"></iframe>
+  </main>
+  <div id="splitter" title="drag to resize"></div>
+  <aside id="panel">
+    <header class="topbar">
+      <div class="brand"><span class="logo">◆</span> Robot Studio</div>
+      <div class="project">
+        <div id="project-name" class="project-name">…</div>
+        <div id="project-meta" class="project-meta"></div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-reset" class="btn ghost" title="joints back to the initial pose">Reset joints</button>
+        <button id="btn-reload" class="btn ghost" title="re-read the project file and rebuild">Reload</button>
+      </div>
+    </header>
+    <nav class="tabs">
+      <button data-tab="explore" class="tab active">Explore</button>
+      <button data-tab="checks" class="tab">Checks <span id="tab-issues" class="count"></span></button>
+      <button data-tab="scene" class="tab">Scene</button>
+    </nav>
+
+    <section id="tab-explore" class="tabpane active">
+      <div class="filters">
+        <div id="element-chips" class="chips"></div>
+        <div class="filter-row">
+          <div id="type-seg" class="seg">
+            <button data-type="all" class="active">All</button>
+            <button data-type="link">Links</button>
+            <button data-type="joint">Joints</button>
+          </div>
+          <input id="search" class="search" type="search" placeholder="Search links and joints…">
+        </div>
+      </div>
+      <div id="tree" class="tree"></div>
+      <div id="details" class="details"></div>
+    </section>
+
+    <section id="tab-checks" class="tabpane">
+      <div class="card">
+        <div class="card-title">Mirror plane</div>
+        <div class="mirror-grid">
+          <span class="label">frame</span>
+          <span><span id="mirror-frame" class="chip link"></span>
+            <span class="hint">select a link, then “Use as mirror frame”</span></span>
+          <span class="label">normal</span>
+          <span id="mirror-normal" class="seg small">
+            <button data-n="x">x</button><button data-n="y">y</button><button data-n="z">z</button>
+          </span>
+          <span class="label">tolerance</span>
+          <span><input id="mirror-tol" class="num" type="number" min="1" max="200" step="1"> mm</span>
+        </div>
+        <div id="mirror-text" class="hint"></div>
+      </div>
+      <div class="run-row">
+        <button id="btn-checks" class="btn primary">Run checks</button>
+        <span class="hint">at the current pose · set the joints symmetric for the mirror check</span>
+      </div>
+      <div id="report" class="report"></div>
+    </section>
+
+    <section id="tab-scene" class="tabpane">
+      <div class="card">
+        <div class="card-title">Display</div>
+        <label class="switch"><input type="checkbox" data-flag="visual"><span></span>Visual geometry</label>
+        <label class="switch"><input type="checkbox" data-flag="collision"><span></span>Collision geometry</label>
+        <label class="switch"><input type="checkbox" data-flag="frames"><span></span>Link frames</label>
+        <label class="switch"><input type="checkbox" data-flag="ring"><span></span>Drag ring on the selected joint</label>
+        <label class="switch"><input type="checkbox" data-flag="check"><span></span>Collision check on joint moves</label>
+        <div id="capability-note" class="hint"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Mass and warnings</div>
+        <div id="mass-table"></div>
+        <div id="warnings"></div>
+      </div>
+    </section>
+  </aside>
+  <div id="toasts"></div>
+</div>
+<script src="/static/plotly.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -12,7 +12,7 @@ Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0
 |---|---|
 | D1 | One simulator per project, set globally in the project file (`simulator: mujoco \| isaac`). Only one simulator worker runs at a time. Changing the simulator restarts the worker. |
 | D2 | Each simulator runs in a **worker process** inside its own Python environment. MuJoCo and Isaac Sim cannot share a process: Isaac needs its own Python, the Kit runtime and a EULA, and on w1 it has a separate venv (`~/.venv-isaac`). The web server stays light: no torch, no Isaac. |
-| D3 | Rendering: the backend sends the geometry once, then streams body poses; the browser draws with three.js. We do not write this layer: the web UI is **viser** (Python API, React + three.js client), and the MuJoCo worker uses **mjviser**'s geometry conversion. The simulator is the single source of truth (see section 3). |
+| D3 | Rendering: the backend sends the geometry once, then streams body poses; the browser draws with three.js. We do not write this layer: the 3D view is **viser** (React + three.js client), and the MuJoCo worker uses **mjviser**'s geometry conversion. The controls, explorer and reports are the studio's own page next to it (section 3.8). The simulator is the single source of truth (see section 3). |
 | D4 | Assets are checked against the active simulator. MuJoCo accepts URDF and MJCF. Isaac accepts USD, and converts URDF and MJCF once with its importers, caching the result. Every name the project refers to must exist in the **compiled** model. |
 | D5 | Physics settings belong to one simulator and are written in that simulator's own terms, in one section per simulator. Nothing is mapped between simulators. Settings for the inactive simulator are kept but ignored. Visual settings (lights, sky) are shared, because viser draws them. |
 | D6 | The project contains **elements** (robots, props, ground, generated shapes such as stairs) and **constraints** (weld, ball, slider, tether, each with an optional release time). This also covers "hang the robot in the air". |
@@ -293,6 +293,31 @@ collision shapes), at the current pose. Nothing is changed.
   plane, "Run checks", count tiles, the issues and the flagged links. Right: a report panel with "Report" (HTML tables:
   each link's mass bar, model and estimated principal inertia, ratio chips; mirror pairs) and "Charts" (plotly: mass per
   link; model against estimated inertia on log axes with the 0.25-4 band; mirror differences).
+
+### 3.8 The studio page: 3D view and the studio's own panel (replaces the viser panels)
+
+viser's widgets (buttons, folders, script-less HTML) limit how far a debug tool's UI can go, so viser now only draws:
+the scene, the selection highlight, contacts that stopped a move (red), the joint drag ring, and clicks on parts. Its
+own control panel is minimized. Everything else is the studio's own page (`studio/web.py`, `studio/web/`):
+- `studio serve` opens one page on the configured port: the 3D view (viser on port + 1, in an iframe) on the left, a
+  splitter, and the panel on the right. Plain HTML/CSS/JS, no build step; plotly.js comes from the plotly package.
+- The panel talks to the studio through a JSON API (`/api/state`, `/api/select`, `/api/joint`, `/api/free_range`,
+  `/api/display`, `/api/isolate`, `/api/mirror`, `/api/checks`, `/api/reset`, `/api/reload`) and receives what changes
+  as server-sent events (`/api/events`: a click in the 3D view, joint values, contacts, the mirror plane, a new report).
+  Standard library only (ThreadingHTTPServer).
+- Panel: a header (project, simulator, Reload, Reset joints) and tabs.
+  - Explore: element chips, a type switch (all / links / joints) and a search box over one tree (expand and collapse;
+    a joint sits above the link it moves and shows its value; links show their mass, an issue dot after the checks,
+    and the mirror-frame tag). Below it, the details: properties, the structure as clickable chips, Isolate, "Use as
+    mirror frame" for a link, and for a joint the controls (value, slider, number input in degrees, Free range).
+  - Checks: the mirror plane (frame chip, normal, tolerance), Run checks, and one report: count tiles, clickable
+    issues, a sortable table of links (mass bar, model and estimated inertia, ratio chips, centre of mass), charts
+    (inertia model against estimate on log axes, mass per link, mirror differences; click a point to select), mass on
+    links without geometry, the mirror pairs, links on the plane and without a partner.
+  - Scene: display switches (visual, collision, frames, drag ring, collision check), mass and warnings.
+- Collision warning: a move stopped by a contact draws the links in contact red in the 3D view, shows a red alert
+  in the joint's details with the contact as clickable chips, and a toast; the next move clears it.
+- Tests drive the panel's API over HTTP (`tests/test_web.py`); `tools/screenshot.py` opens the whole page.
 
 ## 4. Configuration
 

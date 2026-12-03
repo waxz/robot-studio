@@ -54,10 +54,25 @@ def _serve(args) -> int:
         project = load_project(path)
     else:
         path, project = None, quick_project(args.robot, simulator=args.simulator)
-    app = StudioApp(cfg, project, path, host=args.host, port=args.port)
+    from studio.web import StudioWeb
+
+    host = args.host or cfg.server.host
+    port = args.port or cfg.server.port
+    app = StudioApp(cfg, project, path, host=host, port=port + 1, verbose=False)  # the 3D view (viser)
+    web = StudioWeb(app, host, port)  # the page: 3D view and the studio panel
+    web.start()
+    print(f"Robot Studio: {web.url}  (3D view alone: {app.url}; Ctrl-C to stop)")
     app.start()
-    print(f"Robot Studio: {app.url}  (Ctrl-C to stop)")
-    app.serve_forever()
+    try:
+        import time
+
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        web.stop()
+        app.close()
     return 0
 
 

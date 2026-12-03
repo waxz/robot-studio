@@ -1,9 +1,9 @@
-"""Visual check of the web UI: start the studio on a project, open it in headless Chromium, save a screenshot.
+"""Visual check of the studio: start it on a project, open the page in headless Chromium, save a screenshot.
 
     pip install playwright && python -m playwright install chromium      (once; the ".[visual]" extra)
-    ~/.venv-studio/bin/python tools/screenshot.py examples/anymal_d /tmp/anymal.png --camera 1.9,-1.9,1.2
+    ~/.venv-studio/bin/python tools/screenshot.py examples/anymal_d /tmp/studio.png --checks --tab Checks
 
-Software WebGL (SwiftShader) works without a display; the page shows a "software rendering" notice, ignore it.
+Software WebGL (SwiftShader) works without a display; the 3D view shows a "software rendering" notice, ignore it.
 """
 
 from __future__ import annotations
@@ -19,32 +19,40 @@ from playwright.sync_api import sync_playwright
 from studio.app import StudioApp
 from studio.config import load_config
 from studio.project import load_project
+from studio.web import StudioWeb
 
 
 def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with socket.socket() as s:  # the 3D view takes port + 1
+            try:
+                s.bind(("127.0.0.1", port + 1))
+                return port
+            except OSError:
+                continue
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project", help="project.yaml or its folder")
     ap.add_argument("out", help="PNG to write")
-    ap.add_argument("--camera", default="1.9,-1.9,1.2", help="camera position x,y,z")
-    ap.add_argument("--look-at", default="0,0,0.35", help="camera target x,y,z")
-    ap.add_argument("--size", default="1400x850")
-    ap.add_argument("--wait", type=float, default=5.0, help="seconds for meshes to arrive before the shot")
     ap.add_argument("--simulator", choices=["mujoco", "isaac"], help="override the project's simulator")
-    ap.add_argument("--select", help="link to select first, as ELEMENT/LINK (highlight and details)")
-    ap.add_argument("--joint", help="joint to select, as ELEMENT/JOINT (controls and drag ring)")
-    ap.add_argument("--search", help="text for the explorer's search box")
-    ap.add_argument("--isolate", action="store_true", help="isolate the selection")
-    ap.add_argument("--type", help="explorer type filter: All, Links, Joints")
-    ap.add_argument("--checks", action="store_true", help="run the physical-property checks first")
-    ap.add_argument("--tab", action="append", default=[], help="click this tab before the shot (Explore, Checks, "
-                                                               "Scene, Report, Charts); repeatable")
+    ap.add_argument("--camera", default="1.6,-1.7,1.1", help="camera position x,y,z")
+    ap.add_argument("--look-at", default="0,0,0.4", help="camera target x,y,z")
+    ap.add_argument("--size", default="1600x950")
     ap.add_argument("--move", action="append", default=[], help="ELEMENT/JOINT=VALUE (rad or m), in order")
+    ap.add_argument("--select", help="link to select, as ELEMENT/LINK")
+    ap.add_argument("--joint", help="joint to select, as ELEMENT/JOINT")
+    ap.add_argument("--isolate", action="store_true")
+    ap.add_argument("--checks", action="store_true", help="run the checks first")
+    ap.add_argument("--mirror-frame", help="link to use as the mirror frame, as ELEMENT/LINK")
+    ap.add_argument("--tab", help="panel tab to show: Explore, Checks, Scene")
+    ap.add_argument("--search", help="text for the explorer's search box")
+    ap.add_argument("--type", help="explorer type: All, Links, Joints")
+    ap.add_argument("--wait", type=float, default=6.0, help="seconds for the 3D view to load")
     args = ap.parse_args()
 
     path = Path(args.project).expanduser()
@@ -53,62 +61,63 @@ def main() -> int:
     project = load_project(path)
     if args.simulator:
         project = project.model_copy(update={"simulator": args.simulator})
-    app = StudioApp(cfg, project, path, host="127.0.0.1", port=_free_port(), verbose=False)
+    port = _free_port()
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=port + 1, verbose=False)
+    web = StudioWeb(app, "127.0.0.1", port)
+    web.start()
     app.start()
-    if app.scene is None:
-        print("the scene did not build: see the error in the page", file=sys.stderr)
-    else:
-        for move in args.move:
-            target, value = move.split("=")
-            element, joint = target.split("/", 1)
-            app.move_joint(element, joint, float(value))
-        if args.select:
-            names = [b["name"] for b in app.scene["bodies"]]
-            app.select_body(names.index(args.select))
-        if args.joint:
-            element, joint = args.joint.split("/", 1)
-            app.select_joint(element, joint)
-        if args.search:
-            app.search.value = args.search
-            app._render_results()
-        if args.type:
-            app.type_filter = args.type
-            app._render_results()
-        if args.checks:
-            app.run_checks()
-        if args.isolate:
-            app.isolate = True
-            app._apply_visibility()
-            app._rebuild_editor()
     width, height = (int(v) for v in args.size.split("x"))
     try:
+        if app.scene is None:
+            print(f"the scene did not build: {app.error}", file=sys.stderr)
+        names = [b["name"] for b in app.scene["bodies"]] if app.scene else []
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader",
-                                              "--enable-unsafe-swiftshader"])
+            browser = p.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
             page = browser.new_page(viewport={"width": width, "height": height})
             errors: list[str] = []
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-            page.goto(app.url)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(web.url)
             t0 = time.time()
             while not app.server.get_clients():
-                if time.time() - t0 > 30:
-                    print("the page never connected to the studio", file=sys.stderr)
+                if time.time() - t0 > 40:
+                    print("the 3D view never connected", file=sys.stderr)
                     return 1
                 time.sleep(0.2)
             client = next(iter(app.server.get_clients().values()))
             client.camera.position = tuple(float(v) for v in args.camera.split(","))
             client.camera.look_at = tuple(float(v) for v in args.look_at.split(","))
+            for move in args.move:
+                target, value = move.split("=")
+                element, joint = target.split("/", 1)
+                app.move_joint(element, joint, float(value))
+            if args.mirror_frame:
+                app.set_mirror(frame=names.index(args.mirror_frame))
+            if args.checks:
+                app.run_checks()
+            if args.select:
+                app.select_body(names.index(args.select))
+            if args.joint:
+                element, joint = args.joint.split("/", 1)
+                app.select_joint(element, joint)
+            if args.isolate:
+                app.set_isolate(True)
             page.wait_for_timeout(int(args.wait * 1000))
-            for tab in args.tab:
-                page.get_by_role("tab", name=tab).click()
-                page.wait_for_timeout(1500)
+            if args.type:
+                page.click(f"#type-seg button:has-text('{args.type}')")
+            if args.search:
+                page.fill("#search", args.search)
+            if args.tab:
+                page.click(f".tab:has-text('{args.tab}')")
+            page.wait_for_timeout(1500)
             page.screenshot(path=args.out)
             browser.close()
         for e in errors:
-            print(f"browser console error: {e}", file=sys.stderr)
+            print(f"browser error: {e}", file=sys.stderr)
         print(args.out)
         return 0
     finally:
+        web.stop()
         app.close()
 
 
