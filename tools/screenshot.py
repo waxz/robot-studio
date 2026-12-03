@@ -40,6 +40,7 @@ def main() -> int:
     ap.add_argument("--joint", help="joint to select, as ELEMENT/JOINT (controls and drag ring)")
     ap.add_argument("--search", help="text for the explorer's search box")
     ap.add_argument("--isolate", action="store_true", help="isolate the selection")
+    ap.add_argument("--type", help="explorer type filter: All, Links, Joints")
     ap.add_argument("--checks", action="store_true", help="run the physical-property checks first")
     ap.add_argument("--tab", action="append", default=[], help="click this tab before the shot (Explore, Checks, "
                                                                "Scene, Report, Charts); repeatable")
@@ -69,6 +70,9 @@ def main() -> int:
             app.select_joint(element, joint)
         if args.search:
             app.search.value = args.search
+            app._render_results()
+        if args.type:
+            app.type_filter = args.type
             app._render_results()
         if args.checks:
             app.run_checks()
