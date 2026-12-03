@@ -741,9 +741,7 @@ class StudioApp:
     def _clear_gui(self) -> None:
         for h in self._results + self._editor + self._gui:
             h.remove()
-        if self.results is not None:
-            self.results.remove()
-            self.results = None
+        self.results = None  # removed with the explorer folder
         self._gui, self._results, self._editor = [], [], []
         self.widgets = {}
         self.isolate = False

@@ -63,10 +63,12 @@ class WorkerClient:
         while t.is_alive():
             if self.proc.poll() is not None:
                 listener.close()
+                self._logf.close()
                 raise WorkerError(f"{self.simulator} worker exited with code {self.proc.returncode}", self.log_tail())
             if time.monotonic() > deadline:
                 self.proc.kill()
                 listener.close()
+                self._logf.close()
                 raise WorkerError(f"{self.simulator} worker did not connect within {timeout:.0f} s", self.log_tail())
             t.join(0.05)
         listener.close()
