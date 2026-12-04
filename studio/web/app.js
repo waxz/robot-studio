@@ -885,6 +885,7 @@ function kinRefreshSoon(ms = 150) {      // joint values change often: one reque
 }
 
 async function kinRefresh() {
+  if (!K.solvers) loadSolvers();
   const robots = robotsOf();
   if (!robots.length) { K.result = null; renderKin(); return; }
   const cur = currentRobot();
@@ -958,7 +959,7 @@ function renderKin() {
   const t = K.target || { pos: res.position, rpy: res.rpy.map(deg) };
   K.target = t;
   $$("#kin-mode button").forEach((b) => b.classList.toggle("active", (b.dataset.o === "1") === K.orientation));
-  $$("#kin-solver button").forEach((b) => b.classList.toggle("active", b.dataset.s === K.solver));
+  renderSolverMenu();
   if (K.solver === "all") K.orientation = true;   // a closed form solves the full pose
   $("#kin-mode").classList.toggle("hidden", K.solver === "all");
   $("#kin-solve").textContent = K.solver === "all" ? "Find all solutions" : "Solve and move";
@@ -994,6 +995,7 @@ function drawHeat(res) {
 
 function renderIkResult() {
   const r = K.ik, box = $("#kin-ik-result");
+  if (isPlugin()) { renderPluginResult(box); return; }
   if (K.solver === "all") { if (K.sols) renderSolutions(box); else box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Find every configuration that puts the frame at the target (closed-form arms).")); return; }
   if (!r) { box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Set a target, or switch on “drag in 3D” and move the handle: the robot follows.")); return; }
   const cls = r.converged ? "ok" : "warning";
@@ -1007,6 +1009,7 @@ function renderIkResult() {
 async function kinSolve() {
   if (!K.element || !K.frame) return;
   if (K.solver === "all") return solveAll();
+  if (isPlugin()) return solvePlugin();
   const b = $("#kin-solve"); b.disabled = true;
   const r = await api("/api/ik", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
     orientation: K.orientation, check: $("#kin-check").checked });
@@ -1116,7 +1119,7 @@ function renderSolutions(box) {
     h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
     h("div", { class: "scroll-table", style: "max-height:260px" }, ...shown.map((s, i) => h("div", { class: "sol " + (s.within_limits && s.exact ? "" : "out"), title: Object.entries(s.values).map(([n, v]) => `${n} ${deg(v).toFixed(1)}°`).join("\n") },
       h("b", {}, i + 1), h("span", {}, s.label || "", h("div", { class: "mono" }, Object.values(s.values).map((v) => deg(v).toFixed(0)).join(" · ") + " °")),
-      h("span", { class: "badge " + (s.exact ? (s.within_limits ? "good" : "mid") : "neutral") }, !s.exact ? "approx." : s.within_limits ? `${(s.position_error * 1e9).toFixed(1)} nm` : "outside limits"),
+      h("span", { class: "badge " + (s.exact ? (s.within_limits ? "good" : "mid") : "neutral") }, !s.exact ? `off by ${lengthText(s.position_error)}` : s.within_limits ? lengthText(s.position_error) : "outside limits"),
       h("button", { class: "btn small", disabled: !s.within_limits, onclick: () => api("/api/joints", { element: K.element, values: s.values, check: $("#kin-check").checked }) }, "apply"))))].filter(Boolean));
 }
 
@@ -1146,7 +1149,9 @@ async function runCompare() {
 }
 
 function wireDesign() {
-  $$("#kin-solver button").forEach((b) => b.addEventListener("click", () => { K.solver = b.dataset.s; K.sols = null; K.ik = null; renderKin(); if (K.drag) kinDrag(true); }));
+  $("#kin-solver-sel").addEventListener("change", (e) => { K.solver = e.target.value; K.sols = null; K.ik = null; K.plugin = null; K.bench = null; renderKin(); if (K.drag) kinDrag(true); });
+  $("#kin-solver-new").addEventListener("click", newSolver);
+  $("#kin-bench").addEventListener("click", benchSolver);
   $("#kin-compare-run").addEventListener("click", runCompare);
 }
 
@@ -1308,6 +1313,86 @@ function wireEnvelope() {
   $("#env-show").addEventListener("change", (e) => { if (K.env && K.env.element === K.element) { if (e.target.checked) runEnvelope(); else api("/api/envelope", { element: null }); } });
 }
 
+// ---------- your own IK solvers ----------
+const lengthText = (m) => (m < 1e-6 ? `${(m * 1e9).toFixed(1)} nm` : m < 1e-3 ? `${(m * 1e6).toFixed(1)} µm` : `${(m * 1e3).toFixed(2)} mm`);
+const isPlugin = () => String(K.solver || "").startsWith("file:");
+
+async function loadSolvers() {
+  const r = await api("/api/ik_solvers");
+  K.solvers = r.solvers || []; K.solverDirs = r;
+  renderSolverMenu();
+}
+
+function renderSolverMenu() {
+  const sel = $("#kin-solver-sel");
+  if (!sel) return;
+  const list = K.solvers || [];
+  const mine = list.filter((x) => !x.builtin), examples = list.filter((x) => x.builtin);
+  const opt = (v, label, title) => h("option", { value: v, selected: K.solver === v, title: title || "" }, label);
+  sel.replaceChildren(
+    h("optgroup", { label: "Built in" }, opt("num", "numerical (damped least squares, one solution)"), opt("all", "all analytical solutions (closed form / 1-D search)")),
+    ...(mine.length ? [h("optgroup", { label: "Your solvers" }, ...mine.map((x) => opt(x.id, x.error ? `⚠ ${x.name}` : x.name, x.file)))] : []),
+    ...(examples.length ? [h("optgroup", { label: "Examples (copy one to edit)" }, ...examples.map((x) => opt(x.id, x.name, x.file)))] : []));
+  if (![...sel.options].some((o) => o.value === K.solver)) { K.solver = "num"; sel.value = "num"; }
+  const cur = list.find((x) => x.id === K.solver);
+  $("#kin-solver-info").replaceChildren(...(cur ? [cur.description ? cur.description + " · " : "", h("code", {}, cur.file), cur.error ? h("div", { style: "color:var(--err)" }, cur.error) : " · reloaded when you save it"]
+    : K.solver === "all" ? ["every exact configuration (EAIK closed form, or the CRX 1-D search)"] : ["the studio's damped least squares, from the current pose, with restarts"]));
+  $("#kin-mode").classList.toggle("hidden", K.solver === "all");
+}
+
+async function solvePlugin() {
+  const b = $("#kin-solve"); b.disabled = true;
+  const r = await api("/api/ik_solve", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
+    orientation: K.orientation, solver: K.solver });
+  b.disabled = false;
+  if (!r.ok) return;
+  K.sols = r.solutions; K.plugin = { ms: r.ms, log: r.log, error: r.error, calls: r.calls };
+  renderIkResult();
+  if (!r.error && r.solutions.length && r.solutions[0].exact && r.solutions[0].within_limits)   // like "Solve and move"
+    api("/api/joints", { element: K.element, values: r.solutions[0].values, check: $("#kin-check").checked });
+}
+
+function renderPluginResult(box) {
+  const p = K.plugin || {}, out = [];
+  if (K.bench) out.push(benchLine(K.bench));
+  if (p.error) out.push(h("div", { class: "solver-log err" }, p.error));
+  if (K.sols) {
+    const tmp = h("div");
+    if (K.sols.length) renderSolutions(tmp); else tmp.append(h("div", { class: "alert warning", style: "margin-top:8px" }, p.error ? "The solver raised an error." : "The solver returned no solution."));
+    out.push(...tmp.childNodes);
+    out.push(h("div", { class: "hint" }, `${p.ms !== undefined ? p.ms.toFixed(p.ms < 10 ? 2 : 0) + " ms" : ""}` + (p.calls ? ` · ${p.calls.fk} fk, ${p.calls.jacobian} jacobian calls` : "") +
+      " · reached = within 0.1 mm" + (K.orientation ? " and 0.06°" : "") + ", checked with Pinocchio"));
+  } else if (!K.bench) out.push(h("div", { class: "hint", style: "margin-top:6px" }, "Solve to run your solver from the current pose; Benchmark runs it on 30 random reachable targets."));
+  if (p.log) out.push(h("div", { class: "solver-log", title: "what solve() printed" }, p.log));
+  box.replaceChildren(...out);
+}
+
+const benchLine = (b) => h("div", { class: `alert ${b.success >= 0.99 ? "ok" : b.success >= 0.8 ? "warning" : "error"}`, style: "margin-top:8px" },
+  h("b", {}, `${Math.round(100 * b.success)}% of ${b.targets} targets reached`),
+  ` · median ${b.ms === null ? "–" : b.ms.toFixed(b.ms < 10 ? 2 : 0)} ms, slowest ${b.ms_max === null ? "–" : b.ms_max.toFixed(0)} ms · median error ${b.error_mm === null ? "–" : b.error_mm.toFixed(3)} mm` +
+  (b.solutions > 1.01 ? ` · ${b.solutions.toFixed(1)} solutions each` : ""), b.error ? h("div", { class: "solver-log err" }, b.error) : null);
+
+async function benchSolver() {
+  const b = $("#kin-bench"); b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Running…");
+  const r = await api("/api/ik_bench", { element: K.element, frame: K.frame, solver: K.solver, n: 30, orientation: K.solver === "all" ? true : K.orientation });
+  b.disabled = false; b.textContent = "Benchmark";
+  if (!r.ok) return;
+  K.bench = r;
+  if (isPlugin()) renderIkResult();
+  else $("#kin-ik-result").prepend(benchLine(r));
+}
+
+async function newSolver() {
+  const name = prompt("Name of the new solver (a file in the workspace's ik_solvers/ folder, from the example):", "my solver");
+  if (!name) return;
+  const r = await api("/api/ik_new_solver", { name });
+  if (!r.ok) return;
+  await loadSolvers();
+  K.solver = `file:${r.path}`; K.sols = null; K.plugin = null; K.bench = null;
+  renderSolverMenu(); renderIkResult();
+  toast("info", `Created ${r.path}: open it in your editor, change solve(), save, then Solve or Benchmark`);
+}
+
 // ---------- toasts ----------
 function toast(kind, text, onclick) {
   const t = h("div", { class: `toast ${kind}`, onclick: () => { if (onclick) onclick(); t.remove(); } }, text);
@@ -1380,7 +1465,8 @@ function onEvent(ev) {
     case "ik":
       K.ik = ev.result;
       if (ev.target) setTargetFields(ev.target);          // from the 3D target
-      if (ev.solutions) K.sols = ev.solutions;            // dragging with the analytical solver
+      if (ev.solutions) K.sols = ev.solutions;            // dragging with the analytical solver or yours
+      if (ev.log !== undefined) K.plugin = { ms: ev.ms, log: ev.log, error: ev.plugin_error };
       renderIkResult(); kinRefreshSoon(); break;
     case "ik_target": s.ik_target = ev.target; break;
   }

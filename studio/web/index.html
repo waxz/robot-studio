@@ -170,7 +170,9 @@
       <div id="kin-ik" class="card">
         <div class="card-title">Inverse kinematics <span class="hint">damped least squares, within the joint limits</span></div>
         <div class="form">
-          <label>solver</label><span id="kin-solver" class="seg small"><button data-s="num" title="damped least squares from the current pose: one solution, nearest">numerical</button><button data-s="all" title="closed form (EAIK): every configuration, exact">all analytical solutions</button></span>
+          <label>solver</label><span class="xyz"><select id="kin-solver-sel" style="flex:1;min-width:0" title="the IK solver: built in, or your own (a Python file in the workspace's ik_solvers/ folder)"></select>
+            <button id="kin-solver-new" class="btn small" title="a new solver file in the workspace, from the example: edit it, save, solve again">New solver…</button></span>
+          <label></label><div id="kin-solver-info" class="hint"></div>
           <label>target</label><span id="kin-mode" class="seg small"><button data-o="1">position + orientation</button><button data-o="0">position only</button></span>
           <label>position m</label><span id="kin-pos" class="xyz"></span>
           <label>rotation °</label><span id="kin-rpy" class="xyz"></span>
@@ -183,6 +185,7 @@
         <div class="form-actions">
           <button id="kin-from-current" class="btn small" title="the frame's current pose as the target">From current pose</button>
           <span style="flex:1"></span>
+          <button id="kin-bench" class="btn small" title="the solver on 30 random reachable targets, each from the zero pose">Benchmark</button>
           <button id="kin-solve" class="btn small primary">Solve and move</button>
         </div>
         <div id="kin-ik-result"></div>

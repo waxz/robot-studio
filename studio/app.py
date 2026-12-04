@@ -866,6 +866,21 @@ class StudioApp:
             r.update(converged=False, limited=False, position_error=None, rotation_error=None)  # JSON: no NaN
         self.emit("ik", result=r, solutions=sols[:40], target=self._target_json(m))
 
+    def _drag_plugin(self, element, frame, m, solver, orientation, check, final) -> None:
+        out = self.ik_plugin(element, frame, m, solver, orientation)
+        sols = out["solutions"]
+        best = next((x for x in sols if x["exact"] and x["within_limits"]), sols[0] if sols else None)
+        r = {"element": element, "frame": frame, "orientation": orientation, "starts": 1, "iterations": 0,
+             "joints": out.get("joints", []), "at_limit": [], "ms": out["ms"], "plugin_error": out["error"]}
+        if best is not None and best["within_limits"]:
+            reply = self.set_joint_values(element, best["values"], check if final else False)
+            r.update(converged=best["exact"] and not reply.get("limited"), limited=bool(reply.get("limited")),
+                     position_error=best["position_error"], rotation_error=best["rotation_error"])
+        else:
+            r.update(converged=False, limited=False, position_error=None, rotation_error=None)
+        self.emit("ik", result=r, solutions=sols[:40], target=self._target_json(m), log=out["log"],
+                  plugin_error=out["error"], ms=out["ms"])
+
     @staticmethod
     def _target_json(m: np.ndarray) -> dict:
         from studio.kinematics import _matrix_rpy
@@ -910,6 +925,8 @@ class StudioApp:
             try:
                 if solver == "all":
                     self._drag_all(element, frame, m, check, final)
+                elif solver.startswith("file:"):
+                    self._drag_plugin(element, frame, m, solver, orientation, check, final)
                 else:
                     self.solve_ik(element, frame, m, orientation, check if final else False,
                                   restarts=12 if final else 0, target_json=self._target_json(m))
@@ -936,6 +953,91 @@ class StudioApp:
         """Every analytical IK solution (closed-form arms), for the panel to apply one."""
         target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
         return self.design(element, frame).solve_all(target_root, self._values(element))
+
+    # ---- your own IK solvers (studio/ik_plugins.py) ----------------------------------------------------------------
+    def ik_solvers(self) -> dict:
+        from studio.ik_plugins import discover, solver_dirs
+
+        dirs = solver_dirs(self.workspaces)
+        return {"solvers": discover(dirs), "dirs": [str(d) for d in dirs],
+                "workspace_dir": str(dirs[0]) if self.workspaces else None}
+
+    def _plugin_file(self, solver: str) -> Path:
+        from studio.ik_plugins import solver_dirs
+
+        path = Path(solver[5:] if solver.startswith("file:") else solver).resolve()
+        if not any(d.resolve() in path.parents for d in solver_dirs(self.workspaces)):
+            raise PermissionError(f"{path} is not in an ik_solvers folder")
+        return path
+
+    def ik_plugin(self, element: str, frame: str, target_world: np.ndarray, solver: str, orientation: bool = True,
+                  seed: dict | None = None) -> dict:
+        """Run your solver once (seed: the current joint values) and verify what it returns."""
+        from studio.ik_plugins import Problem, run
+
+        target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
+        problem = Problem(self.kin(element), frame, target_root, seed if seed is not None else self._values(element),
+                          orientation)
+        d = self.design(element, frame)
+        out = run(self._plugin_file(solver), problem, d._label if len(d.joints) == 6 else None)
+        out["joints"] = problem.joints
+        return out
+
+    def ik_benchmark(self, element: str, frame: str, solver: str, n: int = 30, orientation: bool = True) -> dict:
+        """A solver on n random reachable targets (forward kinematics of random values within the limits), each
+        solved from the zero pose: how often it reaches the target within the limits, how long it takes."""
+        from studio.ik_plugins import Problem, run
+
+        d = self.design(element, frame)
+        rng = np.random.default_rng(0)
+        targets = [d.kin.placement(frame, d._random(rng)) for _ in range(n)]
+        ok, ms, errs, counts, failures = 0, [], [], [], []
+        for T in targets:
+            if solver in ("num", "all"):
+                import time as _t
+
+                t0 = _t.perf_counter()
+                if solver == "num":
+                    r = d.kin.ik(frame, T, {}, orientation=orientation, joints=d.joints)
+                    sols = [{"exact": r["converged"], "within_limits": True, "position_error": r["position_error"]}]
+                else:
+                    sols = d.solve_all(T)
+                ms.append(1000 * (_t.perf_counter() - t0))
+                err = None
+            else:
+                out = run(self._plugin_file(solver), Problem(d.kin, frame, T, {}, orientation, d.joints))
+                sols, err = out["solutions"], out["error"]
+                ms.append(out["ms"])
+                if err:
+                    failures.append(err)
+                    if len(failures) >= 3:
+                        break
+            good = [x for x in sols if x["exact"] and x["within_limits"]]
+            ok += bool(good)
+            counts.append(len(good))
+            errs.append(min((x["position_error"] for x in sols), default=float("nan")))
+        done = len(ms)
+        return {"solver": solver, "targets": done, "success": ok / max(done, 1),
+                "ms": float(np.median(ms)) if ms else None, "ms_max": float(np.max(ms)) if ms else None,
+                "error_mm": float(np.nanmedian(errs)) * 1000 if errs and not np.all(np.isnan(errs)) else None,
+                "solutions": float(np.mean(counts)) if counts else 0.0,
+                "error": failures[0] if failures else None}
+
+    def new_ik_solver(self, name: str) -> Path:
+        """A new solver file in the first workspace's ik_solvers/, from the example."""
+        from studio.ik_plugins import TEMPLATE, solver_dirs
+        from studio.workspace import slug
+
+        if not self.workspaces:
+            raise ValueError("no workspace: start the studio on a workspace folder to keep your solvers there")
+        folder = solver_dirs(self.workspaces)[0]
+        folder.mkdir(parents=True, exist_ok=True)
+        path, k = folder / f"{slug(name)}.py", 1
+        while path.exists():
+            path, k = folder / f"{slug(name)}_{k}.py", k + 1
+        text = TEMPLATE.read_text().replace('NAME = "Example: damped least squares"', f"NAME = {name.strip()!r}")
+        path.write_text(text)
+        return path
 
     def compare_arms(self, n: int = 30) -> list[dict]:
         """Every robot arm in the scene: design, closed form, and numerical against analytical IK on the same random

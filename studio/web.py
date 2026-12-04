@@ -35,6 +35,10 @@ URL, so /viser/ works without changes to viser.
     POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?}: solve, apply
     POST /api/design             {"element", "frame"}: the arm's axis geometry, DH, wrist, kinematic family, reach
     POST /api/ik_all             {"element", "frame", "pos", "rpy_deg"?}: every analytical IK solution (not applied)
+    GET  /api/ik_solvers         your IK solvers (ik_solvers/ in the workspaces) and the examples
+    POST /api/ik_solve           {"element", "frame", "pos", "rpy_deg"?, "solver", "orientation"?}: run, verify
+    POST /api/ik_bench           {"element", "frame", "solver", "n"?, "orientation"?}: random reachable targets
+    POST /api/ik_new_solver      {"name"}: a new solver file from the example, in the workspace
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
     POST /api/envelope           {"element", "frame", "n"?, "collision"?, "show"?}: the operating-space diagram
@@ -188,6 +192,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._file(p)
         if path == "/api/config":
             return self._json({"viser_path": "/viser/"})
+        if path == "/api/ik_solvers":
+            return self._json(self.app.ik_solvers())
         if path == "/api/library":
             return self._json(self.app.library())
         if path == "/api/projects":
@@ -313,6 +319,21 @@ class _Handler(BaseHTTPRequestHandler):
                 target = target_matrix(data["pos"], data.get("rpy_deg"), current)
                 app.move_ik_target(target)
                 return self._json({"ok": True, "solutions": app.ik_all(data["element"], data["frame"], target)})
+            if path == "/api/ik_solve":  # your solver: run once, verify, do not apply
+                from studio.kinematics import target_matrix
+
+                current = app._root_world(data["element"]) @ app.kin(data["element"]).placement(
+                    data["frame"], app._values(data["element"]))
+                target = target_matrix(data["pos"], data.get("rpy_deg"), current)
+                app.move_ik_target(target)
+                return self._json({"ok": True, **app.ik_plugin(data["element"], data["frame"], target, data["solver"],
+                                                               bool(data.get("orientation", True)))})
+            if path == "/api/ik_bench":
+                return self._json({"ok": True, **app.ik_benchmark(data["element"], data["frame"], data["solver"],
+                                                                  int(data.get("n", 30)),
+                                                                  bool(data.get("orientation", True)))})
+            if path == "/api/ik_new_solver":
+                return self._json({"ok": True, "path": str(app.new_ik_solver(data.get("name") or "my solver"))})
             if path == "/api/joints":
                 r = app.set_joint_values(data["element"], {k: float(v) for k, v in data["values"].items()},
                                          data.get("check"))

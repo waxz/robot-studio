@@ -69,6 +69,14 @@ manipulability, condition number, singularities and the directions they lose), i
 or to a handle dragged in the 3D view (position only or with orientation, within the joint limits, optionally with the
 collision check), and Pinocchio's gravity torques. Needs `pin` (installed with the studio).
 
+## Your own IK solver
+
+In the Kinematics tab, "New solver…" writes `WORKSPACE/ik_solvers/<name>.py` from the example (damped least
+squares); edit `solve(problem)`, save, then "Solve and move" or "Benchmark" (30 random reachable targets). The studio
+checks every returned solution with Pinocchio and shows the error, the time, and what your solver printed. The
+contract and the helpers (`fk`, `jacobian`, `error`, `axes`, ...) are in `studio/ik_plugins.py`; the examples in
+`studio/ik_solvers/`.
+
 ## Industrial arms (arm design)
 
 ```bash

@@ -548,6 +548,18 @@ base). Joint values are the studio's; continuous joints are converted to Pinocch
   the chosen solver: numerical (one solution, no restarts while dragging, with restarts on release) or analytical
   (every solution at each update, the arm takes the one nearest its current pose, and the panel shows the table and
   the error, as "Find all solutions" does).
+- **Your own IK solvers** (`studio/ik_plugins.py`). The IK card's solver menu: the built-in numerical solver, "all
+  analytical solutions", then every Python file in the workspace's `ik_solvers/` folder ("Your solvers") and the
+  examples in `studio/ik_solvers/` (damped least squares with restarts; cyclic coordinate descent, position only).
+  A solver is `solve(problem) -> joint vector | list of them | None`; `problem` gives the chain's joints and limits,
+  the seed (the current values), the target (root frame), `fk`, `jacobian` (matches `error`), `error`, `axes` (for
+  geometric solvers), `clip`, `random`. The studio verifies every solution with Pinocchio (reached: 0.1 mm and
+  1e-3 rad; within the limits), times the call, counts its fk and jacobian calls, and shows what it printed and any
+  traceback; the file is reloaded when it changes on disk (edit, save, solve). "New solver..." copies the example
+  into `ik_solvers/` with your name; "Benchmark" runs any solver (built-in or yours) on 30 random reachable targets
+  from the zero pose (success, median and slowest time, error). Solvers also drive the 3D target (dragging applies
+  the first reached solution). Files run in the studio's process, only from `ik_solvers/` folders. UR5e, 30
+  targets: the damped-least-squares example 97 %, median 3.3 ms.
 - **Gravity torques** from Pinocchio's RNEA, at the same pose: an independent computation of Checks step 3. They
   agree to 1e-14 N·m on ANYmal D, UR5e and FR3. Note: Pinocchio's `computeTotalMass` leaves out the links welded to
   the fixed root (ANYmal D: 25.2 of 64.5 kg), so the studio's own mass totals stay.
