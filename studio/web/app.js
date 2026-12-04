@@ -921,6 +921,7 @@ function wireKin() {
 const FAMILY = {
   "6R-SPHERICAL_SECOND_TWO_PARALLEL": ["industrial: spherical wrist, axes 2 ∥ 3", "FANUC, ABB, KUKA layout. The last three axes meet in the wrist centre, so its position depends on axes 1–3 only and the tool's orientation on axes 4–6 only (Pieper). Axis 1 points the arm, axes 2 ∥ 3 make a planar two-link arm, the wrist is a set of Euler angles: up to 8 exact solutions (front/back × elbow up/down × wrist flip/no flip), in microseconds."],
   "6R-THREE_INNER_PARALLEL": ["UR: axes 2 ∥ 3 ∥ 4", "Universal Robots layout. No spherical wrist (the wrist axes are offset), but three parallel inner axes form a planar three-link arm: still closed form, up to 8 solutions. The offsets keep the wrist cables and links clear (no collisions, ±360° joints), at the price of a sideways shoulder–wrist offset."],
+  "6R-OFFSET_WRIST_1D": ["offset wrist (CRX): 1-D search", "FANUC CRX layout: axes 2 ∥ 3, but the wrist is offset (axes 4–5 and 5–6 meet 150 mm apart along axis 5), so position and orientation do not decouple and there is no closed form. Axis 5 is perpendicular to axis 6, so joint 4's origin lies on a circle around the 5–6 point; for each point of the circle the elbow closes a triangle in the arm plane (up/down), and the forearm must be perpendicular to axis 5: one scalar equation in one angle. Its roots (sampled, then Brent's method) give every solution — up to 16 (Abbes & Poisson 2024)."],
   "6R-SPHERICAL_FIRST_TWO_INTERSECTING": ["spherical shoulder", "The first three axes meet in one point (a spherical shoulder): closed form after holding a joint."],
   "6R-SPHERICAL_FIRST_TWO_PARALLEL": ["spherical shoulder", "The first three axes meet in one point: closed form."],
   "6R-SPHERICAL_SECOND_TWO_INTERSECTING": ["spherical wrist, axes 2 and 3 intersect", "Closed form."],
@@ -951,7 +952,7 @@ function renderDesign() {
   if (d.error) { box.replaceChildren(head, h("div", { class: "alert error" }, d.error)); return; }
   const fam = FAMILY[d.family];
   const badges = h("div", { class: "chainrow" },
-    h("span", { class: "badge " + (d.closed_form ? "good" : "mid") }, d.closed_form ? (d.held ? `closed form, ${d.held} held` : "closed form") : "numerical only"),
+    h("span", { class: "badge " + (d.closed_form ? "good" : d.solver ? "neutral" : "mid") }, d.closed_form ? (d.held ? `closed form, ${d.held} held` : "closed form") : d.solver ? `all solutions by ${d.solver}` : "numerical only"),
     h("span", { class: "badge neutral" }, familyName(d.family)),
     h("span", { class: "badge " + (d.spherical_wrist ? "good" : "neutral") }, d.spherical_wrist ? "spherical wrist" : "offset wrist"),
     h("span", { class: "badge neutral" }, `reach ${d.reach.toFixed(2)} m`));
@@ -979,7 +980,7 @@ async function solveAll() {
 
 function renderSolutions(box) {
   const sols = K.sols;
-  if (!sols.length) { box.replaceChildren(h("div", { class: "alert warning", style: "margin-top:8px" }, K.design && !K.design.closed_form ? "No closed form for this arm: use the numerical solver." : "No solution: the target is out of reach.")); return; }
+  if (!sols.length) { box.replaceChildren(h("div", { class: "alert warning", style: "margin-top:8px" }, K.design && !K.design.solver ? "No closed form and no 1-D search for this arm: use the numerical solver." : "No solution: the target is out of reach.")); return; }
   const exact = sols.filter((s) => s.exact), ok = exact.filter((s) => s.within_limits);
   const shown = sols.length > 40 ? ok.slice(0, 40) : sols;
   box.replaceChildren(h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
@@ -1001,12 +1002,12 @@ async function runCompare() {
     const an = a.benchmark.analytical, nu = a.benchmark.numerical;
     return h("div", { class: "arm-row", onclick: () => { K.element = a.element; K.frame = a.frame; K.target = null; K.sols = null; kinRefresh(); } },
       h("div", { class: "chainrow" }, h("b", {}, a.element), h("span", { class: "hint" }, `${a.joints.length} axes · ${a.frame}`),
-        h("span", { class: "badge " + (a.closed_form ? "good" : "mid") }, a.closed_form ? (a.held ? `closed form, ${a.held} swept` : "closed form") : "numerical only"),
+        h("span", { class: "badge " + (a.closed_form ? "good" : a.solver ? "neutral" : "mid") }, a.closed_form ? (a.held ? `closed form, ${a.held} swept` : "closed form") : a.solver ? `all solutions by ${a.solver}` : "numerical only"),
         h("span", { class: "badge neutral" }, familyName(a.family)), a.spherical_wrist ? h("span", { class: "badge good" }, "spherical wrist") : null),
       h("div", { class: "metrics five" },
         metric(a.reach.toFixed(2) + " m", "reach"),
         metric(an ? `${an.solutions.toFixed(1)} (${an.within_limits.toFixed(1)})` : "–", "exact solutions (within limits)"),
-        metric(an ? ms(an.ms) : "–", `analytical time · error ${an && an.error_mm !== null ? (an.error_mm * 1e6).toExponential(0) + " nm" : "–"}`, "good"),
+        metric(an ? ms(an.ms) : "–", `${an && an.solver === "1D search" ? "1-D search" : "analytical"} time · error ${an && an.error_mm !== null ? (an.error_mm * 1e6).toExponential(0) + " nm" : "–"}`, "good"),
         metric(`${Math.round(100 * nu.success)}%`, "numerical success", nu.success < 1 ? "mid" : ""),
         metric(ms(nu.ms), `numerical median · slowest ${ms(nu.ms_max)}`, nu.ms > 5 * fastest ? "mid" : "")));
   }),

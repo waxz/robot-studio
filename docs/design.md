@@ -546,6 +546,41 @@ Evaluation:
 - Not covered: whether the real robot matches its model (calibration, 3.12 note); collision-free choice among the
   solutions (each can be applied with the collision check; picking automatically is a next step).
 
+### 3.14 FANUC CRX: an offset wrist, solved by a 1-D search
+
+The CRX-10iA is vendored from FANUC's official ROS 2 description (FANUC-CORPORATION/fanuc_description, Apache-2.0)
+into `examples/industrial_arms/fanuc_crx10ia` and stands next to the LR Mate. Its axes, from the model: 1 meets 2,
+**2 ∥ 3 (540 mm)**, 3 meets 4, 4 ⟂ 5 meet, 5 ⟂ 6 meet; the 4-5 and 5-6 points are 150 mm apart along axis 5 (DH d5),
+so the last three axes have no common point: no spherical wrist, no Pieper decoupling, and EAIK knows no closed form.
+
+`studio/offset_wrist.py` solves it after Abbes & Poisson (Robotics 13(6) 91, 2024; also crx_kinematics): the 5-6
+point W and axis 6 follow from the target; axis 5 is perpendicular to axis 6, so joint 4's origin lies on a circle of
+radius 150 mm around W (angle q); joints 1-3 place it (the arm plane through axis 1, the elbow closing the triangle
+shoulder-elbow-O4, up or down); the forearm must be perpendicular to axis 5: f(q) = 0, one scalar equation. Roots:
+720 samples per elbow branch, Brent's method, plus a check at the reach boundary (the stretched elbow, where f stops
+being defined: a root there was missed at first, 1 target in 30). Each root gives joints 1-6 by rotating one axis at
+a time (subproblem 1), joint 1 facing or turned away: up to 16 solutions. The layout is detected from the axis lines,
+not from names, so any arm built this way (CRX-5iA ... 30iA) uses it.
+
+Checked on 200 random reachable targets: every solution exact (Pinocchio FK, 1e-10 mm), the generating configuration
+found in 200 of 200, 4 / 8 / 12 solutions for 12 / 178 / 10 targets (16 is possible at special poses; Abbes & Poisson
+report 0, 4, 8, 12, 16). 50 targets: 8.1 solutions, all within the limits; 13.8 ms in Python (the crx_kinematics C++
+reports about 50 µs), against 23 µs for the LR Mate's closed form; numerical IK 100 %, 1.3 ms median, 180 ms slowest.
+
+Evaluation of a report on CRX IK (received 2026-12-04): correct: no spherical wrist, so no Pieper decoupling; up to
+16 solutions; a 1-D reduction with closed-form steps around it; crx_kinematics at about 50 µs. Wrong or misleading:
+"J2/J3 perpendicular" (they are parallel, 540 mm, as on the LR Mate; the difference from UR is J4 ⟂ J3 instead of
+J4 ∥ J3); "d6 ≠ 0" as a cause (every arm has a tool offset; the cause is d5 ≠ 0, the 4-5 and 5-6 points apart);
+"the free angle is J1 or J6" (the parameter is the direction of axis 5 around axis 6, equivalent to J6 only up to the
+remaining unknowns); "seeding guarantees branch continuity" (seeding helps; continuity on a path is kept by tracking
+the configuration, and the analytic set lets a controller pick the same branch). Unverified: the controller's "dual"
+configuration flags (a third-party documentation site; Abbes & Poisson note Roboguide gives only 8 of the 16);
+repeatability ±0.03 mm (FANUC's sheets give ±0.04 mm for the CRX-10iA); 0.3-0.5 mm absolute accuracy, reducer types
+and per-joint torque sensors (a vendor blog, not FANUC). The accuracy argument ("a spherical wrist concentrates
+tolerances") is weak: a calibrated model of any arm has the same number of kinematic parameters, and once identified
+the real axes of a "spherical" wrist do not meet exactly either, so a calibrated controller corrects the nominal
+closed form iteratively in both cases.
+
 ## 4. Configuration
 
 | File | Where | Content |

@@ -216,13 +216,29 @@ class ArmDesign:
                 self._eaik = False
         return self._eaik or None
 
+    def offset_wrist(self):
+        """The 1-D search solver (studio/offset_wrist.py) when the arm has the FANUC CRX layout, else None."""
+        if not hasattr(self, "_offset"):
+            try:
+                from studio.offset_wrist import OffsetWrist
+
+                self._offset = OffsetWrist(self) if len(self.joints) == 6 else None
+            except (ValueError, ImportError, np.linalg.LinAlgError):
+                self._offset = None
+        return self._offset
+
     def family(self) -> dict:
         e = self.eaik()
-        if e is None:
-            return {"family": "unknown", "closed_form": False, "spherical_wrist": bool((self.wrist() or {}).get("spherical")),
-                    "held": None}
+        sw = bool((self.wrist() or {}).get("spherical"))
+        if e is None or not e["robots"][0][1].hasKnownDecomposition():
+            if self.offset_wrist() is not None:  # not closed form, but every solution by a 1-D search
+                return {"family": "6R-OFFSET_WRIST_1D", "closed_form": False, "solver": "1D search",
+                        "spherical_wrist": sw, "held": None, "held_values": None}
+            return {"family": str(e["robots"][0][1].getKinematicFamily()) if e else "unknown", "closed_form": False,
+                    "solver": None, "spherical_wrist": sw, "held": None, "held_values": None}
         r = e["robots"][0][1]
         return {"family": str(r.getKinematicFamily()), "closed_form": bool(r.hasKnownDecomposition()),
+                "solver": "closed form",
                 "spherical_wrist": bool((self.wrist() or {}).get("spherical")),  # the arm's own, not the held one's
                 "held": self.joints[e["held"]] if e["held"] is not None else None,
                 "held_values": len(e["robots"]) if e["held"] is not None else None}
@@ -231,7 +247,12 @@ class ArmDesign:
         """EAIK alone: [(joint values over self.joints, least squares?)] and the seconds it took."""
         e = self.eaik()
         if e is None or not e["robots"][0][1].hasKnownDecomposition():
-            return [], 0.0
+            ow = self.offset_wrist()
+            if ow is None:
+                return [], 0.0
+            t = time.perf_counter()
+            sols = ow.solve(target_root)
+            return [(q, False) for q in sols], time.perf_counter() - t
         # EAIK's end frame at the zero pose has the root's orientation; ours has T0's rotation
         T = np.asarray(target_root, float).copy()
         T[:3, :3] = T[:3, :3] @ self.T0[:3, :3].T
@@ -252,7 +273,7 @@ class ArmDesign:
         raw, _ = self.raw_ik(target_root)
         out = []
         for q, ls in raw:
-            if ls and self.eaik()["held"] is not None:
+            if ls and (self.eaik() or {}).get("held") is not None:
                 continue  # a swept arm: only the exact solutions of each held value
             values = dict(current or {})
             within = True
@@ -331,7 +352,7 @@ class ArmDesign:
                                            "ms_max": 1000 * float(np.max(num_t)),
                                            "error_mm": 1000 * float(np.median(num_err))}}
         fam = self.family()
-        if fam["closed_form"]:
+        if fam["solver"]:
             ok, ts, errs, counts, inlim = 0, [], [], [], []
             for T in targets:
                 ts.append(self.raw_ik(T)[1])  # the solver alone (checking each solution is extra)
@@ -344,6 +365,7 @@ class ArmDesign:
                     ok += 1
                     errs.append(max(s["position_error"] for s in good))
             out["analytical"] = {"success": ok / n, "ms": 1000 * float(np.median(ts)), "held": fam["held"],
+                                 "solver": fam["solver"],
                                  "solutions": float(np.mean(counts)), "within_limits": float(np.mean(inlim)),
                                  "error_mm": 1000 * float(np.max(errs)) if errs else None}
         return out

@@ -1,6 +1,7 @@
-# Five robot arms in one world, to compare how their joint axes shape the inverse kinematics.
+# Six robot arms in one world, to compare how their joint axes shape the inverse kinematics.
 #   ~/.venv-studio/bin/studio serve examples/industrial_arms         (Kinematics tab: Arm design, Compare arms)
-# Models vendored from their ROS-Industrial / vendor packages with tools/vendor_model.py (see each SOURCE.md).
+# FANUC CRX-10iA: FANUC's official description (offset wrist, 1-D search IK). Models vendored from their
+# ROS-Industrial / vendor packages with tools/vendor_model.py (see each SOURCE.md).
 # Every arm starts in the same task pose: its tool 0.45 m in front of its base, 0.45 m up, pointing down
 # (the analytical IK solution nearest the zero pose).
 schema_version: 1
@@ -8,6 +9,12 @@ name: Industrial arms
 simulator: builtin
 elements:
   - {id: ground, type: ground}
+  - id: fanuc_crx10ia
+    type: robot
+    asset: fanuc_crx10ia/crx10ia.urdf
+    base: fixed
+    pose: {pos: [0, -3.3, 0]}
+    initial_joints: {J1: 0.3398, J2: 1.2961, J3: -0.4525, J5: 0.1778, J6: -0.3398}
   - id: fanuc_lrmate200id
     type: robot
     asset: fanuc_lrmate200id/lrmate200id.urdf

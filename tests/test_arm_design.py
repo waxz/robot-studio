@@ -110,7 +110,7 @@ def test_example_world():
         app.start()
         assert app.scene is not None, app.error
         robots = [e for e, x in app.scene["elements"].items() if x["type"] == "robot"]
-        assert len(robots) == 5
+        assert len(robots) == 6
         for eid in robots:  # every arm starts in the same task pose: tool 0.45 m ahead, 0.45 m up
             frame = app._tips(eid)[0]
             k = app.kinematics(eid, frame)
@@ -152,3 +152,27 @@ def test_vendor_tool(tmp_path):
     from studio.urdf.prepare import prepare
 
     assert not prepare(out / "r.urdf").missing
+
+
+def test_crx_offset_wrist():
+    """FANUC CRX-10iA: no spherical wrist and no closed form; the 1-D search finds every solution (4, 8, 12 or 16),
+    each exact, and always the configuration that made the target."""
+    d = _design("fanuc_crx10ia", "crx10ia.urdf", "ee_link")
+    kinds = [p["kind"] for p in d.pairs()]
+    assert kinds == ["intersecting", "parallel", "intersecting", "intersecting", "intersecting"]  # J2 || J3
+    w = d.wrist()
+    assert not w["spherical"] and w["residual"] == pytest.approx(0.075, abs=1e-6)  # J4-5 and J5-6 points 150 mm apart
+    f = d.family()
+    assert not f["closed_form"] and f["solver"] == "1D search"
+    rows = d.dh()
+    assert 1000 * rows[2]["a"] == pytest.approx(540) and abs(1000 * rows[3]["d"]) == pytest.approx(540)
+    assert abs(1000 * rows[4]["d"]) == pytest.approx(150)  # the wrist offset
+    rng = np.random.default_rng(5)
+    turn = lambda a: abs((a + np.pi) % (2 * np.pi) - np.pi)  # noqa: E731
+    for _ in range(15):
+        q = d._random(rng)
+        T = d.kin.placement("ee_link", q)
+        sols = [s for s in d.solve_all(T) if s["exact"]]
+        assert len(sols) in (4, 8, 12, 16)
+        assert all(s["position_error"] < 1e-9 and s["rotation_error"] < 1e-9 for s in sols)
+        assert min(max(turn(s["values"][n] - q[n]) for n in d.joints) for s in sols) < 1e-6
