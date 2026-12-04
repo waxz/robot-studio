@@ -101,18 +101,38 @@ Robot models live in the workspace's robot library, `robots/`, and projects shar
 
 ## Install
 
+`tools/setup.sh` installs everything, each simulator in its own venv, and points `studio.toml` at them:
+
 ```bash
-uv venv --python 3.12 ~/.venv-studio                 # keep venvs on ext4, not on an NTFS disk
+tools/setup.sh                    # all: cuda, studio, mujoco, isaac
+tools/setup.sh studio mujoco      # or only some parts
+tools/setup.sh --dry-run          # print the commands, change nothing
+~/.venv-studio/bin/studio doctor --smoke   # then check: starts each simulator once
+```
+
+| Part | What | Where |
+|---|---|---|
+| `cuda` | the CUDA toolkit (nvcc) from NVIDIA's apt repository, matched to the driver; `--driver` also installs Ubuntu's recommended NVIDIA driver (then reboot and run it again) | `/usr/local/cuda` |
+| `studio` | the app: viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK, Playwright | `~/.venv-studio` |
+| `mujoco` | MuJoCo, MuJoCo Warp, the mesh loaders, PyTorch for the driver's CUDA (`--no-torch`, `--torch VER`) | `~/.venv-mujoco` |
+| `isaac` | Isaac Sim 6.2 with urdf-usd-converter and PyTorch 2.11 (`--isaacsim`, `--isaac-torch`); asks you to accept the NVIDIA Omniverse EULA (`--accept-eula`). Needs an RTX GPU with 8 GB or more and Ubuntu 22.04 or newer; about 25 GB | `~/.venv-isaac-sim` |
+
+It is safe to re-run: existing venvs (`--mujoco-venv`, `--isaac-venv`, `--studio-venv`) are reused and nothing installed
+is upgraded. Keep venvs on a Linux filesystem (ext4), not NTFS. PyTorch and Isaac Sim bring their own CUDA runtime;
+the toolkit is only for building CUDA code. `tools/setup.sh --help` lists every option.
+
+By hand, the studio alone (no physics):
+
+```bash
+uv venv --python 3.12 ~/.venv-studio
 uv pip install --python ~/.venv-studio/bin/python -e ".[dev,visual]"
-~/.venv-studio/bin/python -m playwright install chromium   # only for tools/screenshot.py
 ~/.venv-studio/bin/studio config init                 # writes ~/.config/robot_studio/studio.toml
 ~/.venv-studio/bin/studio doctor                      # the machine, CUDA, the simulators; add --smoke, --gif, --json
 ~/.venv-studio/bin/python -m pytest -q
 ```
 
-The studio needs only its own venv (viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK). For physics, install
-MuJoCo or Isaac Sim in their own venvs and set `python = ".../bin/python"` under `[simulators.mujoco]` /
-`[simulators.isaac]` in `studio.toml` (Isaac also needs `accept_eula = true`).
+A simulator venv is named in `studio.toml` as `python = ".../bin/python"` under `[simulators.mujoco]` or
+`[simulators.isaac]` (Isaac also needs `accept_eula = true`); `studio doctor` lists what it is missing.
 
 ## Command line
 

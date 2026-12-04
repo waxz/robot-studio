@@ -28,6 +28,19 @@ simulators:
         install: "uv pip install --python {python} 'mujoco>=3.2'"
       numpy:
         install: "uv pip install --python {python} numpy"
+      # the worker runs the studio's own URDF and mesh code in this venv
+      trimesh:
+        why: "meshes of URDF robots, split per material"
+        install: "uv pip install --python {python} trimesh"
+      pillow:
+        why: "textures"
+        install: "uv pip install --python {python} pillow"
+      pycollada:
+        why: "COLLADA (.dae) meshes, common in ROS packages"
+        install: "uv pip install --python {python} pycollada"
+      mjviser:
+        why: "MuJoCo geometry conversion for the web UI"
+        install: "uv pip install --python {python} mjviser"
     optional:
       torch:
         why: "policies and learned actuator models"
@@ -38,12 +51,6 @@ simulators:
       warp-lang:
         why: "needed by mujoco-warp"
         install: "uv pip install --python {python} warp-lang"
-      trimesh:
-        why: "mesh export to the web UI (M1)"
-        install: "uv pip install --python {python} trimesh"
-      mjviser:
-        why: "MuJoCo geometry conversion for the web UI (M1)"
-        install: "uv pip install --python {python} mjviser"
 
   isaac:
     gpu_required: true
@@ -70,6 +77,12 @@ simulators:
       torch:
         why: "Isaac Sim and Isaac Lab depend on it"
         install: "uv pip install --python {python} torch --index-url https://download.pytorch.org/whl/{torch_wheel}"
+      trimesh:
+        why: "the 3D view's meshes, read from the USD stage"
+        install: "uv pip install --python {python} trimesh"
+      pillow:
+        why: "textures"
+        install: "uv pip install --python {python} pillow"
     optional:
       isaaclab:
         why: "Isaac Lab tools and scene configs"

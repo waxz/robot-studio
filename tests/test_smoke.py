@@ -61,7 +61,9 @@ def test_rules_flag_missing_and_old_packages():
     spec = load_rules()["simulators"]["mujoco"]["required"]
     fmt = {"python": "/venv/bin/python", "torch_wheel": "cu130"}
     missing = _package_checks("mujoco", {"packages": {"mujoco": None, "numpy": "2.0"}}, spec, True, fmt)
-    assert [c.status for c in missing] == ["fail", "ok"]
+    assert [c.status for c in missing][:2] == ["fail", "ok"]
+    # the worker's mesh loaders are required too: absent from this probe, so missing
+    assert {c.message.split()[0]: c.status for c in missing[2:]} == {p: "fail" for p in ("trimesh", "pillow", "pycollada", "mjviser")}
     assert "/venv/bin/python" in missing[0].fix[0]
     old = _package_checks("mujoco", {"packages": {"mujoco": "3.1.6", "numpy": "2.0"}}, spec, True, fmt)
     assert old[0].status == "fail" and "< 3.2.0" in old[0].message
