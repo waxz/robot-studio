@@ -336,6 +336,62 @@ class ArmDesign:
             v[n] = float(rng.uniform(lo, hi))
         return v
 
+    def envelope_grid(self, n: int = 121) -> tuple[list[str], np.ndarray]:
+        """The J2 x J3 grid of an operating-space diagram: (the two joint names, an (m, 2) array of values) within
+        their limits; every other joint at 0."""
+        if len(self.joints) < 3:
+            raise ValueError("an operating space needs at least 3 axes")
+        names = self.joints[1:3]
+        axes = []
+        for nm in names:
+            j = self.kin.by_name[nm]
+            lo, hi = (j["lower"], j["upper"]) if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else (-np.pi, np.pi)
+            axes.append(np.linspace(lo, hi, n))
+        g2, g3 = np.meshgrid(*axes, indexing="ij")
+        return names, np.column_stack([g2.ravel(), g3.ravel()])
+
+    def envelope(self, n: int = 121, free: list[bool] | None = None) -> dict:
+        """FANUC's operating-space diagram (動作領域): where the J5 axis centre (the wrist centre of a spherical
+        wrist) can be, from the model. Side view: J1 at 0, J2 x J3 over their limits (n x n), J4 and J6 at 0; the
+        point in the arm's plane as (r, z): r along the arm's forward direction (negative: behind axis 1), z height
+        in the root frame. `free`: per configuration, whether it is free of self-collision (others are dropped).
+        Top view: the side region's radii swept over J1's range."""
+        names, grid = self.envelope_grid(n)
+        k, pin = self.kin, self.kin.pin
+        model, data = k.model, k.model.createData()
+        j5 = model.getJointId(self.joints[4]) if len(self.joints) >= 5 else model.getJointId(self.joints[-1])
+        h1, p1 = self.H[0], self.P[0]
+        # the arm's forward direction at J1 = 0: from axis 1 toward the J5 centre at the zero pose, normal to axis 1
+        pin.forwardKinematics(model, data, k.q_of({}))
+        c0 = data.oMi[j5].translation - p1
+        fwd = c0 - (c0 @ h1) * h1
+        fwd = fwd / (np.linalg.norm(fwd) or 1.0) if np.linalg.norm(fwd) > 1e-9 else np.cross(h1, [0, 1.0, 0])
+        pts = np.zeros((len(grid), 3))
+        for i, (a, b) in enumerate(grid):
+            pin.forwardKinematics(model, data, k.q_of({names[0]: a, names[1]: b}))
+            pts[i] = data.oMi[j5].translation
+        rel = pts - p1
+        r = rel @ fwd
+        z = pts @ h1  # height along axis 1 (root frame)
+        side = (rel - np.outer(rel @ h1, h1) - np.outer(r, fwd))  # off the arm's plane (shoulder offsets)
+        keep = np.ones(len(grid), bool) if free is None else np.asarray(free, bool)
+        r, z, grid_k = r[keep], z[keep], grid[keep]
+        j1 = self.kin.by_name[self.joints[0]]
+        lo1, hi1 = (j1["lower"], j1["upper"]) if np.isfinite(j1["lower"]) and j1["upper"] > j1["lower"] else (-np.pi, np.pi)
+        front, back = r[r > 0], -r[r < 0]
+        return {"point": f"{self.joints[4] if len(self.joints) >= 5 else self.joints[-1]} axis centre",
+                "joints": names, "n": n, "count": int(len(grid)), "kept": int(keep.sum()),
+                "r": r.round(5).tolist(), "z": z.round(5).tolist(),
+                "values": np.degrees(grid_k).round(2).tolist(),
+                "lateral": float(np.max(np.abs(side @ np.cross(h1, fwd)))) if len(side) else 0.0,
+                "dims": {"max_front": float(front.max()) if len(front) else None,  # reach in front of axis 1
+                         "max_back": float(back.max()) if len(back) else None,  # reach behind it
+                         "min_radius": float(np.abs(r).min()) if len(r) else None,  # closest to axis 1
+                         "top": float(z.max()) if len(z) else None,  # heights above the base (root frame)
+                         "bottom": float(z.min()) if len(z) else None,
+                         "j1_range_deg": [float(np.degrees(lo1)), float(np.degrees(hi1))],
+                         "axis2_height": float(self.P[1] @ h1)}}
+
     def benchmark(self, n: int = 50, seed: int = 0) -> dict:
         """Random reachable targets (forward kinematics of random values within the limits), solved from the zero
         pose: numerical (damped least squares + restarts) against analytical (all solutions)."""

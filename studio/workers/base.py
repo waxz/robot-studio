@@ -72,7 +72,10 @@ class SimWorker(ABC):
             return {"ok": True, "simulator": self.simulator, "version": self.version(),
                     "protocol": protocol.PROTOCOL_VERSION}
         if op == "build":
-            return {"ok": True, "scene": self.build(msg["project"])}
+            scene = self.build(msg["project"])
+            if isinstance(self, ContactLimits):
+                self.joint_interfaces(scene["bodies"])
+            return {"ok": True, "scene": scene}
         if op == "set_joints":
             return {"ok": True, **self.set_joints(msg["element"], msg["joints"], bool(msg.get("check")))}
         if op == "free_range":
@@ -86,6 +89,8 @@ class SimWorker(ABC):
             return {"ok": True, **self.step(int(msg.get("n", 1)), msg.get("hold"), msg.get("targets"))}
         if op == "physics":
             return {"ok": True, **self.physics(msg)}
+        if op == "contact_free" and isinstance(self, ContactLimits):
+            return {"ok": True, "free": self.contact_free(msg["element"], msg["joints"], msg["values"])}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")
@@ -126,6 +131,28 @@ class ContactLimits:
     DEEPER = 2e-3  # m
     PATH_STEP = 0.02  # rad or m: moves are checked along their path (a foot must not pass through the floor)
     allowed: dict = {}
+    ignored: set = set()  # joint interfaces: never checked
+
+    def joint_interfaces(self, bodies: list[dict]) -> set:
+        """Pairs of links joined directly by a joint (counting the links welded to each) that already overlap in
+        the initial pose: a joint's housing in its neighbour's. They are never checked (MoveIt disables 'adjacent'
+        and 'default' pairs the same way). Measuring how deep they go is meaningless: the convex hulls the
+        simulators collide change shape as the joint turns (FANUC LR Mate 200iD: link_2 / link_3 overlap 107 mm at
+        J3 = 0 and 121 mm at 30 degrees, so J3 stopped at 23 degrees, though its real range is 420 degrees). Joined
+        links that start apart (ANYmal's base and hip drives) are still checked."""
+        group = [b.get("group", i) for i, b in enumerate(bodies)]
+        joined = set()
+        for i, b in enumerate(bodies):
+            p = b.get("parent", 0)
+            if i and p != i and group[p] != group[i] and b.get("element") is not None:
+                joined.add(frozenset((group[i], group[p])))
+
+        def adjacent(a: int, c: int) -> bool:
+            return group[a] == group[c] or frozenset((group[a], group[c])) in joined
+
+        # overlapping, not just touching: a joined pair that only touches at the start can still collide
+        self.ignored = {pair for pair, depth in self.allowed.items() if depth > self.PENETRATION and adjacent(*pair)}
+        return self.ignored
 
     def _initial_overlaps(self) -> dict:
         return {p: d for p, d in self._contacts().items()
@@ -134,7 +161,7 @@ class ContactLimits:
     def _new_contacts(self, before: dict) -> dict:
         out = {}
         for pair, depth in self._contacts().items():
-            if depth <= self.PENETRATION:
+            if depth <= self.PENETRATION or pair in self.ignored:
                 continue
             known = pair in before or pair in self.allowed
             if depth > max(before.get(pair, 0.0), self.allowed.get(pair, 0.0)) + (self.DEEPER if known else 0.0):
@@ -174,6 +201,32 @@ class ContactLimits:
                 break
         at(done)
         return {n: self._joint_get(element, n) for n in joints}, limited
+
+    def contact_free(self, element: str, joints: list[str], values: list[list[float]]) -> list[bool]:
+        """For each configuration (values of `joints`), whether the element is free of self-collision: no contact
+        between two of its own bodies beyond what is allowed or ignored. Contacts with the world and other
+        elements do not count (an operating-space diagram is the robot alone). The joints are restored."""
+        start = {n: self._joint_get(element, n) for n in joints}
+        out = []
+        try:
+            for row in values:
+                for n, v in zip(joints, row):
+                    self._joint_set(element, n, float(v))
+                hit = False
+                for (a, b), depth in self._contacts().items():
+                    if (pair := (a, b)) in self.ignored or depth <= self.PENETRATION:
+                        continue
+                    if self._element_of_body(a) != element or self._element_of_body(b) != element:
+                        continue
+                    if depth > self.allowed.get(pair, 0.0) + (self.DEEPER if pair in self.allowed else 0.0):
+                        hit = True
+                        break
+                out.append(not hit)
+        finally:
+            for n, v in start.items():
+                self._joint_set(element, n, v)
+            self._contacts()
+        return out
 
     def sweep_range(self, element: str, joint: str, steps: int = 180) -> dict:
         """Sweep one joint from its value to each limit; stop at the first new contact (other joints fixed)."""

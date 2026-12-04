@@ -100,15 +100,6 @@ def axis_frame(axis) -> np.ndarray:
     return np.column_stack([x, y, np.cross(x, y)])
 
 
-def ring_delta(r_start: np.ndarray, r_now: np.ndarray, p_start: np.ndarray, p_now: np.ndarray, hinge: bool) -> float:
-    """Joint change from a drag of the ring, whose local x axis is the joint axis: the rotation about that axis
-    (hinge), or the displacement along it (slide)."""
-    if hinge:
-        rel = r_start.T @ r_now
-        return float(np.arctan2(rel[2, 1], rel[1, 1]))
-    return float(r_start[:, 0] @ (p_now - p_start))
-
-
 def _jsonable(x):
     if isinstance(x, dict):
         return {str(k): _jsonable(v) for k, v in x.items()}
@@ -284,6 +275,7 @@ class StudioApp:
         self._kin = {}
         self._designs = {}
         self._axis_nodes = []  # removed with the scene
+        self._envelope_nodes = []
         self.ik_target = None  # {"element", "frame", "orientation", "check"} while the 3D target is shown
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
@@ -951,6 +943,49 @@ class StudioApp:
                 out.append({"element": eid, "error": f"{type(ex).__name__}: {ex}"})
         return out
 
+    def envelope(self, element: str, frame: str, n: int = 81, collision: bool = False, show: bool = False) -> dict:
+        """The operating-space diagram (arm_design.envelope); with `collision`, configurations where the robot hits
+        itself are dropped (the worker checks them all in one request, with the collision rules of joint moves)."""
+        d = self.design(element, frame)
+        names, grid = d.envelope_grid(n)
+        free = None
+        if collision and self.can_collide:
+            free = []
+            for k in range(0, len(grid), 2000):
+                free += self.worker.request({"op": "contact_free", "element": element, "joints": names,
+                                             "values": grid[k:k + 2000].tolist()}, timeout=600)["free"]
+        e = d.envelope(n, free)
+        e["collision"] = free is not None
+        self.show_envelope(element, d, e if show else None)
+        return e
+
+    def show_envelope(self, element: str, design=None, e: dict | None = None) -> None:
+        """The side region as points in the 3D view, in the arm's plane at its current J1."""
+        for n in getattr(self, "_envelope_nodes", []):
+            n.remove()
+        self._envelope_nodes = []
+        if e is None or not e["r"]:
+            return
+        d = design
+        k = d.kin
+        q1 = self._values(element).get(d.joints[0], 0.0)
+        root = self._root_world(element)
+        h1, p1 = d.H[0], d.P[0]
+        pin = k.pin
+        data = k.model.createData()
+        pin.forwardKinematics(k.model, data, k.q_of({}))
+        c0 = data.oMi[k.model.getJointId(d.joints[min(4, len(d.joints) - 1)])].translation - p1
+        fwd0 = c0 - (c0 @ h1) * h1
+        fwd0 = fwd0 / (np.linalg.norm(fwd0) or 1.0)
+        c, s_ = np.cos(q1), np.sin(q1)
+        fwd = fwd0 * c + np.cross(h1, fwd0) * s_ + h1 * (h1 @ fwd0) * (1 - c)  # turned by J1
+        r, z = np.asarray(e["r"]), np.asarray(e["z"])
+        local = p1 - (p1 @ h1) * h1 + np.outer(r, fwd) + np.outer(z, h1)
+        world = (root[:3, :3] @ local.T).T + root[:3, 3]
+        self._envelope_nodes.append(self.server.scene.add_point_cloud(
+            "/design/envelope", world.astype(np.float32), colors=(40, 120, 220), point_size=0.012,
+            point_shape="circle"))
+
     def show_axis_lines(self, element: str | None, frame: str | None = None, length: float = 0.6) -> None:
         """The chain's joint axes as long lines in the 3D view at the current pose (parallel and intersecting axes
         become visible), and the wrist centre when the last three axes meet."""
@@ -1054,47 +1089,86 @@ class StudioApp:
         p = np.asarray(self.poses["pos"][j["body"]], float) + r_body @ np.asarray(j.get("pos", [0, 0, 0]), float)
         return p, axis_frame(r_body @ np.asarray(j["axis"], float))
 
+    def _lever(self, key: tuple[str, str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(axis point, unit axis, lever point) of a joint in the world: the lever points from the axis toward the
+        centre of what the joint moves, at least ring_size long, so the handle sits beside the link, not inside."""
+        p, r = self._joint_world(key)
+        axis = r[:, 0]
+        j = self.joint_info[key]
+        sb = self.scene["bodies"]
+        moved, stack = [], [j["body"]]
+        while stack:  # the bodies the joint carries
+            b = stack.pop()
+            moved.append(b)
+            stack += [k for k, x in enumerate(sb) if k and x["parent"] == b and x["element"] == sb[b]["element"]]
+        centre = np.mean([np.asarray(self.poses["pos"][b], float) for b in moved], axis=0)
+        d = centre - p
+        if j["type"] == "hinge":
+            d = d - (d @ axis) * axis
+        length = max(np.linalg.norm(d), self.display.get("ring_size", 0.25))
+        u = d / np.linalg.norm(d) if np.linalg.norm(d) > 1e-6 else r[:, 1]
+        return p, axis, p + length * u
+
     def _place_ring(self) -> None:
-        if self._ring is None or self.sel_joint is None:
+        if self._ring is None or self.sel_joint is None or self._drag is not None:
             return
-        p, r = self._joint_world(self.sel_joint)
-        self._ring.position, self._ring.wxyz = tuple(p), _mat_quat(r)
+        _, axis, lever = self._lever(self.sel_joint)
+        self._ring.position = tuple(lever)
 
     def _make_ring(self) -> None:
+        """The joint's drag handle: like the IK target, a move handle (arrows and a plane square) on a lever beside
+        the joint. A hinge: the handle moves in the plane normal to the axis, the joint follows the angle the lever
+        sweeps (any distance from the axis works, no exact ring to hit). A slide: an arrow along the axis."""
         if self._ring is not None:
             self._ring.remove()
             self._ring = None
+        for n in getattr(self, "_lever_nodes", []):
+            n.remove()
+        self._lever_nodes = []
         if self.sel_joint is None or not self.display["ring"]:
             return
         key = self.sel_joint
         j = self.joint_info[key]
         lo, hi = self.limits(*key)
-        q0 = self.q[key]
-        p, r = self._joint_world(key)
         hinge = j["type"] == "hinge"
+        p, axis, lever = self._lever(key)
+        # handle frame: hinge -> local z along the axis (translations x, y span the plane); slide -> local x along it
+        rot = axis_frame(axis)
+        frame = np.column_stack([rot[:, 1], rot[:, 2], rot[:, 0]]) if hinge else rot
+        size = self.display.get("ring_size", 0.25)
         ring = self.server.scene.add_transform_controls(
-            "/joint_ring", scale=self.display.get("ring_size", 0.25), active_axes=(False, True, True) if hinge else (True, False, False),
-            disable_axes=hinge, disable_sliders=True, disable_rotations=not hinge, depth_test=False,
-            rotation_limits=((lo - q0, hi - q0), (-1000.0, 1000.0), (-1000.0, 1000.0)),
-            translation_limits=((lo - q0, hi - q0), (-1e3, 1e3), (-1e3, 1e3)),
-            position=tuple(p), wxyz=_mat_quat(r))
+            "/joint_ring", scale=size, active_axes=(True, True, False) if hinge else (True, False, False),
+            disable_rotations=True, disable_sliders=not hinge, depth_test=False, line_width=3.0,
+            position=tuple(lever), wxyz=_mat_quat(frame))
         self._ring = ring
+        self._lever_nodes.append(self.server.scene.add_line_segments(
+            "/joint_lever", np.asarray([[p, lever]], np.float32), np.asarray([[(240, 160, 0)] * 2], np.uint8),
+            line_width=2.0))
 
         @ring.on_update
         def _(event):
             phase = getattr(event, "phase", "update")
-            if phase == "start":
-                self._drag = (self.q[key], _quat_mat(ring.wxyz), np.asarray(ring.position, float))
+            if self._ring is not ring:
                 return
+            pos = np.array(ring.position, float)  # a copy: viser updates its array in place
+            if phase == "start" or self._drag is None:
+                self._drag = {"q": self.q[key], "angle": 0.0, "last": pos, "p": p, "axis": axis, "start": pos}
+                if phase == "start":
+                    return
+            d = self._drag
+            if hinge:  # the angle swept about the axis since the last update, accumulated (no jump past 180 deg)
+                v0, v1 = d["last"] - d["p"], pos - d["p"]
+                v0, v1 = v0 - (v0 @ d["axis"]) * d["axis"], v1 - (v1 @ d["axis"]) * d["axis"]
+                if np.linalg.norm(v0) > 1e-6 and np.linalg.norm(v1) > 1e-6:
+                    d["angle"] += float(np.arctan2(d["axis"] @ np.cross(v0, v1), v0 @ v1))
+                value = d["q"] + d["angle"]
+            else:
+                value = d["q"] + float(d["axis"] @ (pos - d["start"]))
+            d["last"] = pos
+            self._move_latest(key[0], key[1], float(np.clip(value, lo, hi)))
             if phase == "end":
                 self._drag = None
-                self._make_ring()
-                return
-            if self._drag is None:
-                return
-            q_start, r_start, p_start = self._drag
-            delta = ring_delta(r_start, _quat_mat(ring.wxyz), p_start, np.asarray(ring.position, float), hinge)
-            self._move_latest(key[0], key[1], float(np.clip(q_start + delta, lo, hi)))
+                self._make_ring()  # the handle back on the lever at the new angle
 
     # ---- physics -----------------------------------------------------------------------------------------------------
     FRAME = 1 / 30  # s of wall time per drawn frame

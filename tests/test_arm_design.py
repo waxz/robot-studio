@@ -230,3 +230,88 @@ def test_drag_modes():
         assert np.asarray(app._ik_gizmo.position) == pytest.approx([0.4, 0.1, 0.5])
     finally:
         app.close()
+
+
+def test_joint_handle():
+    """The Explore drag handle: dragging it about the joint axis turns the joint by the swept angle (accumulated
+    over updates, past 180 degrees), within the limits; the handle returns to the lever on release."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    path = WORLD / "project.yaml"
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    try:
+        app.start()
+        app.set_display(check=False)
+        key = ("ur5e", "shoulder_pan_joint")
+        app.select(("joint", key))
+        ring = app._ring
+        p, axis, lever = app._lever(key)
+        assert np.linalg.norm(lever - p) >= app.display["ring_size"] - 1e-9
+        q0 = app.q[key]
+
+        def drag(points, end=True):
+            for k, x in enumerate(points):
+                ring.position = tuple(x)
+
+                class Ev:
+                    phase = "start" if k == 0 else ("end" if end and k == len(points) - 1 else "update")
+
+                for cb in ring._impl_aux.update_cb:
+                    cb(Ev)
+
+        def turned(deg):
+            a = np.radians(deg)
+            k = axis
+            v = lever - p
+            return p + v * np.cos(a) + np.cross(k, v) * np.sin(a) + k * (k @ v) * (1 - np.cos(a))
+
+        drag([lever] + [turned(d) for d in (10, 20, 30)])
+        assert app.q[key] == pytest.approx(q0 + np.radians(30), abs=1e-6)
+        assert app._ring is not ring and app._drag is None  # a new handle, on the lever
+        ring = app._ring
+        p, axis, lever = app._lever(key)
+        drag([lever] + [turned(d) for d in range(-40, -241, -40)])  # past 180 degrees, in steps
+        assert app.q[key] == pytest.approx(q0 + np.radians(30 - 240), abs=1e-6)
+        slide_free = [k for k, j in app.joint_info.items() if j["type"] == "slide"]
+        if slide_free:  # the FR3 fingers: a slide joint moves by the handle's travel along its axis
+            key = slide_free[0]
+            app.select(("joint", key))
+            ring = app._ring
+            p, axis, lever = app._lever(key)
+            q0 = app.q[key]
+            drag([lever, lever + 0.01 * axis])
+            lo, hi = app.limits(*key)
+            assert app.q[key] == pytest.approx(min(max(q0 + 0.01, lo), hi), abs=1e-6)
+    finally:
+        app.close()
+
+
+def test_lrmate_catalogue():
+    """FANUC LR Mate 200iD against its catalogue (LR Mate iD(J)-07c): J3 is not stopped by its own neighbour (the
+    convex hulls of link_2 / link_3 overlap at the joint by design; the false stop was at 23 degrees), and the
+    operating space of the J5 axis centre: reach 717 mm in front, 617 behind, 997 mm high, 277 mm below the base."""
+    from studio.library import library_dirs
+    from studio.project import Project, RobotElement, worker_payload
+    from studio.workers.builtin_worker import BuiltinWorker
+
+    p = Project(name="t", elements=[RobotElement(id="r", asset="lib://fanuc_lrmate200id", base="fixed")])
+    payload = worker_payload(p, WORLD, library=library_dirs([WORLD.parent]))
+    w = BuiltinWorker()
+    scene = w.build(payload)
+    w.joint_interfaces(scene["bodies"])
+    names = w.body_names
+    assert (names.index("r/link_2"), names.index("r/link_3")) in w.ignored
+    r = w.free_range("r", "joint_3")
+    assert r["lo"] == pytest.approx(np.radians(-70)) and r["hi"] == pytest.approx(np.radians(205))
+    d = ArmDesign(Kinematics.load(payload["elements"][0]["asset"]), "tool0")
+    e = d.envelope(121)
+    mm = {k: round(1000 * v) for k, v in e["dims"].items() if isinstance(v, float)}
+    assert (mm["max_front"], mm["max_back"], mm["top"], mm["bottom"], mm["axis2_height"]) == (717, 617, 997, -277, 330)
+    n, grid = d.envelope_grid(21)
+    free = w.contact_free("r", n, grid.tolist())
+    assert len(free) == len(grid) and 0 < sum(free) <= len(free)
+    assert d.envelope(21, free)["kept"] == sum(free)

@@ -837,6 +837,7 @@ async function kinRefresh() {
   const r = await api("/api/kinematics", { element: K.element, frame: K.frame });
   K.result = r.ok ? r.result : { error: r.error };
   designRefresh();
+  renderEnvelope();
   if (r.ok && !K.target) {   // a new frame: the target starts at its pose; fewer than 6 joints cannot also turn it
     K.target = { pos: r.result.position, rpy: r.result.rpy.map(deg) };
     K.orientation = r.result.frame_dof >= 6;
@@ -1192,6 +1193,60 @@ async function showLibrary() {
   box.replaceChildren(...out);
 }
 
+// ---------- operating space (動作領域) ----------
+async function runEnvelope() {
+  if (!K.element || !K.frame) return;
+  const b = $("#env-run"); b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Computing…");
+  const r = await api("/api/envelope", { element: K.element, frame: K.frame, n: $("#env-col").checked ? 61 : 121,
+    collision: $("#env-col").checked, show: $("#env-show").checked });
+  b.disabled = false; b.textContent = "Compute";
+  if (r.ok) { K.env = { ...r.result, element: K.element }; renderEnvelope(); }
+}
+
+function renderEnvelope() {
+  const e = K.env, box = $("#env-out");
+  if (!e || e.element !== K.element) { box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Sweeps joints 2 and 3 over their limits (joint 1 at 0, the wrist at 0) and plots the J5 axis centre: the side view in the arm's plane, the top view over joint 1's range. Compare with the maker's diagram.")); return; }
+  const d = e.dims, mm = (v) => (v === null || v === undefined ? "–" : `${Math.round(1000 * v)} mm`);
+  box.replaceChildren(
+    h("div", { class: "metrics five", style: "margin-top:6px" },
+      metric(mm(d.max_front), "reach in front"), metric(mm(d.max_back), "reach behind"),
+      metric(mm(d.top), "highest (above the base)"), metric(mm(d.bottom), "lowest"),
+      metric(`${Math.round(d.j1_range_deg[0])}…${Math.round(d.j1_range_deg[1])}°`, "joint 1")),
+    h("div", { class: "note" }, `${e.point} · ${e.joints.join(" × ")} grid ${e.n} × ${e.n}: ${e.kept} of ${e.count} poses` + (e.collision ? " without self-collision" : " (joint limits only)") + `. Joint-2 axis ${mm(d.axis2_height)} above the base.` + (e.lateral > 1e-3 ? ` The region is ${mm(e.lateral)} to the side of the arm's plane (shoulder offset).` : "")),
+    h("div", { class: "chart", id: "env-side", style: "height:340px" }), h("div", { class: "chart", id: "env-top", style: "height:320px" }));
+  if (typeof Plotly === "undefined") return;
+  const cfg = { displayModeBar: false, responsive: true }, base = { font: { size: 11, family: "system-ui" }, paper_bgcolor: "#fff", plot_bgcolor: "#fff" };
+  const r = e.r.map((v) => 1000 * v), z = e.z.map((v) => 1000 * v);
+  const step = 1000 * Math.max(Math.max(...r) - Math.min(...r), Math.max(...z) - Math.min(...z)) / e.n / 1000;
+  Plotly.react("env-side", [
+    { type: "scattergl", mode: "markers", x: r, y: z, marker: { size: Math.max(3, Math.min(8, 300 / e.n)), color: "#7fa8d9", symbol: "square" },
+      text: e.values.map((v) => `${e.joints[0]} ${v[0]}° · ${e.joints[1]} ${v[1]}°`), hovertemplate: "r %{x:.0f} · z %{y:.0f} mm<br>%{text}<extra></extra>", name: "J5 centre" },
+    { type: "scatter", mode: "lines", x: [0, 0], y: [Math.min(0, ...z) - 50, Math.max(...z) + 50], line: { color: "#9ca3af", dash: "dot", width: 1 }, name: "axis 1", hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: [Math.min(...r) - 50, Math.max(...r) + 50], y: [0, 0], line: { color: "#6b7280", width: 1 }, name: "base", hoverinfo: "skip" },
+    { type: "scatter", mode: "markers", x: [0], y: [1000 * d.axis2_height], marker: { size: 9, color: "#c62828" }, name: "joint 2", hovertemplate: "joint 2 axis<extra></extra>" }],
+    { ...base, margin: { l: 50, r: 10, t: 28, b: 40 }, title: { text: "Side view (J1 = 0), mm", font: { size: 12 } }, showlegend: false,
+      xaxis: { title: "forward from axis 1", zeroline: false }, yaxis: { title: "height", scaleanchor: "x", zeroline: false },
+      annotations: [{ x: 1000 * d.max_front, y: 1000 * d.axis2_height, text: `R${Math.round(1000 * d.max_front)}`, showarrow: false, xanchor: "left", font: { color: "#1f4e8c" } }] }, cfg);
+  // top view: front radii over joint 1's range, behind radii over the same range turned by 180 degrees
+  const [a0, a1] = d.j1_range_deg, ring = (rIn, rOut, from, to) => {
+    const t = [], rr = [];
+    for (let k = 0; k <= 60; k++) { t.push(from + (to - from) * k / 60); rr.push(rOut); }
+    for (let k = 60; k >= 0; k--) { t.push(from + (to - from) * k / 60); rr.push(rIn); }
+    return { t, rr };
+  };
+  const front = r.filter((v) => v > 0), back = r.filter((v) => v < 0).map((v) => -v);
+  const traces = [];
+  if (front.length) { const f = ring(Math.min(...front), Math.max(...front), a0, a1); traces.push({ type: "scatterpolar", r: f.rr, theta: f.t, fill: "toself", fillcolor: "rgba(127,168,217,0.55)", line: { color: "#5b8fc9" }, name: "in front", hoverinfo: "skip" }); }
+  if (back.length) { const g = ring(Math.min(...back), Math.max(...back), a0 + 180, a1 + 180); traces.push({ type: "scatterpolar", r: g.rr, theta: g.t, fill: "toself", fillcolor: "rgba(127,168,217,0.3)", line: { color: "#5b8fc9", dash: "dot" }, name: "behind (reached over the top)", hoverinfo: "skip" }); }
+  Plotly.react("env-top", traces, { ...base, margin: { l: 30, r: 30, t: 28, b: 20 }, title: { text: `Top view: joint 1 ${Math.round(a0)}…${Math.round(a1)}°, mm`, font: { size: 12 } },
+    showlegend: true, legend: { orientation: "h", y: -0.05 }, polar: { angularaxis: { rotation: 90, direction: "counterclockwise" }, radialaxis: { range: [0, Math.max(...front, ...back, 1) * 1.05] } } }, cfg);
+}
+
+function wireEnvelope() {
+  $("#env-run").addEventListener("click", runEnvelope);
+  $("#env-show").addEventListener("change", (e) => { if (K.env && K.env.element === K.element) { if (e.target.checked) runEnvelope(); else api("/api/envelope", { element: null }); } });
+}
+
 // ---------- toasts ----------
 function toast(kind, text, onclick) {
   const t = h("div", { class: `toast ${kind}`, onclick: () => { if (onclick) onclick(); t.remove(); } }, text);
@@ -1300,6 +1355,7 @@ function wire() {
   wireKin();
   wireSwitcher();
   wireDesign();
+  wireEnvelope();
   // project tab
   $("#btn-undo").addEventListener("click", () => api("/api/undo", {}));
   $("#btn-redo").addEventListener("click", () => api("/api/redo", {}));

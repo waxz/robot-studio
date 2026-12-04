@@ -1,7 +1,11 @@
 """Contacts between bodies with FCL (python-fcl): penetration depth per pair of bodies, no simulator.
 
 Shapes as the simulators see them: URDF boxes, cylinders and spheres exactly, meshes as their convex hulls (MuJoCo
-and PhysX do the same), the ground as a large box whose top is z = 0. Each shape is attached to a body with a fixed
+and PhysX do the same), the ground as a large box whose top is z = 0. With `exact` (the default), a contact between
+hulls counts only if the real triangle meshes intersect too (FCL mesh-mesh): a hull fills the hollows of a link, so
+an upper arm's hull swallows the forearm that folds into it (FANUC LR Mate 200iD: J3 stopped at -41 and 195 degrees by
+link_2 / link_4 hulls 5-20 mm deep while the meshes never touch). The depth reported stays the hulls' (an
+overestimate); a part entirely inside another without touching surfaces is not seen by the mesh test. Each shape is attached to a body with a fixed
 offset; the caller moves the bodies.
 
     scene = CollisionScene()
@@ -28,7 +32,9 @@ def _convex(mesh):
 
 
 class CollisionScene:
-    def __init__(self):
+    def __init__(self, exact: bool = True):
+        self.exact = exact
+        self.meshes: dict[int, object] = {}  # shape index -> trimesh, for the exact test
         self.shapes: list[tuple[int, object, np.ndarray]] = []  # (body, fcl geometry, offset in the body frame)
         self.objects: list = []
         self.body_of: dict[int, int] = {}
@@ -47,6 +53,7 @@ class CollisionScene:
             geom = _convex(mesh)
         except Exception:  # flat or degenerate meshes have no hull
             return
+        self.meshes[len(self.shapes)] = mesh
         self.shapes.append((body, geom, np.eye(4) if offset is None else offset))
 
     def add_primitive(self, body: int, kind: str, size, offset: np.ndarray | None = None) -> None:
@@ -85,6 +92,10 @@ class CollisionScene:
         if self.objects:
             self.manager.registerObjects(self.objects)
         self.manager.setup()
+        self._exact = {}  # shape index -> exact collision object (BVH of the mesh, or the primitive itself), lazily
+        self.by_body: dict[int, list[int]] = {}
+        for k, (body, _, _) in enumerate(self.shapes):
+            self.by_body.setdefault(body, []).append(k)
 
     def _place(self, world: dict[int, np.ndarray]) -> None:
         import fcl
@@ -116,4 +127,37 @@ class CollisionScene:
                 continue
             pair = (a, b) if a < b else (b, a)
             out[pair] = max(out.get(pair, 0.0), float(c.penetration_depth))
+        if self.exact and out:
+            out = {pair: d for pair, d in out.items() if self._touching(*pair)}
         return out
+
+    def _exact_object(self, k: int):
+        import fcl
+
+        if k not in self._exact:
+            mesh = self.meshes.get(k)
+            if mesh is None:  # a primitive: already exact
+                self._exact[k] = fcl.CollisionObject(self.shapes[k][1], fcl.Transform())
+            else:
+                bvh = fcl.BVHModel()
+                bvh.beginModel(len(mesh.vertices), len(mesh.faces))
+                bvh.addSubModel(np.asarray(mesh.vertices, float), np.asarray(mesh.faces, np.int64))
+                bvh.endModel()
+                self._exact[k] = fcl.CollisionObject(bvh, fcl.Transform())
+        return self._exact[k]
+
+    def _touching(self, a: int, b: int) -> bool:
+        """Whether the real shapes of two bodies intersect (only asked for pairs whose hulls do)."""
+        import fcl
+
+        sa, sb = self.by_body.get(a, []), self.by_body.get(b, [])
+        if not any(k in self.meshes for k in sa + sb):
+            return True  # primitives only: the hull test was exact
+        for i in sa:
+            for j in sb:
+                oi, oj = self._exact_object(i), self._exact_object(j)
+                oi.setTransform(self.objects[i].getTransform())
+                oj.setTransform(self.objects[j].getTransform())
+                if fcl.collide(oi, oj, fcl.CollisionRequest(), fcl.CollisionResult()):
+                    return True
+        return False

@@ -276,6 +276,14 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 - Found with it: in the ANYmal D example, straight legs reach 0.6785 m below the base, so the old height of 0.62 m put
   the feet 5.9 cm into the floor. The example now stands at 0.69 m.
 
+Joint handle (Explore, joint details), replacing the rotation ring: a move handle like the IK target (arrows and a
+plane square, drawn on top) on a lever beside the joint, pointing from the axis toward the centre of what the joint
+moves, at least the handle size long. A hinge: the handle moves in the plane normal to the axis and the joint turns
+by the angle the lever sweeps, accumulated update by update (no jump past 180 degrees, any distance from the axis);
+a slide: an arrow along the axis. On release the handle returns to the lever at the new angle. (The old ring read
+its start position through a view of viser's position array, which viser overwrites in place: a slide never moved,
+and the same bug hit the new handle until the position was copied.)
+
 Joint drag mode (Explore, joint details): the drag ring is drawn on top of the robot (no depth test), but a small
 ring inside a link was hard to grab, because a click on the link selected the link. "Drag mode" locks the selection:
 clicks on parts in the 3D view no longer change it, so the ring is what the pointer grabs; the ring's size is set
@@ -463,6 +471,43 @@ Found on the way: KUKA's KR 210 visuals are COLLADA in inches; trimesh ignores `
 large in both the built-in backend and the MuJoCo worker. Both apply the unit now. example-robot-data uses
 `package://example-robot-data/...` while its package.xml says `example_robot_descriptions`: found by the folder-name
 fallback.
+
+### 3.11b Collision check: joint interfaces and exact meshes (FANUC LR Mate 200iD)
+
+A false stop: the LR Mate 200iD's J3 stopped at 23 degrees (FANUC's catalogue LR Mate iD(J)-07c: J3 moves 420
+degrees; the URDF allows -70 to 205). The pair was link_2 / link_3, upper arm and forearm, joined by J3: their
+convex hulls (the shapes every simulator collides) overlap 107 mm at the joint by design, and a hull's shape changes
+as the joint turns (121 mm at 30 degrees), so "no deeper than at the start + 2 mm" failed. The real meshes intersect
+at every angle too (the joint housings interpenetrate), so they cannot tell a joint from a collision either. Two
+rules now:
+
+1. **Joint interfaces are not checked** (`ContactLimits.joint_interfaces`, every worker): a pair of links joined
+   directly by a joint (counting the links welded to each) that already overlaps in the initial pose, beyond
+   touching (0.1 mm), is left out, as MoveIt disables "adjacent" and "default" pairs. Joined links that start apart
+   are still checked: ANYmal's base against its hip drives (the LF_HAA stop), the test arm's link against its base.
+2. **Hull contacts are confirmed on the exact meshes** (built-in backend, `CollisionScene(exact=True)`): a contact
+   between hulls counts only if the triangle meshes intersect too (FCL mesh-mesh; primitives are exact already).
+   After rule 1, LR Mate's J3 still stopped at -41 and 195 degrees: link_2 against link_4 (the wrist housing folding
+   into the upper arm's hull), 5-20 mm into the hull while the meshes never touch. The depth stays the hulls' (an
+   overestimate); a part wholly inside another, with no surfaces crossing, is not seen.
+
+LR Mate free ranges now: J3 -70 to 205 (the URDF limits), J2 up to 77 (the wrist meets the floor), J5 to 121.5 (the
+flange meets the wrist housing). MuJoCo and Isaac get rule 1; their contacts stay their own (hulls).
+
+### 3.11c Operating space (動作領域)
+
+The makers' operating-space diagrams plot where the J5 axis centre can be. `ArmDesign.envelope`: joint 1 at 0,
+joints 2 x 3 over their limits (121 x 121), the wrist at 0; the J5 centre in the arm's plane (r forward from axis 1,
+negative behind it; z height). Optionally without self-collision: the worker checks every configuration in one
+request (`contact_free`, the same rules as joint moves, robot against itself only). Kinematics tab card: reach in
+front and behind, highest and lowest point, joint 1's range, the side view (the region, axis 1, the base, joint 2)
+and the top view (the radii swept over joint 1's range, behind ones turned by 180 degrees), and the region as points
+in the 3D view at the arm's current J1.
+
+FANUC LR Mate 200iD against its catalogue diagram: reach 717 mm in front (R717), 617 behind, top 997 mm and bottom
+277 mm below the base, joint 2 axis 330 mm up: all equal (tested). ABB IRB 1200-5/0.9: 901 mm. Not reproduced: the
+catalogue top view's inner radii (R150, R200); the J5 centre reaches axis 1 in the model, with or without
+self-collision, so the catalogue applies a limit the URDF does not carry.
 
 ### 3.12 Kinematics with Pinocchio: DoF, Jacobians, singularities, IK
 

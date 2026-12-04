@@ -37,6 +37,7 @@ URL, so /viser/ works without changes to viser.
     POST /api/ik_all             {"element", "frame", "pos", "rpy_deg"?}: every analytical IK solution (not applied)
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
+    POST /api/envelope           {"element", "frame", "n"?, "collision"?, "show"?}: the operating-space diagram
     POST /api/axis_lines         {"element", "frame"} | {"element": null}: the joint axes as lines in the 3D view
     POST /api/ik_target          {"element", "frame", "orientation"?, "check"?} | {"element": null}: the 3D target
 """
@@ -318,6 +319,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "limited": bool(r.get("limited"))})
             if path == "/api/compare":
                 return self._json({"ok": True, "arms": app.compare_arms(int(data.get("n", 30)))})
+            if path == "/api/envelope":
+                if not data.get("element"):
+                    app.show_envelope("")  # no region: the 3D points go
+                    return self._json({"ok": True})
+                return self._json({"ok": True, "result": app.envelope(data["element"], data["frame"],
+                                                                      int(data.get("n", 81)),
+                                                                      bool(data.get("collision")),
+                                                                      bool(data.get("show")))})
             if path == "/api/axis_lines":
                 app.show_axis_lines(data.get("element"), data.get("frame"))
                 return self._json({"ok": True})

@@ -154,6 +154,16 @@
       </div>
       <div id="kin-dof" class="card"></div>
       <div id="kin-design" class="card"></div>
+      <div id="kin-env" class="card">
+        <div class="card-title">Operating space <span class="hint">動作領域: where the J5 axis centre can be, as in the makers' catalogues</span></div>
+        <div class="form-actions" style="margin-top:0;flex-wrap:wrap">
+          <label class="switch mini" title="drop the configurations where the robot hits itself (slower)"><input type="checkbox" id="env-col"><span></span></label><i class="hint">without self-collision</i>
+          <label class="switch mini" style="margin-left:8px" title="the region as points in the 3D view, in the arm's plane at its current J1"><input type="checkbox" id="env-show"><span></span></label><i class="hint">show in 3D</i>
+          <span style="flex:1"></span>
+          <button id="env-run" class="btn small primary">Compute</button>
+        </div>
+        <div id="env-out"></div>
+      </div>
       <div id="kin-jac" class="card"></div>
       <div id="kin-ik" class="card">
         <div class="card-title">Inverse kinematics <span class="hint">damped least squares, within the joint limits</span></div>
