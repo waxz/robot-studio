@@ -310,6 +310,12 @@ physics first; symmetry is a last, optional step):
    equal, 11 links on the plane; without a partner: Boxi (centre of mass 19 mm off the plane) and the depth cameras
    (point symmetric, not mirrored).
 
+A robot selector (as in Explore and Kinematics: "All" and one chip per robot, with its mass and its count of errors
+and warnings) filters everything in the tab: the checks run on all robots at once, the tab shows the chosen one. If the
+mirror frame is on another robot, the mirror card offers to move it to the chosen robot's root. Example world: the
+ABB IRB 1200's links all come out at 1.09 t/m³ (the ROS-Industrial masses look computed from the meshes at one
+density), and its flange link_6 at 22 t/m³ (0.137 kg in a 6 cm³ mesh: impossible).
+
 Every issue has a category (mass, torque, mirror); the tab shows count tiles (total mass, errors, warnings, the peak
 hold load), the issues with a filter per category, then the four steps, each a sortable table and a plotly chart
 (mass per link; model against estimated inertia on log axes with the 0.25-4 band; load per joint with 80 % and 100 %

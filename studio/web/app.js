@@ -370,9 +370,43 @@ function sortable(rows, keyOf, cols, rowFn, key) {   // a table whose headers so
   return h("div", { class: "scroll-table" }, h("table", { class: "t" }, h("thead", {}, h("tr", {}, ...cols.map(th))), h("tbody", {}, ...sorted.map(rowFn))));
 }
 
+// the robot the Checks tab shows ("*" = all); the checks run on every robot, the tab filters
+function checksRobot() {
+  const robots = (st().elements || []).filter((e) => e.type === "robot");
+  if (!S.checkEl || (S.checkEl !== "*" && !robots.find((r) => r.id === S.checkEl))) S.checkEl = robots.length === 1 ? robots[0].id : "*";
+  return { robots, el: S.checkEl };
+}
+
+function renderChecksRobots() {
+  const { robots, el } = checksRobot();
+  const full = st().report;
+  const count = (id) => (full ? full.issues.filter((i) => issueElement(i) === id && i.severity !== "info").length : 0);
+  $("#checks-robots").replaceChildren(
+    ...(robots.length > 1 ? [h("span", { class: "chip " + (el === "*" ? "active" : ""), onclick: () => { S.checkEl = "*"; renderChecksRobots(); renderReport(); } }, "All")] : []),
+    ...robots.map((e) => h("span", { class: "chip robot " + (el === e.id ? "active" : ""), title: full ? `${count(e.id)} errors and warnings` : "",
+      onclick: () => { S.checkEl = e.id; renderChecksRobots(); renderReport(); renderMirror(); } },
+      `${e.id} · ${e.mass.toFixed(2)} kg`, full && count(e.id) ? h("span", { class: "count warn", style: "margin-left:4px" }, count(e.id)) : null)));
+}
+
+const issueElement = (i) => i.element || (i.body !== null && i.body !== undefined && body(i.body) ? body(i.body).element : null);
+
+function filterReport(full, el) {
+  if (!full || el === "*") return full;
+  const mine = (b) => body(b) && body(b).element === el;
+  const m = full.mirror;
+  return { ...full,
+    issues: full.issues.filter((i) => issueElement(i) === el),
+    links: Object.fromEntries(Object.entries(full.links).filter(([k]) => mine(Number(k)))),
+    parts: full.parts.filter((p) => p.element === el),
+    robots: full.robots[el] ? { [el]: full.robots[el] } : {},
+    torques: (full.torques || []).filter((t) => t.element === el),
+    mirror: m && mine(m.frame) ? m : m ? { ...m, pairs: [], on_plane: [], unmatched: [], elsewhere: body(m.frame).element } : m };
+}
+
 function renderReport() {
   const box = $("#report");
-  const rep = st().report;
+  renderChecksRobots();
+  const rep = filterReport(st().report, checksRobot().el);
   $("#checks-hint").textContent = `physical properties at the current pose · gravity ${fmt((st().sim || {}).g || 9.81, 2)} m/s²`;
   if (!rep) {
     box.replaceChildren(h("div", { class: "empty" }, "Run the checks: 1 mass and density, 2 inertia, 3 the torque each joint needs to hold the current pose. Mirror symmetry is an optional last step."));
@@ -472,6 +506,12 @@ function renderReport() {
 
 function renderMirrorReport(rep) {
   const m = rep.mirror, box = $("#mirror-report");
+  if (m && m.elsewhere) {
+    const el = checksRobot().el, robot = st().elements.find((e) => e.id === el);
+    box.replaceChildren(h("div", { class: "alert info", style: "margin-top:8px" }, `The mirror frame is on ${m.elsewhere}. `,
+      robot ? h("a", { style: "cursor:pointer;font-weight:600", onclick: () => api("/api/mirror", { frame: robot.root_body, enabled: true }) }, `Use ${el}'s root (${body(robot.root_body).short}) and run again`) : null));
+    return;
+  }
   if (!m) { box.replaceChildren(...(st().mirror && st().mirror.enabled ? [h("div", { class: "hint", style: "margin-top:6px" }, "Run the checks to compare the mirror pairs.")] : [])); return; }
   const plane = { x: "y-z", y: "x-z", z: "x-y" }[m.normal];
   const out = [h("div", { class: "section" }, `${m.pairs.length} pairs`, h("span", { class: "hint" }, `${plane} plane of ${body(m.frame).short}`))];
@@ -1178,7 +1218,7 @@ function onEvent(ev) {
       kinRefreshSoon();
       break;
     case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); renderProject(); break;
-    case "mirror": s.mirror = ev.mirror; renderMirror(); if (s.report) renderMirrorReport(s.report); renderTree(); renderDetails(); break;
+    case "mirror": s.mirror = ev.mirror; renderMirror(); if (s.report) renderMirrorReport(filterReport(s.report, checksRobot().el)); renderTree(); renderDetails(); break;
     case "report": loadState(); break;
     case "sim": {
       const wasPlaying = s.sim && s.sim.playing;
