@@ -315,3 +315,32 @@ def test_lrmate_catalogue():
     free = w.contact_free("r", n, grid.tolist())
     assert len(free) == len(grid) and 0 < sum(free) <= len(free)
     assert d.envelope(21, free)["kept"] == sum(free)
+
+
+def test_joint_limit_report():
+    """Checks step 4: each joint's limits, value, effort and velocity (URDF), the contact-free range when asked;
+    issues for zero effort limits (the ROS-Industrial support packages) and a value outside the limits."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    path = WORLD / "project.yaml"
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    try:
+        app.start()
+        rep = app.run_checks("fanuc_lrmate200id")
+        rows = {(r["element"], r["name"]): r for r in rep["joints"]}
+        j1 = rows[("fanuc_lrmate200id", "joint_1")]
+        assert np.degrees(j1["range"]) == pytest.approx([-170, 170]) and j1["velocity"] == pytest.approx(np.radians(450))
+        assert j1["free"] and j1["usable"] == pytest.approx(1.0)  # the catalogue's 340 degrees, all free
+        assert "free" not in rows[("ur5e", "shoulder_pan_joint")]  # only the robot asked for
+        assert rows[("ur5e", "elbow_joint")]["effort"] == 150
+        limits = [i for i in rep["issues"] if i["category"] == "limits"]
+        assert any("joint_2: effort limit 0" in i["message"] and i["element"] == "fanuc_lrmate200id" for i in limits)
+        app.q[("ur5e", "elbow_joint")] = 4.0  # outside -180..180 degrees
+        rep = app.run_checks()
+        assert any(i["severity"] == "error" and "elbow_joint: at" in i["message"] for i in rep["issues"])
+    finally:
+        app.close()

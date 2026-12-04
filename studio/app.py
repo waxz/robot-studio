@@ -112,10 +112,18 @@ def _jsonable(x):
     return x
 
 
-def _urdf_efforts(payload: dict) -> dict:
-    """{element: {joint: effort limit}} from each robot's (prepared) URDF: the static torque check compares with them
-    when the simulator does not report limits itself (Isaac)."""
+def _urdf_joints(payload: dict) -> dict:
+    """{element: {joint: {"type", "lower", "upper", "effort", "velocity", "soft_lower", "soft_upper", "mimic"}}} from
+    each robot's (prepared) URDF: limits as written in the file, for the joint-limit check and the torque check
+    (efforts, when the simulator does not report them: Isaac)."""
     import xml.etree.ElementTree as ET
+
+    def num(el, key):
+        try:
+            v = el.get(key) if el is not None else None
+            return float(v) if v not in (None, "") else None
+        except ValueError:
+            return None
 
     out: dict = {}
     for el in payload.get("elements", []):
@@ -126,13 +134,18 @@ def _urdf_efforts(payload: dict) -> dict:
         except (OSError, ET.ParseError):
             continue
         for j in root.iter("joint"):
-            lim = j.find("limit")
-            if lim is not None and lim.get("effort") not in (None, ""):
-                try:
-                    out.setdefault(el["id"], {})[j.get("name")] = float(lim.get("effort"))
-                except ValueError:
-                    pass
+            lim, safe = j.find("limit"), j.find("safety_controller")
+            out.setdefault(el["id"], {})[j.get("name")] = {
+                "type": j.get("type"), "lower": num(lim, "lower"), "upper": num(lim, "upper"),
+                "effort": num(lim, "effort"), "velocity": num(lim, "velocity"),
+                "soft_lower": num(safe, "soft_lower_limit"), "soft_upper": num(safe, "soft_upper_limit"),
+                "mimic": j.find("mimic") is not None}
     return out
+
+
+def _urdf_efforts(payload: dict) -> dict:
+    return {e: {n: j["effort"] for n, j in js.items() if j["effort"] is not None}
+            for e, js in _urdf_joints(payload).items()}
 
 
 class StudioApp:
@@ -165,6 +178,7 @@ class StudioApp:
         self.report: dict | None = None
         self.mirror: dict = {}
         self.efforts: dict = {}
+        self.joint_specs: dict = {}
         self._assets: dict[str, str] = {}
         self._kin: dict = {}
         self.ik_target: dict | None = None
@@ -270,6 +284,7 @@ class StudioApp:
         enabled = bool(self.mirror.get("enabled"))  # optional: stays as the user set it
         self.mirror = {"frame": self.scene["elements"][robots[0]]["root_body"], "normal": "y",
                        "tolerance": 0.025, "enabled": enabled} if robots else {}
+        self.joint_specs = _urdf_joints(payload)
         self.efforts = _urdf_efforts(payload)
         self._assets = {el["id"]: el["asset"] for el in payload["elements"] if el["type"] == "robot"}
         self._kin = {}
@@ -1280,13 +1295,83 @@ class StudioApp:
             self.mirror["tolerance"] = float(tolerance)
         self.emit("mirror", mirror=self.mirror)
 
-    def run_checks(self) -> dict:
+    def run_checks(self, free_ranges: str | None = None) -> dict:
+        """The physical-property checks (worker) and the joint limits (here). free_ranges: an element whose joints'
+        contact-free ranges are measured too (a sweep per joint: a few seconds for a legged robot)."""
         mirror = {k: v for k, v in self.mirror.items() if k != "enabled"} if self.mirror.get("enabled") else None
         self.report = self.worker.request({"op": "inspect", "mirror": mirror, "gravity": self.sim["g"],
                                            "efforts": self.efforts})["report"]
         self.report["links"] = {int(k): v for k, v in self.report["links"].items()}
+        rows, issues = self._joint_limits(free_ranges)
+        self.report["joints"] = rows
+        self.report["issues"] += issues
+        order = {"error": 0, "warning": 1, "info": 2}
+        self.report["issues"].sort(key=lambda i: order[i["severity"]])
         self.emit("report")
         return self.report
+
+    def _joint_limits(self, free_for: str | None) -> tuple[list[dict], list[dict]]:
+        """Each moving joint: its limits as the scene has them and as the URDF writes them, the current value and its
+        margin, effort and velocity limits, soft limits; optionally the contact-free range at the current pose."""
+        rows, issues = [], []
+
+        def issue(sev, el, body, msg):
+            issues.append({"severity": sev, "message": msg, "element": el, "body": body, "category": "limits"})
+
+        for (eid, name), j in self.joint_info.items():
+            spec = self.joint_specs.get(eid, {}).get(name, {})
+            rng = j.get("range")
+            value = self.q.get((eid, name), j.get("value"))
+            row = {"element": eid, "name": name, "type": j["type"], "urdf_type": spec.get("type"), "body": j["body"],
+                   "range": rng, "value": value, "effort": spec.get("effort"), "velocity": spec.get("velocity"),
+                   "soft": [spec.get("soft_lower"), spec.get("soft_upper")]
+                   if spec.get("soft_lower") is not None or spec.get("soft_upper") is not None else None}
+            hinge = j["type"] == "hinge"
+            unit = (lambda v: f"{np.degrees(v):.1f}°") if hinge else (lambda v: f"{1000 * v:.1f} mm")
+            if rng is None:
+                kind = spec.get("type")
+                if kind in ("revolute", "prismatic"):
+                    issue("error", eid, j["body"], f"{name}: {kind} joint without limits")
+                else:
+                    issue("info", eid, j["body"], f"{name}: no limits ({kind or 'continuous'}): turns freely")
+            else:
+                lo, hi = rng
+                span = hi - lo
+                row["span"] = span
+                if span <= 0:
+                    issue("error", eid, j["body"], f"{name}: lower limit {unit(lo)} is not below upper {unit(hi)}")
+                elif value is not None:
+                    if value < lo - 1e-9 or value > hi + 1e-9:
+                        issue("error", eid, j["body"], f"{name}: at {unit(value)}, outside its limits {unit(lo)} … {unit(hi)}")
+                    margin = min(value - lo, hi - value)
+                    row["margin"] = margin / span
+                    if 0 <= margin < 0.02 * span:
+                        issue("info", eid, j["body"], f"{name}: at its limit ({unit(value)})")
+                if hinge and span > 2 * np.pi + 1e-6:
+                    issue("info", eid, j["body"], f"{name}: range {np.degrees(span):.0f}° is more than a turn "
+                                                  f"(multi-turn joint: one pose, several angles)")
+                soft = row["soft"]
+                if soft and ((soft[0] is not None and soft[0] < lo - 1e-9) or (soft[1] is not None and soft[1] > hi + 1e-9)):
+                    issue("warning", eid, j["body"], f"{name}: soft limits outside the hard limits")
+            if not spec.get("mimic"):
+                if row["effort"] is not None and row["effort"] <= 0:
+                    issue("warning", eid, j["body"], f"{name}: effort limit {row['effort']:g}: a simulator gives it no force")
+                if row["velocity"] is not None and row["velocity"] <= 0:
+                    issue("warning", eid, j["body"], f"{name}: velocity limit {row['velocity']:g}: cannot move")
+            if free_for == eid and rng is not None and self.can_collide:
+                f = self.worker.request({"op": "free_range", "element": eid, "joint": name}, timeout=300)
+                row["free"] = [f["lo"], f["hi"]]
+                row["blocked"] = [f.get("blocked_lo") or [], f.get("blocked_hi") or []]
+                usable = (f["hi"] - f["lo"]) / (rng[1] - rng[0]) if rng[1] > rng[0] else 1.0
+                row["usable"] = usable
+                if usable < 0.999:
+                    who = "; ".join(" ↔ ".join(x.split("/")[-1] for x in pr) for pr in
+                                    (row["blocked"][0][:1] + row["blocked"][1][:1]))
+                    issue("info" if usable > 0.5 else "warning", eid, j["body"],
+                          f"{name}: contact-free {unit(f['lo'])} … {unit(f['hi'])} of {unit(rng[0])} … {unit(rng[1])} "
+                          f"({100 * usable:.0f} %) at this pose" + (f" ({who})" if who else ""))
+            rows.append(row)
+        return rows, issues
 
     # ---- state for the web panel -------------------------------------------------------------------------------------
     def state(self) -> dict:

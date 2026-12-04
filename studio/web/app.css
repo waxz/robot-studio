@@ -296,3 +296,13 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .lib-item .u { font-size: 10.5px; color: var(--ok); }
 .drag-mode { display: flex; align-items: center; gap: 6px; margin: 6px 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .drag-mode.on { border-color: var(--sel-line); background: var(--sel); }
+
+/* ---- shared robot bar, joint limits ---- */
+.robot-bar { padding: 6px 12px; border-bottom: 1px solid var(--line); background: #fafbfc; }
+.robot-bar.hidden { display: none; }
+.robot-bar .sep { color: var(--faint); margin: 0 2px; }
+.range { position: relative; height: 12px; min-width: 120px; background: #eef0f3; border-radius: 3px; }
+.range .free { position: absolute; top: 0; bottom: 0; background: #b9dfc0; border-radius: 3px; }
+.range .soft { position: absolute; top: 3px; bottom: 3px; border-left: 2px solid #e3a43b; border-right: 2px solid #e3a43b; }
+.range .now { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px; background: var(--text); border-radius: 1px; }
+.range.unl { background: repeating-linear-gradient(90deg, #eef0f3 0 6px, #f8f9fb 6px 12px); }

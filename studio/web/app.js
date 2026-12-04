@@ -101,14 +101,55 @@ function renderHeader() {
 }
 
 // ---------- explore: filters and tree ----------
+// ---------- the shared robot selector (Explore, Checks, Kinematics) ----------
+// S.robot: an element id, or "*" (all; not in Kinematics, which shows one robot). A click on a robot in the 3D view
+// selects it. Explore also lists props and generated shapes after the robots.
+function currentRobot() {
+  const els = (st() && st().elements) || [];
+  if (!S.robot || (S.robot !== "*" && !els.find((e) => e.id === S.robot))) {
+    const robots = els.filter((e) => e.type === "robot");
+    S.robot = els.length === 1 ? els[0].id : robots.length === 1 && els.length === robots.length ? robots[0].id : "*";
+  }
+  return S.robot;
+}
+
+function setRobot(id, quiet) {
+  if (id === S.robot) return;
+  S.robot = id;
+  S.element = id;
+  if (id !== "*" && K.element !== id && robotsOf().some((r) => r.id === id)) {
+    K.element = id; K.frame = null; K.target = null; K.sols = null; K.ik = null; K.design = null; K.designKey = null;
+    if (K.drag) { K.drag = false; api("/api/ik_target", { element: null }); }
+  }
+  if (quiet) return;
+  renderRobotBar(); renderAllExplore(); renderReport(); renderMirror();
+  if (S.tab === "kin") kinRefresh();
+}
+
+function renderRobotBar() {
+  const bar = $("#robot-bar");
+  const els = (st() && st().elements) || [];
+  const shown = ["explore", "checks", "kin"].includes(S.tab) && els.length;
+  bar.classList.toggle("hidden", !shown);
+  if (!shown) return;
+  const cur = currentRobot();
+  const kin = S.tab === "kin";
+  const robots = els.filter((e) => e.type === "robot"), others = els.filter((e) => e.type !== "robot");
+  const kinCur = kin ? (cur === "*" ? K.element || (robots[0] || {}).id : cur) : cur;
+  const rep = st().report;
+  const count = (id) => (rep ? rep.issues.filter((i) => issueElement(i) === id && i.severity !== "info").length : 0);
+  const chip = (e) => h("span", { class: "chip robot " + (kinCur === e.id ? "active" : ""), title: rep && e.type === "robot" ? `${count(e.id)} errors and warnings in the checks` : e.type,
+    onclick: () => setRobot(e.id) }, e.type === "robot" || e.dynamic ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · static`,
+    rep && count(e.id) ? h("span", { class: "count warn", style: "margin-left:4px" }, count(e.id)) : null);
+  bar.replaceChildren(
+    ...(!kin && els.length > 1 ? [h("span", { class: "chip " + (cur === "*" ? "active" : ""), onclick: () => setRobot("*") }, "All")] : []),
+    ...robots.map(chip),
+    ...(S.tab === "explore" && others.length ? [h("span", { class: "sep" }, "|"), ...others.map(chip)] : []));
+}
+
 function renderFilters() {
-  const els = st().elements || [];
-  if (!S.element || (S.element !== "*" && !els.find((e) => e.id === S.element))) S.element = els.length === 1 ? els[0].id : "*";
-  const chips = $("#element-chips");
-  chips.replaceChildren(
-    ...(els.length > 1 ? [h("span", { class: "chip " + (S.element === "*" ? "active" : ""), onclick: () => { S.element = "*"; renderAllExplore(); } }, "All")] : []),
-    ...els.map((e) => h("span", { class: "chip robot " + (S.element === e.id ? "active" : ""), onclick: () => { S.element = e.id; renderAllExplore(); } },
-      e.type === "robot" || e.dynamic ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · static`)));
+  S.element = currentRobot();
+  renderRobotBar();
   $$("#type-seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === S.type));
 }
 
@@ -370,8 +411,8 @@ const MATERIALS = [[50, "very light: hollow or mass missing"], [500, "foam, or a
   [5500, "titanium / mixed"], [9500, "steel, copper"], [20000, "tungsten"], [Infinity, "impossible"]];
 const material = (d) => MATERIALS.find(([lim]) => d < lim)[1];
 const densityPill = (d) => pill(d >= 1000 ? `${(d / 1000).toFixed(2)} t/m³` : `${d.toFixed(0)} kg/m³`, d > 20000 ? "bad" : d < 50 ? "mid" : "neutral");
-const stepHead = (n, title, hint) => h("div", { class: "step-head" }, h("span", { class: "step-n" }, n), h("span", { class: "step-title" }, title), hint ? h("span", { class: "hint" }, hint) : null);
-const CATS = { mass: "Mass & inertia", torque: "Torques", mirror: "Mirror" };
+const stepHead = (n, title, hint) => h("div", { class: "step-head", id: `step-${n}` }, h("span", { class: "step-n" }, n), h("span", { class: "step-title" }, title), hint ? h("span", { class: "hint" }, hint) : null);
+const CATS = { mass: "Mass & inertia", torque: "Torques", limits: "Joint limits", mirror: "Mirror" };
 
 function sortable(rows, keyOf, cols, rowFn, key) {   // a table whose headers sort it; S.sorts[key] = {col, dir}
   S.sorts = S.sorts || {};
@@ -387,20 +428,11 @@ function sortable(rows, keyOf, cols, rowFn, key) {   // a table whose headers so
 // the robot the Checks tab shows ("*" = all); the checks run on every robot, the tab filters
 function checksRobot() {
   const robots = (st().elements || []).filter((e) => e.type === "robot");
-  if (!S.checkEl || (S.checkEl !== "*" && !robots.find((r) => r.id === S.checkEl))) S.checkEl = robots.length === 1 ? robots[0].id : "*";
-  return { robots, el: S.checkEl };
+  const cur = currentRobot();
+  return { robots, el: cur === "*" || robots.some((r) => r.id === cur) ? cur : "*" };
 }
 
-function renderChecksRobots() {
-  const { robots, el } = checksRobot();
-  const full = st().report;
-  const count = (id) => (full ? full.issues.filter((i) => issueElement(i) === id && i.severity !== "info").length : 0);
-  $("#checks-robots").replaceChildren(
-    ...(robots.length > 1 ? [h("span", { class: "chip " + (el === "*" ? "active" : ""), onclick: () => { S.checkEl = "*"; renderChecksRobots(); renderReport(); } }, "All")] : []),
-    ...robots.map((e) => h("span", { class: "chip robot " + (el === e.id ? "active" : ""), title: full ? `${count(e.id)} errors and warnings` : "",
-      onclick: () => { S.checkEl = e.id; renderChecksRobots(); renderReport(); renderMirror(); } },
-      `${e.id} · ${e.mass.toFixed(2)} kg`, full && count(e.id) ? h("span", { class: "count warn", style: "margin-left:4px" }, count(e.id)) : null)));
-}
+function renderChecksRobots() { renderRobotBar(); }
 
 const issueElement = (i) => i.element || (i.body !== null && i.body !== undefined && body(i.body) ? body(i.body).element : null);
 
@@ -414,6 +446,7 @@ function filterReport(full, el) {
     parts: full.parts.filter((p) => p.element === el),
     robots: full.robots[el] ? { [el]: full.robots[el] } : {},
     torques: (full.torques || []).filter((t) => t.element === el),
+    joints: (full.joints || []).filter((j) => j.element === el),
     mirror: m && mine(m.frame) ? m : m ? { ...m, pairs: [], on_plane: [], unmatched: [], elsewhere: body(m.frame).element } : m };
 }
 
@@ -510,9 +543,36 @@ function renderReport() {
       }, "torque"));
     out.push(h("div", { class: "chart", id: "chart-torque" }));
   }
+  // 4 joint limits
+  const jl = rep.joints || [];
+  out.push(stepHead(4, "Joint limits", jl.some((j) => j.free) ? "with contact-free ranges at this pose" : "switch on “contact-free ranges” to measure them"));
+  out.push(h("div", { class: "note" }, "Each moving joint: its limits (the bar), the current value (black), the contact-free part at this pose (green, when measured: a sweep to each limit, the other joints held), soft limits (amber, from the URDF's safety controller), the effort and velocity limits from the URDF."));
+  if (jl.length) {
+    const fj = (j, v) => (v === null || v === undefined ? "–" : j.type === "hinge" ? `${(v * 180 / Math.PI).toFixed(1)}°` : `${(1000 * v).toFixed(1)} mm`);
+    const bar = (j) => {
+      if (!j.range) return h("div", { class: "range unl", title: "no limits" });
+      const [lo, hi] = j.range, span = hi - lo || 1, pct = (v) => `${(100 * (v - lo) / span).toFixed(2)}%`;
+      return h("div", { class: "range", title: `${fj(j, lo)} … ${fj(j, hi)}` },
+        j.free ? h("div", { class: "free", style: `left:${pct(j.free[0])};width:${(100 * (j.free[1] - j.free[0]) / span).toFixed(2)}%` }) : null,
+        j.soft ? h("div", { class: "soft", style: `left:${pct(j.soft[0] ?? lo)};width:${(100 * ((j.soft[1] ?? hi) - (j.soft[0] ?? lo)) / span).toFixed(2)}%` }) : null,
+        j.value !== null && j.value !== undefined ? h("div", { class: "now", style: `left:${pct(Math.min(Math.max(j.value, lo), hi))}` }) : null);
+    };
+    out.push(sortable(jl, { joint: (j) => j.name, span: (j) => j.span ?? 1e9, margin: (j) => j.margin ?? 1, usable: (j) => j.usable ?? 2 },
+      [{ label: "joint", col: "joint" }, { label: "limits", col: "span" }, { label: "now", col: "margin", cls: "r" },
+       { label: "free", col: "usable", cls: "r" }, { label: "effort", col: null, cls: "r" }, { label: "velocity", col: null, cls: "r" }],
+      (j) => h("tr", { onclick: () => select(selJoint(j.element, j.name)), style: "cursor:pointer" },
+        h("td", {}, j.name, h("div", { class: "hint" }, j.urdf_type || j.type)),
+        h("td", {}, bar(j), h("div", { class: "hint mono", style: "display:flex;justify-content:space-between" },
+          h("span", {}, j.range ? fj(j, j.range[0]) : "no limits"), h("span", {}, j.range ? fj(j, j.range[1]) : ""))),
+        h("td", { class: "r mono" }, fj(j, j.value)),
+        h("td", { class: "r mono" }, j.usable !== undefined ? `${Math.round(100 * j.usable)}%` : "–"),
+        h("td", { class: "r mono" }, j.effort === null || j.effort === undefined ? "–" : j.effort.toFixed(j.effort < 10 ? 1 : 0)),
+        h("td", { class: "r mono" }, j.velocity === null || j.velocity === undefined ? "–" : `${(j.type === "hinge" ? j.velocity * 180 / Math.PI : 1000 * j.velocity).toFixed(0)}${j.type === "hinge" ? "°/s" : " mm/s"}`)), "limits"));
+  } else out.push(h("div", { class: "hint" }, "no moving joints"));
+
   box.replaceChildren(...out);
 
-  // 4 mirror (its own card, after the steps)
+  // 5 mirror (its own card, after the steps)
   renderMirrorReport(rep);
   drawCharts(rep, links, torques);
   if (S.tab === "checks") resizeCharts();
@@ -827,6 +887,8 @@ function kinRefreshSoon(ms = 150) {      // joint values change often: one reque
 async function kinRefresh() {
   const robots = robotsOf();
   if (!robots.length) { K.result = null; renderKin(); return; }
+  const cur = currentRobot();
+  if (cur !== "*" && robots.some((r) => r.id === cur) && K.element !== cur) { K.element = cur; K.frame = null; }
   if (!K.element || !robots.find((r) => r.id === K.element)) { K.element = robots[0].id; K.frame = null; }
   if (!K.frame) {   // first call: ask with the root link to learn the tips, then pick the first tip
     const root = body(robots.find((r) => r.id === K.element).root_body).name.split("/").slice(1).join("/");
@@ -847,8 +909,7 @@ async function kinRefresh() {
 
 function renderKin() {
   const robots = robotsOf();
-  $("#kin-robots").replaceChildren(...robots.map((e) => h("span", { class: "chip robot " + (K.element === e.id ? "active" : ""),
-    onclick: () => { if (K.element !== e.id) { K.element = e.id; K.frame = null; K.target = null; K.sols = null; kinRefresh(); } } }, e.id)));
+  renderRobotBar();
   const res = K.result;
   const sel = $("#kin-frame");
   if (res && !res.error) {
@@ -1133,7 +1194,7 @@ async function switchTo(path) {
   closeSwitcher();
   toast("info", "Opening…");
   const r = await api("/api/open", { path });
-  if (r.ok) { K.element = null; K.frame = null; K.target = null; K.sols = null; K.result = null; K.design = null; K.designKey = null; S.element = null; S.collapsed.clear(); }
+  if (r.ok) { K.element = null; K.frame = null; K.target = null; K.sols = null; K.result = null; K.design = null; K.designKey = null; S.element = null; S.robot = null; S.collapsed.clear(); }
 }
 
 async function createProject() {
@@ -1285,7 +1346,8 @@ function onEvent(ev) {
       s.selection = ev.selection; S.editId = null;
       const sel = ev.selection;      // the explorer's element filter follows the selection
       const eid = !sel ? null : sel.kind === "link" ? (body(sel.body) || {}).element : sel.element;
-      if (eid && S.element !== "*" && S.element !== eid && (s.elements || []).some((x) => x.id === eid)) { S.element = eid; renderFilters(); }
+      // the robot selector follows (a click on a robot in the 3D view picks it); Explore's "All" stays all
+      if (eid && eid !== S.robot && !(S.robot === "*" && S.tab === "explore") && (s.elements || []).some((x) => x.id === eid)) setRobot(eid);
       renderTree(); renderDetails(); renderProject(); break;
     }
     case "joints":
@@ -1331,6 +1393,7 @@ function wire() {
     $$(".tabpane").forEach((p) => p.classList.toggle("active", p.id === "tab-" + t.dataset.tab));
     S.tab = t.dataset.tab;
     if (S.tab === "checks") resizeCharts();
+    renderRobotBar();
     if (S.tab === "kin") kinRefresh();
   }));
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
@@ -1339,7 +1402,10 @@ function wire() {
   $("#btn-reload").addEventListener("click", async (e) => { e.target.disabled = true; await api("/api/reload", {}); e.target.disabled = false; });
   $("#btn-checks").addEventListener("click", async (e) => {
     const b = e.target; b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Checking…");
-    await api("/api/checks", {}); b.disabled = false; b.textContent = "Run checks";
+    const el = checksRobot().el, robots = checksRobot().robots;
+    const free = $("#checks-free").checked ? (el !== "*" ? el : robots.length === 1 ? robots[0].id : null) : null;
+    if ($("#checks-free").checked && !free) toast("info", "Contact-free ranges: select one robot");
+    await api("/api/checks", { free_ranges: free }); b.disabled = false; b.textContent = "Run checks";
   });
   $$("#mirror-normal button").forEach((b) => b.addEventListener("click", () => api("/api/mirror", { normal: b.dataset.n })));
   $("#mirror-on").addEventListener("change", (e) => api("/api/mirror", { enabled: e.target.checked }));

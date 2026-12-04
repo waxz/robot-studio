@@ -56,10 +56,11 @@
       <button data-tab="kin" class="tab">Kinematics</button>
       <button data-tab="scene" class="tab">Scene</button>
     </nav>
+    <div id="robot-bar" class="chips robot-bar" title="the robot the tabs show; or click a robot in the 3D view"></div>
 
     <section id="tab-explore" class="tabpane active">
       <div class="filters">
-        <div id="element-chips" class="chips"></div>
+
         <div class="filter-row">
           <div id="type-seg" class="seg">
             <button data-type="all" class="active">All</button>
@@ -113,14 +114,15 @@
     </section>
 
     <section id="tab-checks" class="tabpane">
-      <div id="checks-robots" class="chips" style="margin-bottom:8px"></div>
+
       <div class="run-row">
         <button id="btn-checks" class="btn primary">Run checks</button>
+        <label class="switch mini" title="also measure each joint's contact-free range at this pose (the selected robot; a sweep per joint)"><input type="checkbox" id="checks-free"><span></span></label><i class="hint">contact-free ranges</i>
         <span id="checks-hint" class="hint">physical properties at the current pose</span>
       </div>
       <div id="report" class="report"></div>
       <div id="mirror-card" class="card step-card">
-        <div class="card-title step-title"><span class="step-n">4</span> Mirror symmetry <span class="hint">optional · last step</span>
+        <div class="card-title step-title"><span class="step-n">5</span> Mirror symmetry <span class="hint">optional · last step</span>
           <label class="switch mini" style="margin-left:auto" title="pair links across a plane and compare them">
             <input type="checkbox" id="mirror-on"><span></span>check</label></div>
         <div id="mirror-body">
@@ -145,7 +147,7 @@
     <section id="tab-kin" class="tabpane">
       <div class="card">
         <div class="card-title">Robot and frame <span class="hint">Pinocchio · root link held where the scene has it</span></div>
-        <div id="kin-robots" class="chips" style="margin-bottom:6px"></div>
+
         <div class="form">
           <label>frame</label>
           <span class="xyz"><select id="kin-frame" style="flex:1;min-width:0"></select>

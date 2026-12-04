@@ -315,7 +315,15 @@ physics first; symmetry is a last, optional step):
    agree with MuJoCo's to 3 decimals; UR5e arm stretched horizontally: shoulder lift 59.8 N·m (40 % of 150 N·m).
    Limit: a standing legged robot is supported at its feet, not its base (the legs then carry the body: a later
    "supported at the feet" mode).
-4. **Mirror symmetry (optional, off by default).** For robots built symmetric: a plane through a frame (any link:
+4. **Joint limits.** Each moving joint: its limits (a bar), the current value and its margin, the contact-free
+   range at this pose when asked ("contact-free ranges": a sweep to each limit, other joints held, for the selected
+   robot), soft limits (the URDF's safety controller), effort and velocity limits from the URDF. Issues: a revolute
+   or prismatic joint without limits, lower not below upper, the value outside the limits or at one, a range over a
+   turn, soft limits outside the hard ones, effort or velocity 0, a contact-free range under the limits. FANUC LR
+   Mate 200iD's URDF against its catalogue: J1 340, J2 245, J4 380, J5 250, J6 720 degrees and every velocity
+   (450, 380, 520, 550, 545, 1000 degrees/s) equal; J3 275 against 420 (FANUC measures J3 from the horizontal);
+   every effort 0 (the ROS-Industrial support packages have none).
+5. **Mirror symmetry (optional, off by default).** For robots built symmetric: a plane through a frame (any link:
    "Use as mirror frame" also switches the check on) and the plane's normal axis, with a tolerance. Links are paired
    geometrically, not by name: a link's centre of mass, mirrored, must land within the tolerance of its partner's.
    Pairs are compared on mass (2 %), principal moments (5 %) and the mirrored centre of mass (5 mm); links on the
@@ -323,7 +331,10 @@ physics first; symmetry is a last, optional step):
    equal, 11 links on the plane; without a partner: Boxi (centre of mass 19 mm off the plane) and the depth cameras
    (point symmetric, not mirrored).
 
-A robot selector (as in Explore and Kinematics: "All" and one chip per robot, with its mass and its count of errors
+The robot selector is shared by Explore, Checks and Kinematics (one bar under the tabs; Kinematics has no "All";
+Explore also lists props and generated shapes): choosing a robot in one tab chooses it in all, and a click on a robot
+in the 3D view selects it (Explore's "All" stays all). Each chip: the robot's mass and its count of errors and
+warnings from the last checks. (Before: one robot selector per tab, with its mass and its count of errors
 and warnings) filters everything in the tab: the checks run on all robots at once, the tab shows the chosen one. If the
 mirror frame is on another robot, the mirror card offers to move it to the chosen robot's root. Example world: the
 ABB IRB 1200's links all come out at 1.09 t/m³ (the ROS-Industrial masses look computed from the meshes at one
