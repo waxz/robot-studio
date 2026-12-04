@@ -15,8 +15,8 @@
   <aside id="panel">
     <header class="topbar">
       <div class="brand"><span class="logo">◆</span> Robot Studio</div>
-      <div class="project">
-        <div id="project-name" class="project-name">…</div>
+      <div class="project" id="project-switch" title="switch project (projects in the workspace)">
+        <div class="project-name"><span id="project-name">…</span> <span class="caret">▾</span></div>
         <div id="project-meta" class="project-meta"></div>
       </div>
       <div class="top-actions">
@@ -24,6 +24,20 @@
         <button id="btn-reload" class="btn ghost" title="re-read the project file and rebuild">Reload</button>
       </div>
     </header>
+    <div id="switcher" class="switcher hidden">
+      <div class="sw-head">
+        <input id="sw-search" class="search" type="search" placeholder="Search projects…" spellcheck="false">
+        <button id="sw-close" class="btn small ghost" title="close (Esc)">✕</button>
+      </div>
+      <div id="sw-list" class="sw-list"></div>
+      <div class="sw-new">
+        <span class="hint">New project</span>
+        <input id="sw-new-name" class="text" type="text" placeholder="name" spellcheck="false">
+        <select id="sw-new-ws"></select>
+        <span id="sw-new-sim" class="seg small"><button data-sim="builtin" class="active">Built-in</button><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
+        <button id="sw-new-go" class="btn small primary">Create</button>
+      </div>
+    </div>
     <div class="simbar" id="simbar">
       <button id="sim-play" class="btn small primary" title="run the physics in real time">▶ Play</button>
       <button id="sim-step" class="btn small" title="one frame of physics">⏭ Step</button>
@@ -68,7 +82,7 @@
           <span style="flex:1"></span>
           <button id="btn-save" class="btn small primary" title="write the project file (Ctrl+S)">Save</button>
           <button id="btn-saveas" class="btn small" title="save to another file">Save as…</button>
-          <button id="btn-open" class="btn small" title="open another project file">Open…</button>
+          <button id="btn-open" class="btn small" title="another project of the workspace">Open…</button>
         </div>
         <div id="file-path-row" class="file-row hidden">
           <input id="file-path" class="text" type="text" placeholder="path to project.yaml or its folder" spellcheck="false">

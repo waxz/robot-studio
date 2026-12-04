@@ -64,7 +64,10 @@ def main() -> int:
     project = load_project(path)
     if args.simulator:
         project = project.model_copy(update={"simulator": args.simulator})
-    app = StudioApp(cfg, project, path, host="127.0.0.1", port=_free_port(), verbose=False)  # internal
+    from studio.workspace import resolve
+
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=_free_port(), verbose=False,  # internal
+                    workspaces=resolve(path).workspaces)
     web = StudioWeb(app, "127.0.0.1", _free_port())  # one port: page, API and the 3D view under /viser/
     web.start()
     app.start()

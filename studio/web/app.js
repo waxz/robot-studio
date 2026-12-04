@@ -1020,6 +1020,76 @@ function wireDesign() {
   $("#kin-compare-run").addEventListener("click", runCompare);
 }
 
+// ---------- project switcher (workspaces) ----------
+const SW = { data: null, sim: "builtin" };
+const ago = (t) => { const s = Date.now() / 1000 - t; return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+
+async function openSwitcher() {
+  $("#switcher").classList.remove("hidden");
+  $("#sw-search").value = ""; $("#sw-search").focus();
+  $("#sw-list").replaceChildren(h("div", { class: "empty" }, "Scanning the workspace…"));
+  SW.data = await api("/api/projects");
+  $("#sw-new-ws").replaceChildren(...SW.data.workspaces.map((w) => h("option", { value: w }, w)));
+  $("#sw-new-ws").classList.toggle("hidden", SW.data.workspaces.length < 2);
+  renderSwitcher();
+}
+const closeSwitcher = () => $("#switcher").classList.add("hidden");
+
+function renderSwitcher() {
+  const d = SW.data;
+  if (!d) return;
+  if (!d.workspaces.length) { $("#sw-list").replaceChildren(h("div", { class: "empty" }, "No workspace: start the studio on a folder (studio serve WORKSPACE) to switch projects here.")); return; }
+  const text = $("#sw-search").value.trim().toLowerCase();
+  const out = [];
+  for (const w of d.workspaces) {
+    const mine = d.projects.filter((p) => p.workspace === w && (!text || `${p.name} ${p.rel}`.toLowerCase().includes(text)));
+    out.push(h("div", { class: "sw-ws" }, `${w} · ${mine.length}`));
+    if (!mine.length) out.push(h("div", { class: "hint", style: "padding:4px 12px" }, text ? "no match" : "no projects yet: create one below"));
+    for (const p of mine) {
+      out.push(h("div", { class: "sw-item " + (p.path === d.current ? "current" : "") + (p.error ? " bad" : ""), title: p.error || p.path, onclick: () => switchTo(p.path) },
+        h("span", { class: "n" }, p.name), h("span", { class: "m" }, p.error ? "cannot read" : `${p.simulator} · ${p.robots} robot${p.robots === 1 ? "" : "s"}`, h("br"), ago(p.modified)),
+        h("span", { class: "r" }, p.rel === "." ? "(workspace root)" : p.rel)));
+    }
+  }
+  $("#sw-list").replaceChildren(...out);
+}
+
+function discardOk() {
+  return !(st().project && st().project.dirty) || confirm(`“${st().project.name}” has unsaved changes. Discard them?`);
+}
+
+async function switchTo(path) {
+  if (SW.data && path === SW.data.current) { closeSwitcher(); return; }
+  if (!discardOk()) return;
+  closeSwitcher();
+  toast("info", "Opening…");
+  const r = await api("/api/open", { path });
+  if (r.ok) { K.element = null; K.frame = null; K.target = null; K.sols = null; K.result = null; K.design = null; K.designKey = null; S.element = null; S.collapsed.clear(); }
+}
+
+async function createProject() {
+  const name = $("#sw-new-name").value.trim();
+  if (!name) { $("#sw-new-name").focus(); return; }
+  if (!discardOk()) return;
+  const r = await api("/api/new", { name, workspace: $("#sw-new-ws").value || null, simulator: SW.sim });
+  if (r.ok) { closeSwitcher(); $("#sw-new-name").value = ""; toast("info", `Created ${r.path}`); }
+}
+
+function wireSwitcher() {
+  $("#project-switch").addEventListener("click", () => ($("#switcher").classList.contains("hidden") ? openSwitcher() : closeSwitcher()));
+  $("#sw-close").addEventListener("click", closeSwitcher);
+  $("#sw-search").addEventListener("input", renderSwitcher);
+  $("#sw-search").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSwitcher();
+    if (e.key === "Enter") { const first = $("#sw-list .sw-item:not(.current)"); if (first) first.click(); }
+  });
+  $$("#sw-new-sim button").forEach((b) => b.addEventListener("click", () => { SW.sim = b.dataset.sim; $$("#sw-new-sim button").forEach((x) => x.classList.toggle("active", x === b)); }));
+  $("#sw-new-go").addEventListener("click", createProject);
+  $("#sw-new-name").addEventListener("keydown", (e) => { if (e.key === "Enter") createProject(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSwitcher(); });
+  window.addEventListener("beforeunload", (e) => { if (st() && st().project && st().project.dirty) { e.preventDefault(); e.returnValue = ""; } });
+}
+
 // ---------- toasts ----------
 function toast(kind, text, onclick) {
   const t = h("div", { class: `toast ${kind}`, onclick: () => { if (onclick) onclick(); t.remove(); } }, text);
@@ -1122,6 +1192,7 @@ function wire() {
   for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
     $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
   wireKin();
+  wireSwitcher();
   wireDesign();
   // project tab
   $("#btn-undo").addEventListener("click", () => api("/api/undo", {}));
@@ -1131,7 +1202,7 @@ function wire() {
     const r = await api("/api/save", {}); if (r.ok) toast("info", `Saved ${r.path}`);
   });
   $("#btn-saveas").addEventListener("click", () => filePrompt("saveas"));
-  $("#btn-open").addEventListener("click", () => filePrompt("open"));
+  $("#btn-open").addEventListener("click", openSwitcher);  // the workspace's projects
   $("#file-go").addEventListener("click", fileGo);
   $("#file-path").addEventListener("keydown", (e) => { if (e.key === "Enter") fileGo(); if (e.key === "Escape") $("#file-path-row").classList.add("hidden"); });
   $("#file-cancel").addEventListener("click", () => $("#file-path-row").classList.add("hidden"));

@@ -37,12 +37,19 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 `studio doctor` exits with 1 if any check fails. The version and install rules are in
 `studio/doctor/rules/default.yaml`; use `--rules` to try another file.
 
-## View a robot (M1)
+## Run the studio on a workspace
 
 ```bash
-~/.venv-studio/bin/studio serve examples/anymal_d            # ANYmal D + Boxi, URDF and meshes included
-~/.venv-studio/bin/studio serve --robot path/to/robot.urdf   # one robot on a ground plane, no project
+~/.venv-studio/bin/studio serve examples                      # a workspace: switch between its projects in the UI
+~/.venv-studio/bin/studio serve examples --project industrial_arms
+~/.venv-studio/bin/studio serve examples/anymal_d             # a project; its parent folder is the workspace
+~/.venv-studio/bin/studio serve                               # the workspaces in studio.toml ([server] workspaces)
+~/.venv-studio/bin/studio projects examples                   # list the projects
+~/.venv-studio/bin/studio serve --robot path/to/robot.urdf    # one robot on a ground plane, no project
 ```
+
+Click the project name in the top bar to switch project or create a new one in the workspace. The studio reopens the
+project you used last in that workspace.
 
 Open http://127.0.0.1:8090: the 3D view on the left, the studio panel (explorer, details, checks, scene, physics) on
 the right. One port: the 3D view is served under /viser/ (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`).

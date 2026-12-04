@@ -1,0 +1,128 @@
+"""Workspaces: scanning for projects, what `studio serve TARGET` opens, remembering the last project, creating
+projects, and the app keeping opens and saves inside the workspaces."""
+
+import json
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from studio import workspace as wsmod
+from studio.project import GroundElement, Project, save_project
+from studio.workspace import inside, new_project, remember, remembered, resolve, scan, slug
+
+ASSETS = Path(__file__).parent / "assets"
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    monkeypatch.setattr(wsmod, "LAST", tmp_path / "cache" / "last_projects.json")
+    root = tmp_path / "ws"
+    for rel, name in (("alpha", "Alpha"), ("group/beta", "Beta")):
+        (root / rel).mkdir(parents=True)
+        save_project(Project(name=name, elements=[GroundElement(id="ground")]), root / rel / "project.yaml")
+    (root / "broken").mkdir()
+    (root / "broken" / "project.yaml").write_text("name: [unclosed")
+    (root / "alpha" / "meshes" / "deep").mkdir(parents=True)  # skipped folders
+    (root / "alpha" / "meshes" / "deep" / "project.yaml").write_text("name: hidden")
+    (root / ".hidden").mkdir()
+    (root / ".hidden" / "project.yaml").write_text("name: hidden")
+    (root / "a" / "b" / "c" / "d").mkdir(parents=True)  # too deep
+    (root / "a" / "b" / "c" / "d" / "project.yaml").write_text("name: deep")
+    return root
+
+
+def test_scan(ws):
+    found = scan([ws])
+    assert [p["rel"] for p in found] == ["alpha", "broken", "group/beta"]
+    by = {p["rel"]: p for p in found}
+    assert by["alpha"]["name"] == "Alpha" and by["alpha"]["simulator"] == "builtin" and by["alpha"]["elements"] == 1
+    assert by["broken"]["error"]  # listed, with the reason
+    assert scan([ws / "missing"]) == []
+
+
+def test_resolve(ws):
+    t = resolve(ws)
+    assert t.workspaces == [ws.resolve()] and t.project is None
+    t = resolve(ws / "alpha")  # a project folder: its parent is the workspace
+    assert t.workspaces == [ws.resolve()] and t.project == (ws / "alpha" / "project.yaml").resolve()
+    t = resolve(ws / "group" / "beta" / "project.yaml")
+    assert t.workspaces == [(ws / "group").resolve()]
+    assert resolve(None, [str(ws), str(ws / "nope")]).workspaces == [ws.resolve()]
+    with pytest.raises(FileNotFoundError):
+        resolve(ws / "nope")
+
+
+def test_remember_and_new(ws):
+    assert remembered([ws]) is None
+    remember(ws / "group" / "beta" / "project.yaml", [ws])
+    assert remembered([ws]) == (ws / "group" / "beta" / "project.yaml").resolve()
+    assert slug("My Robot / Test!") == "my_robot_test"
+    p1 = new_project(ws, "My Robot")
+    p2 = new_project(ws, "My Robot")  # a second one does not overwrite
+    assert p1.parent.name == "my_robot" and p2.parent.name == "my_robot_1"
+    assert "My Robot" in p1.read_text()
+    assert inside(p1, [ws]) and not inside(ws.parent / "elsewhere", [ws])
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_app_switches_projects(ws):
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+    from studio.web import StudioWeb
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    first = ws / "alpha" / "project.yaml"
+    app = StudioApp(cfg, load_project(first), first, port=_free_port(), verbose=False, workspaces=[ws])
+    web = StudioWeb(app, "127.0.0.1", _free_port())
+    web.start()
+    try:
+        app.start()
+        import urllib.request
+
+        def call(path, body=None):
+            req = urllib.request.Request(web.url + path, data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return json.loads(e.read())
+
+        listing = call("/api/projects")
+        assert listing["workspaces"] == [str(ws.resolve())] and listing["current"] == str(first.resolve())
+        assert {p["name"] for p in listing["projects"]} >= {"Alpha", "Beta"}
+        beta = next(p["path"] for p in listing["projects"] if p["name"] == "Beta")
+        assert call("/api/open", {"path": beta})["ok"] and app.project.name == "Beta"
+        assert remembered([ws]) == Path(beta)
+        outside = ASSETS / "project.yaml"  # a real project, but outside the workspace
+        r = call("/api/open", {"path": str(outside)})
+        assert not r["ok"] and "outside the workspaces" in r["error"] and app.project.name == "Beta"
+        r = call("/api/save", {"path": str(ASSETS / "copy.yaml")})
+        assert not r["ok"] and not (ASSETS / "copy.yaml").exists()
+        r = call("/api/new", {"name": "Fresh one", "simulator": "builtin"})
+        assert r["ok"] and app.project.name == "Fresh one" and Path(r["path"]).parent.parent == ws.resolve()
+        assert app.scene is not None and "ground" in app.scene["elements"]
+        assert call("/api/state")["workspaces"] == [str(ws.resolve())]
+    finally:
+        web.stop()
+        app.close()
+
+
+def test_cli_projects(ws):
+    r = subprocess.run([sys.executable, "-m", "studio.cli", "projects", str(ws), "--json"], capture_output=True,
+                       text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert {p["rel"] for p in json.loads(r.stdout)} == {"alpha", "broken", "group/beta"}
+    r = subprocess.run([sys.executable, "-m", "studio.cli", "projects", str(ws)], capture_output=True, text=True,
+                       timeout=60)
+    assert "group/beta" in r.stdout and "ERROR" in r.stdout

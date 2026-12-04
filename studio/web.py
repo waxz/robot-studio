@@ -12,6 +12,7 @@ URL, so /viser/ works without changes to viser.
     GET  /static/<file>          studio/web/<file>; /static/plotly.min.js from the plotly package
     GET  /api/config             {"viser_path"}
     GET  /api/state              everything the panel shows (StudioApp.state)
+    GET  /api/projects           the projects in the workspaces (the project switcher)
     GET  /api/events             server-sent events: state, selection, joints, display, mirror, report
     POST /api/select             {"selection": {"kind": "robot"|"link"|"joint", ...} | null}
     POST /api/joint              {"element", "name", "value"}            value in rad or m
@@ -27,7 +28,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/edit               one project edit (studio/editing.py): add, update, remove, duplicate, physics, project
     POST /api/undo, /api/redo    step through the edits
     POST /api/save               {"path"?}: the project file (another path = save as)
-    POST /api/open               {"path"}: another project file (or its folder)
+    POST /api/open               {"path"}: another project file (or its folder), inside the workspaces
+    POST /api/new                {"name", "workspace"?, "simulator"?}: a new project folder, opened
     POST /api/kinematics         {"element", "frame"}: DoF, Jacobian, singular values at the current pose (Pinocchio)
     POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?}: solve, apply
     POST /api/design             {"element", "frame"}: the arm's axis geometry, DH, wrist, kinematic family, reach
@@ -184,6 +186,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._file(p)
         if path == "/api/config":
             return self._json({"viser_path": "/viser/"})
+        if path == "/api/projects":
+            return self._json(self.app.projects())
         if path == "/api/state":
             return self._json(self.app.state())
         if path == "/api/events":
@@ -312,6 +316,9 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/axis_lines":
                 app.show_axis_lines(data.get("element"), data.get("frame"))
                 return self._json({"ok": True})
+            if path == "/api/new":
+                p = app.new_project(data["name"], data.get("workspace"), data.get("simulator", "builtin"))
+                return self._json({"ok": True, "path": str(p)})
             if path == "/api/open":
                 app.open(data["path"])
                 return self._json({"ok": True})

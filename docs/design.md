@@ -713,12 +713,23 @@ USD references under `/World/<id>`.
 ## 7. Command-line interface
 
 ```
-studio doctor [--json]               check the machine and the simulator environments
-studio serve [--port N] [project]    start the web UI
-studio new <dir> [--simulator S]     create a project
-studio check <project>               validate a project against its simulator, without the UI
-studio convert <asset> --to usd|mjcf
+studio serve [TARGET] [--project NAME]     the web UI on a workspace; TARGET: a workspace folder, a project folder or
+                                           project.yaml (its parent becomes the workspace); default: [server]
+                                           workspaces in studio.toml. First project: --project, else the last one
+                                           opened there (~/.cache/robot_studio/last_projects.json), else the first
+studio serve --robot FILE [--arg k:=v]     one robot on a ground plane, no project
+studio projects [WORKSPACE...] [--json]    the projects in workspaces
+studio check MODEL... [--arg] [--json]     validate URDF / xacro models (no simulator)
+studio doctor [--json] [--smoke]           check the machine and the simulator environments
+studio config show|init
 ```
+
+Workspaces (`studio/workspace.py`): a workspace is a folder of projects (each a folder with a project.yaml), scanned
+3 levels deep (hidden folders and meshes/, urdf/, build/ ... skipped). The web UI switches between them: the project
+name in the top bar opens a switcher (search, simulator and robot count per project, when it last changed, "New
+project" with a name and a simulator); unsaved changes are confirmed before they are discarded. Opening, creating and
+"save as" stay inside the workspaces (D9): `/api/open`, `/api/save` outside them are refused. A workspace without a
+project starts with an unsaved "untitled" project. API: `GET /api/projects`, `POST /api/new`.
 
 ## 8. Repository layout
 

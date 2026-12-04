@@ -85,24 +85,72 @@ def _check(args) -> int:
     return 1 if any(r["summary"]["error"] for r in reports) else 0
 
 
+def _projects(args) -> int:
+    import json
+
+    from studio.workspace import scan
+
+    cfg, _ = load_config(args.config)
+    from pathlib import Path
+
+    ws = [Path(w).expanduser() for w in (args.workspaces or cfg.server.workspaces)]
+    projects = scan(ws)
+    if args.json:
+        print(json.dumps(projects, indent=1))
+        return 0
+    for w in ws:
+        mine = [p for p in projects if p["workspace"] == str(w.resolve())]
+        print(f"{w.resolve()}  ({len(mine)} projects{'' if w.exists() else ', missing'})")
+        for p in mine:
+            extra = f"  ERROR {p['error']}" if p["error"] else f"  {p['simulator']}, {p['robots']} robots"
+            print(f"  {p['rel']:28s} {p['name']}{extra}")
+    return 0
+
+
 def _serve(args) -> int:
     from pathlib import Path
 
     from studio.app import StudioApp
-    from studio.project import load_project, quick_project
+    from studio.project import GroundElement, Project, load_project, quick_project
+    from studio.workspace import remembered, resolve, scan
 
     cfg, _ = load_config(args.config)
-    if bool(args.project) == bool(args.robot):
-        print("give a project file or --robot FILE (not both)", file=sys.stderr)
-        return 2
-    if args.project:
-        path = Path(args.project).expanduser()
-        if path.is_dir():
-            path = path / "project.yaml"
-        project = load_project(path)
+    if args.robot:
+        if args.target:
+            print("give a workspace/project or --robot FILE, not both", file=sys.stderr)
+            return 2
+        path, project, workspaces = None, quick_project(args.robot, simulator=args.simulator,
+                                                        xacro_args=_xacro_args(args.arg),
+                                                        packages=args.package_path), []
     else:
-        path, project = None, quick_project(args.robot, simulator=args.simulator, xacro_args=_xacro_args(args.arg),
-                                            packages=args.package_path)
+        try:
+            target = resolve(args.target, cfg.server.workspaces)
+        except FileNotFoundError as e:
+            print(e, file=sys.stderr)
+            return 2
+        workspaces = target.workspaces
+        projects = scan(workspaces)
+        path = target.project
+        if args.project:  # by name or folder, inside the workspaces
+            want = args.project.lower()
+            hits = [p for p in projects if want in (p["name"].lower(), p["rel"].lower(), Path(p["rel"]).name.lower())]
+            if not hits:
+                print(f"no project '{args.project}' in {', '.join(map(str, workspaces))}; found: "
+                      f"{', '.join(p['rel'] for p in projects) or 'none'}", file=sys.stderr)
+                return 2
+            path = Path(hits[0]["path"])
+        if path is None:
+            path = remembered(workspaces) or (Path(projects[0]["path"]) if projects else None)
+        for w in workspaces:
+            print(f"workspace {w}: {sum(1 for p in projects if p['workspace'] == str(w))} projects")
+        if path is not None:
+            project = load_project(path)
+        else:  # an empty workspace: an unsaved project to start from (Save as puts it in the workspace)
+            if not workspaces:
+                print("no project and no workspace: give a folder (`studio serve WORKSPACE`), or set [server] "
+                      "workspaces in studio.toml", file=sys.stderr)
+                return 2
+            project = Project(name="untitled", elements=[GroundElement(id="ground")])
     from studio.web import StudioWeb
 
     host = args.host or cfg.server.host
@@ -112,7 +160,7 @@ def _serve(args) -> int:
     with socket.socket() as sock:  # the 3D view (viser) on an internal port, reached through the page's port
         sock.bind(("127.0.0.1", 0))
         internal = sock.getsockname()[1]
-    app = StudioApp(cfg, project, path, host="127.0.0.1", port=internal, verbose=False)
+    app = StudioApp(cfg, project, path, host="127.0.0.1", port=internal, verbose=False, workspaces=workspaces)
     web = StudioWeb(app, host, port)  # one port: the page, the panel API and the 3D view under /viser/
     web.start()
     print(f"Robot Studio: {web.url}  (Ctrl-C to stop)")
@@ -148,8 +196,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--rules", help="rules file (default: the built-in studio/doctor/rules/default.yaml)")
     d.set_defaults(func=_doctor)
 
-    s = sub.add_parser("serve", help="start the web UI")
-    s.add_argument("project", nargs="?", help="project.yaml, or a folder containing one")
+    s = sub.add_parser("serve", help="start the web UI on a workspace (switch projects in the browser)")
+    s.add_argument("target", nargs="?", help="a workspace folder (its projects are listed in the web UI), a project "
+                                             "folder or project.yaml (its parent folder becomes the workspace); "
+                                             "default: [server] workspaces in studio.toml")
+    s.add_argument("--project", help="the project to open first, by name or folder (default: the last one opened)")
     s.add_argument("--robot", help="view a single robot file (URDF/MJCF) on a ground plane, without a project")
     s.add_argument("--simulator", default="builtin", choices=["builtin", "mujoco", "isaac"],
                    help="with --robot (builtin: plain Python, no simulator needed; no physics)")
@@ -171,6 +222,11 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--json", action="store_true", help="machine-readable report")
     k.add_argument("--html", metavar="FILE", help="also write an HTML report")
     k.set_defaults(func=_check)
+
+    w = sub.add_parser("projects", help="list the projects in workspaces")
+    w.add_argument("workspaces", nargs="*", help="default: [server] workspaces in studio.toml")
+    w.add_argument("--json", action="store_true")
+    w.set_defaults(func=_projects)
 
     c = sub.add_parser("config", help="show or create the app config")
     c.add_argument("action", choices=["show", "init"])

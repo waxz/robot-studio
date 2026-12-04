@@ -146,10 +146,13 @@ def _urdf_efforts(payload: dict) -> dict:
 
 class StudioApp:
     def __init__(self, cfg: AppConfig, project: Project, project_path: Path | None = None,
-                 host: str | None = None, port: int | None = None, verbose: bool = True):
+                 host: str | None = None, port: int | None = None, verbose: bool = True,
+                 workspaces: list[Path] | None = None):
         self.cfg = cfg
         self.project = project
         self.project_path = Path(project_path).resolve() if project_path else None
+        # folders whose projects the web UI may open, create and save into (none: any path, as before)
+        self.workspaces = [Path(w).expanduser().resolve() for w in workspaces or []]
         self.server = viser.ViserServer(host=host or cfg.server.host, port=port or cfg.server.port,
                                         label="Robot Studio 3D", verbose=verbose)
         self.server.scene.set_up_direction("+z")
@@ -291,6 +294,10 @@ class StudioApp:
         self._draw_joint_axes()
         self._gizmo = None
         self._ik_gizmo = None  # the scene was cleared
+        if self.project_path and self.workspaces:
+            from studio.workspace import remember
+
+            remember(self.project_path, self.workspaces)
         self.emit("state")
 
     def reload(self) -> None:
@@ -348,6 +355,7 @@ class StudioApp:
         target = Path(path).expanduser().resolve() if path else self.project_path
         if target is None:
             raise ValueError("no file yet: give a path to save to")
+        self._check_inside(target)
         if target.is_dir() or target.suffix.lower() not in (".yaml", ".yml"):
             target = target / "project.yaml"
         project = self.project
@@ -368,9 +376,35 @@ class StudioApp:
         self.emit("state")
         return target
 
+    def _check_inside(self, path: Path) -> None:
+        from studio.workspace import inside
+
+        if self.workspaces and not inside(path, self.workspaces):
+            raise PermissionError(f"{path} is outside the workspaces ({', '.join(map(str, self.workspaces))})")
+
+    def projects(self) -> dict:
+        """The projects of the workspaces, for the project switcher."""
+        from studio.workspace import scan
+
+        return {"workspaces": [str(w) for w in self.workspaces], "projects": scan(self.workspaces),
+                "current": str(self.project_path or "")}
+
+    def new_project(self, name: str, workspace: str | None = None, simulator: str = "builtin") -> Path:
+        """A new project folder in a workspace (default: the first), opened."""
+        from studio.workspace import new_project
+
+        if not self.workspaces:
+            raise ValueError("no workspace: start the studio on a workspace folder to create projects")
+        ws = Path(workspace).expanduser().resolve() if workspace else self.workspaces[0]
+        self._check_inside(ws)
+        path = new_project(ws, name, simulator)
+        self.open(str(path))
+        return path
+
     def open(self, path: str) -> None:
         p = Path(path).expanduser().resolve()
         p = p / "project.yaml" if p.is_dir() else p
+        self._check_inside(p)
         project = load_project(p)  # raises: a file that does not read leaves the current project as it is
         self.project, self.project_path, self.dirty = project, p, False
         self.undo_stack.clear()
@@ -1129,7 +1163,7 @@ class StudioApp:
         if self.scene is None:
             return _jsonable({"project": {"name": self.project.name, "simulator": self.project.simulator,
                                           "path": str(self.project_path or ""), **self._edit_state()},
-                              "error": self.error})
+                              "workspaces": [str(w) for w in self.workspaces], "error": self.error})
         sc = self.scene
         bodies = [{"index": i, "name": b["name"], "short": _short(b["name"]), "element": b["element"],
                    "parent": b["parent"], "mass": b["mass"], "subtree_mass": b["subtree_mass"],
@@ -1157,6 +1191,7 @@ class StudioApp:
         return _jsonable({
             "project": {"name": self.project.name, "simulator": sc["simulator"], "version": sc["version"],
                         "path": str(self.project_path or ""), **self._edit_state()},
+            "workspaces": [str(w) for w in self.workspaces],
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
