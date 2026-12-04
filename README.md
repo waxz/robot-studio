@@ -58,6 +58,16 @@ manipulability, condition number, singularities and the directions they lose), i
 or to a handle dragged in the 3D view (position only or with orientation, within the joint limits, optionally with the
 collision check), and Pinocchio's gravity torques. Needs `pin` (installed with the studio).
 
+## Industrial arms (arm design)
+
+```bash
+~/.venv-studio/bin/studio serve examples/industrial_arms     # FANUC, ABB, KUKA, UR5e, Franka FR3 in one world
+```
+
+Kinematics tab: "Arm design" shows an arm's joint axes (parallel, intersecting, offsets), DH parameters, wrist, and
+whether its IK has a closed form; "all analytical solutions" lists every configuration for a target; "Compare arms"
+runs the same IK benchmark on every arm. Bring other models in with `tools/vendor_model.py`.
+
 ## Edit a project (M2)
 
 The Project tab edits the project file: add boxes, spheres, cylinders, capsules, stairs, ramps, walls, robots and a

@@ -176,6 +176,8 @@ class StudioApp:
         self.ik_target: dict | None = None
         self._ik_gizmo = None
         self._ik_busy = False
+        self._designs: dict = {}
+        self._axis_nodes: list = []
         self.isolate = False
         self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
                         "joint_axes": False, "move": True}
@@ -274,6 +276,8 @@ class StudioApp:
         self.efforts = _urdf_efforts(payload)
         self._assets = {el["id"]: el["asset"] for el in payload["elements"] if el["type"] == "robot"}
         self._kin = {}
+        self._designs = {}
+        self._axis_nodes = []  # removed with the scene
         self.ik_target = None  # {"element", "frame", "orientation", "check"} while the 3D target is shown
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
@@ -817,6 +821,83 @@ class StudioApp:
 
         self._ik_gizmo = g
         self.emit("ik_target", target=self.ik_target)
+
+    # ---- arm design (studio/arm_design.py) ----------------------------------------------------------------------
+    def design(self, element: str, frame: str):
+        key = (element, frame)
+        if key not in self._designs:
+            from studio.arm_design import ArmDesign
+
+            self._designs[key] = ArmDesign(self.kin(element), frame)
+        return self._designs[key]
+
+    def design_report(self, element: str, frame: str) -> dict:
+        d = self.design(element, frame)
+        return {"element": element, **d.report(), **d.reach(500)}
+
+    def ik_all(self, element: str, frame: str, target_world: np.ndarray) -> list[dict]:
+        """Every analytical IK solution (closed-form arms), for the panel to apply one."""
+        target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
+        return self.design(element, frame).solve_all(target_root, self._values(element))
+
+    def compare_arms(self, n: int = 30) -> list[dict]:
+        """Every robot arm in the scene: design, closed form, and numerical against analytical IK on the same random
+        reachable targets."""
+        out = []
+        for eid, e in self.scene["elements"].items():
+            if e["type"] != "robot":
+                continue
+            try:
+                tips = self._tips(eid)
+                if not tips:
+                    continue
+                d = self.design(eid, tips[0])
+                rep = d.report()
+                if len(rep["joints"]) < 3:
+                    continue
+                out.append({"element": eid, "frame": tips[0], "mass": e.get("mass"), **rep, **d.reach(800),
+                            "benchmark": d.benchmark(n)})
+            except Exception as ex:  # one model that does not analyse must not hide the others
+                out.append({"element": eid, "error": f"{type(ex).__name__}: {ex}"})
+        return out
+
+    def show_axis_lines(self, element: str | None, frame: str | None = None, length: float = 0.6) -> None:
+        """The chain's joint axes as long lines in the 3D view at the current pose (parallel and intersecting axes
+        become visible), and the wrist centre when the last three axes meet."""
+        for n in self._axis_nodes:
+            n.remove()
+        self._axis_nodes = []
+        if not element or not frame:
+            return
+        k, d = self.kin(element), self.design(element, frame)
+        model, pin = k.model, k.pin
+        data = model.createData()
+        pin.forwardKinematics(model, data, k.q_of(self._values(element)))
+        root = self._root_world(element)
+        segs, cols = [], []
+        palette = [(220, 60, 60), (230, 140, 30), (200, 180, 20), (60, 160, 70), (40, 120, 220), (130, 80, 200), (200, 80, 160)]
+        pts, dirs = [], []
+        for i, n in enumerate(d.joints):  # each axis at the current pose: its joint frame's axis, in the world
+            oMi = data.oMi[model.getJointId(n)]
+            jm = model.joints[model.getJointId(n)]
+            short = jm.shortname()
+            axis = np.asarray(jm.extract().axis, float) if "Unaligned" in short else \
+                np.asarray({"X": [1, 0, 0], "Y": [0, 1, 0], "Z": [0, 0, 1]}.get(short[-1], [0, 0, 1]), float)
+            h = root[:3, :3] @ oMi.rotation @ axis
+            p = root[:3, :3] @ oMi.translation + root[:3, 3]
+            pts.append(p)
+            dirs.append(h)
+            segs.append([p - length * h, p + length * h])
+            cols.append([palette[i % len(palette)]] * 2)
+        self._axis_nodes.append(self.server.scene.add_line_segments(
+            "/design/axes", np.asarray(segs, np.float32), np.asarray(cols, np.uint8), line_width=3.0))
+        if len(pts) >= 6:
+            from studio.arm_design import _closest_point
+
+            c, res = _closest_point(pts[-3:], dirs[-3:])
+            if res < 1e-3:
+                self._axis_nodes.append(self.server.scene.add_icosphere(
+                    "/design/wrist_centre", radius=0.02, color=(20, 20, 20), position=tuple(c)))
 
     # ---- joints ----------------------------------------------------------------------------------------------------
     def move_joint(self, element: str, joint: str, value: float) -> dict:

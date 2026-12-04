@@ -30,6 +30,11 @@ URL, so /viser/ works without changes to viser.
     POST /api/open               {"path"}: another project file (or its folder)
     POST /api/kinematics         {"element", "frame"}: DoF, Jacobian, singular values at the current pose (Pinocchio)
     POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?}: solve, apply
+    POST /api/design             {"element", "frame"}: the arm's axis geometry, DH, wrist, kinematic family, reach
+    POST /api/ik_all             {"element", "frame", "pos", "rpy_deg"?}: every analytical IK solution (not applied)
+    POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
+    POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
+    POST /api/axis_lines         {"element", "frame"} | {"element": null}: the joint axes as lines in the 3D view
     POST /api/ik_target          {"element", "frame", "orientation"?, "check"?} | {"element": null}: the 3D target
 """
 
@@ -288,6 +293,24 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/ik_target":
                 app.show_ik_target(data.get("element"), data.get("frame"), bool(data.get("orientation", True)),
                                    bool(data.get("check", False)))
+                return self._json({"ok": True})
+            if path == "/api/design":
+                return self._json({"ok": True, "result": app.design_report(data["element"], data["frame"])})
+            if path == "/api/ik_all":
+                from studio.kinematics import target_matrix
+
+                current = app._root_world(data["element"]) @ app.kin(data["element"]).placement(
+                    data["frame"], app._values(data["element"]))
+                target = target_matrix(data["pos"], data.get("rpy_deg"), current)
+                return self._json({"ok": True, "solutions": app.ik_all(data["element"], data["frame"], target)})
+            if path == "/api/joints":
+                r = app.set_joint_values(data["element"], {k: float(v) for k, v in data["values"].items()},
+                                         data.get("check"))
+                return self._json({"ok": True, "limited": bool(r.get("limited"))})
+            if path == "/api/compare":
+                return self._json({"ok": True, "arms": app.compare_arms(int(data.get("n", 30)))})
+            if path == "/api/axis_lines":
+                app.show_axis_lines(data.get("element"), data.get("frame"))
                 return self._json({"ok": True})
             if path == "/api/open":
                 app.open(data["path"])

@@ -1,0 +1,42 @@
+# Five robot arms in one world, to compare how their joint axes shape the inverse kinematics.
+#   ~/.venv-studio/bin/studio serve examples/industrial_arms         (Kinematics tab: Arm design, Compare arms)
+# Models vendored from their ROS-Industrial / vendor packages with tools/vendor_model.py (see each SOURCE.md).
+# Every arm starts in the same task pose: its tool 0.45 m in front of its base, 0.45 m up, pointing down
+# (the analytical IK solution nearest the zero pose).
+schema_version: 1
+name: Industrial arms
+simulator: builtin
+elements:
+  - {id: ground, type: ground}
+  - id: fanuc_lrmate200id
+    type: robot
+    asset: fanuc_lrmate200id/lrmate200id.urdf
+    base: fixed
+    pose: {pos: [0, -2.2, 0]}
+    initial_joints: {joint_2: 0.2601, joint_3: -0.2048, joint_5: -1.1059}
+  - id: abb_irb1200
+    type: robot
+    asset: abb_irb1200/irb1200_5_90.urdf
+    base: fixed
+    pose: {pos: [0, -1.1, 0]}
+    initial_joints: {joint_2: 0.2516, joint_3: 0.5681, joint_5: 0.7511}
+  - id: kuka_kr6r900
+    type: robot
+    asset: kuka_kr6r900/kr6r900sixx.urdf
+    base: fixed
+    pose: {pos: [0, 0, 0]}
+    initial_joints: {joint_a2: -1.2719, joint_a3: 2.1636, joint_a5: 0.6791}
+  - id: ur5e
+    type: robot
+    asset: ur5e/ur5e.urdf
+    base: fixed
+    pose: {pos: [0, 1.1, 0]}
+    initial_joints: {shoulder_pan_joint: -0.3007, shoulder_lift_joint: -0.0154, elbow_joint: -1.7997,
+                     wrist_1_joint: 0.2443, wrist_2_joint: -1.5708, wrist_3_joint: 1.2701}
+  - id: franka_fr3
+    type: robot
+    asset: franka_fr3/fr3.urdf
+    base: fixed
+    pose: {pos: [0, 2.2, 0]}
+    initial_joints: {fr3_joint1: -0.4811, fr3_joint2: -0.3853, fr3_joint3: 0.4046, fr3_joint4: -2.1236,
+                     fr3_joint5: 0.1513, fr3_joint6: 1.7646, fr3_joint7: -0.1326}

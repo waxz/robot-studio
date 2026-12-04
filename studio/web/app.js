@@ -781,6 +781,7 @@ async function kinRefresh() {
   }
   const r = await api("/api/kinematics", { element: K.element, frame: K.frame });
   K.result = r.ok ? r.result : { error: r.error };
+  designRefresh();
   if (r.ok && !K.target) {   // a new frame: the target starts at its pose; fewer than 6 joints cannot also turn it
     K.target = { pos: r.result.position, rpy: r.result.rpy.map(deg) };
     K.orientation = r.result.frame_dof >= 6;
@@ -791,7 +792,7 @@ async function kinRefresh() {
 function renderKin() {
   const robots = robotsOf();
   $("#kin-robots").replaceChildren(...robots.map((e) => h("span", { class: "chip robot " + (K.element === e.id ? "active" : ""),
-    onclick: () => { if (K.element !== e.id) { K.element = e.id; K.frame = null; K.target = null; kinRefresh(); } } }, e.id)));
+    onclick: () => { if (K.element !== e.id) { K.element = e.id; K.frame = null; K.target = null; K.sols = null; kinRefresh(); } } }, e.id)));
   const res = K.result;
   const sel = $("#kin-frame");
   if (res && !res.error) {
@@ -840,6 +841,10 @@ function renderKin() {
   const t = K.target || { pos: res.position, rpy: res.rpy.map(deg) };
   K.target = t;
   $$("#kin-mode button").forEach((b) => b.classList.toggle("active", (b.dataset.o === "1") === K.orientation));
+  $$("#kin-solver button").forEach((b) => b.classList.toggle("active", b.dataset.s === K.solver));
+  if (K.solver === "all") K.orientation = true;   // a closed form solves the full pose
+  $("#kin-mode").classList.toggle("hidden", K.solver === "all");
+  $("#kin-solve").textContent = K.solver === "all" ? "Find all solutions" : "Solve and move";
   const xyzIn = (vals, labels, step, digits, key) => labels.flatMap((l, i) => [h("span", { class: "ax" }, l),
     h("input", { type: "number", class: "num", step, value: Number(vals[i]).toFixed(digits), onchange: (ev) => { K.target[key][i] = Number(ev.target.value); } })]);
   $("#kin-pos").replaceChildren(...xyzIn(t.pos, ["x", "y", "z"], 0.01, 3, "pos"));
@@ -872,6 +877,7 @@ function drawHeat(res) {
 
 function renderIkResult() {
   const r = K.ik, box = $("#kin-ik-result");
+  if (K.solver === "all") { if (K.sols) renderSolutions(box); else box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Find every configuration that puts the frame at the target (closed-form arms).")); return; }
   if (!r) { box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Set a target, or switch on “drag in 3D” and move the handle: the robot follows.")); return; }
   const cls = r.converged ? "ok" : "warning";
   box.replaceChildren(h("div", { class: `alert ${cls}`, style: "margin-top:8px" },
@@ -883,6 +889,7 @@ function renderIkResult() {
 
 async function kinSolve() {
   if (!K.element || !K.frame) return;
+  if (K.solver === "all") return solveAll();
   const b = $("#kin-solve"); b.disabled = true;
   const r = await api("/api/ik", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
     orientation: K.orientation, check: $("#kin-check").checked });
@@ -896,7 +903,7 @@ function kinDrag(on) {
 }
 
 function wireKin() {
-  $("#kin-frame").addEventListener("change", (e) => { K.frame = e.target.value; K.target = null; K.ik = null; kinRefresh(); if (K.drag) kinDrag(true); });
+  $("#kin-frame").addEventListener("change", (e) => { K.frame = e.target.value; K.target = null; K.ik = null; K.sols = null; kinRefresh(); if (K.drag) kinDrag(true); });
   $("#kin-use-sel").addEventListener("click", () => {
     const sel = st().selection;
     const b = sel && sel.kind === "link" ? body(sel.body) : sel && sel.kind === "joint" ? body(jointOf(sel.element, sel.name).body) : null;
@@ -908,6 +915,108 @@ function wireKin() {
   $("#kin-solve").addEventListener("click", kinSolve);
   $("#kin-drag").addEventListener("change", (e) => kinDrag(e.target.checked));
   $("#kin-check").addEventListener("change", () => { if (K.drag) kinDrag(true); });
+}
+
+// ---------- arm design, all IK solutions, comparison ----------
+const FAMILY = {
+  "6R-SPHERICAL_SECOND_TWO_PARALLEL": ["industrial: spherical wrist, axes 2 ∥ 3", "FANUC, ABB, KUKA layout. The last three axes meet in the wrist centre, so its position depends on axes 1–3 only and the tool's orientation on axes 4–6 only (Pieper). Axis 1 points the arm, axes 2 ∥ 3 make a planar two-link arm, the wrist is a set of Euler angles: up to 8 exact solutions (front/back × elbow up/down × wrist flip/no flip), in microseconds."],
+  "6R-THREE_INNER_PARALLEL": ["UR: axes 2 ∥ 3 ∥ 4", "Universal Robots layout. No spherical wrist (the wrist axes are offset), but three parallel inner axes form a planar three-link arm: still closed form, up to 8 solutions. The offsets keep the wrist cables and links clear (no collisions, ±360° joints), at the price of a sideways shoulder–wrist offset."],
+  "6R-SPHERICAL_FIRST_TWO_INTERSECTING": ["spherical shoulder", "The first three axes meet in one point (a spherical shoulder): closed form after holding a joint."],
+  "6R-SPHERICAL_FIRST_TWO_PARALLEL": ["spherical shoulder", "The first three axes meet in one point: closed form."],
+  "6R-SPHERICAL_SECOND_TWO_INTERSECTING": ["spherical wrist, axes 2 and 3 intersect", "Closed form."],
+};
+const familyName = (f) => (FAMILY[f] ? FAMILY[f][0] : f && f !== "unknown" ? f.replace(/^\dR-/, "").toLowerCase().replaceAll("_", " ") : "no known closed form");
+const relation = (r) => (r.kind === "parallel" ? `∥ ${(1000 * r.distance).toFixed(0)} mm apart` : r.kind === "coincident" ? "same line" :
+  r.kind === "intersecting" ? `intersect at ${r.angle.toFixed(0)}°` : `skew ${r.angle.toFixed(0)}°, offset ${(1000 * r.distance).toFixed(0)} mm`);
+K.solver = "num"; K.design = null; K.designKey = null; K.sols = null; K.lines = false;
+
+async function designRefresh() {
+  if (!K.element || !K.frame) return;
+  const key = `${K.element}/${K.frame}`;
+  if (K.designKey === key && K.design) { renderDesign(); return; }
+  K.designKey = key; K.design = null; renderDesign();
+  const r = await api("/api/design", { element: K.element, frame: K.frame });
+  if (K.designKey !== key) return;
+  K.design = r.ok ? r.result : { error: r.error };
+  renderDesign();
+  if (K.lines) api("/api/axis_lines", { element: K.element, frame: K.frame });
+}
+
+function renderDesign() {
+  const d = K.design, box = $("#kin-design");
+  const head = h("div", { class: "card-title" }, "Arm design", h("span", { class: "hint" }, " the joint axes' geometry at the zero pose, and what it does for the IK"),
+    h("label", { class: "switch mini", style: "float:right", title: "draw the chain's joint axes as lines in the 3D view (wrist centre as a dot)" },
+      h("input", { type: "checkbox", checked: K.lines, onchange: (e) => { K.lines = e.target.checked; api("/api/axis_lines", K.lines ? { element: K.element, frame: K.frame } : { element: null }); } }), h("span"), "axis lines"));
+  if (!d) { box.replaceChildren(head, h("div", { class: "hint" }, "…")); return; }
+  if (d.error) { box.replaceChildren(head, h("div", { class: "alert error" }, d.error)); return; }
+  const fam = FAMILY[d.family];
+  const badges = h("div", { class: "chainrow" },
+    h("span", { class: "badge " + (d.closed_form ? "good" : "mid") }, d.closed_form ? (d.held ? `closed form, ${d.held} held` : "closed form") : "numerical only"),
+    h("span", { class: "badge neutral" }, familyName(d.family)),
+    h("span", { class: "badge " + (d.spherical_wrist ? "good" : "neutral") }, d.spherical_wrist ? "spherical wrist" : "offset wrist"),
+    h("span", { class: "badge neutral" }, `reach ${d.reach.toFixed(2)} m`));
+  const explain = d.held ? `${d.joints.length} axes for 6 directions: a family of solutions, not a finite set. Holding ${d.held} leaves a 6-axis arm with a closed form (${familyName(d.family)}); the analytical IK sweeps ${d.held} over its range and solves each.` :
+    fam ? fam[1] : d.closed_form ? "Closed form (subproblem decomposition)." : "No known closed-form decomposition: the numerical IK is the tool here (one solution, iterative, can miss).";
+  const axes = h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "joint"), h("th", {}, "axis (root)"), h("th", {}, "with the next axis"))),
+    h("tbody", {}, ...d.joints.map((n, i) => h("tr", { onclick: () => select(selJoint(K.element, n)), style: "cursor:pointer" },
+      h("td", {}, i + 1), h("td", {}, n), h("td", { class: "mono" }, vec(d.axes[i], 2)), h("td", {}, d.pairs[i] ? relation(d.pairs[i]) : "")))));
+  const dh = h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "joint"), h("th", { class: "r" }, "a mm"), h("th", { class: "r" }, "α °"), h("th", { class: "r" }, "d mm"), h("th", { class: "r" }, "θ offset °"))),
+    h("tbody", {}, ...d.dh.map((r) => h("tr", {}, h("td", {}, r.joint), h("td", { class: "r mono" }, (1000 * r.a).toFixed(1)), h("td", { class: "r mono" }, r.alpha.toFixed(1)),
+      h("td", { class: "r mono" }, (1000 * r.d).toFixed(1)), h("td", { class: "r mono" }, r.theta.toFixed(1))))));
+  box.replaceChildren(head, badges, h("div", { class: "note", style: "margin-top:6px" }, explain),
+    ...d.features.map((f) => h("div", { class: "feat" }, f)),
+    h("div", { class: "h" }, "Joint axes"), h("div", { class: "scroll-table", style: "max-height:220px" }, axes),
+    h("div", { class: "h" }, "DH parameters", h("span", { class: "hint" }, " (modified, Craig; from the axis lines)")), h("div", { class: "scroll-table", style: "max-height:220px" }, dh),
+    d.wrist ? h("div", { class: "note" }, d.wrist.spherical ? `Wrist centre ${vec(d.wrist.centre, 3)} m (root frame), ${(1000 * d.wrist.offset_to_frame).toFixed(0)} mm before ${d.frame}.` :
+      `The last three axes miss a common point by ${(1000 * d.wrist.residual).toFixed(1)} mm.`) : null);
+}
+
+async function solveAll() {
+  const r = await api("/api/ik_all", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.target.rpy });
+  K.sols = r.ok ? r.solutions : [];
+  renderIkResult();
+}
+
+function renderSolutions(box) {
+  const sols = K.sols;
+  if (!sols.length) { box.replaceChildren(h("div", { class: "alert warning", style: "margin-top:8px" }, K.design && !K.design.closed_form ? "No closed form for this arm: use the numerical solver." : "No solution: the target is out of reach.")); return; }
+  const exact = sols.filter((s) => s.exact), ok = exact.filter((s) => s.within_limits);
+  const shown = sols.length > 40 ? ok.slice(0, 40) : sols;
+  box.replaceChildren(h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
+    h("div", { class: "scroll-table", style: "max-height:260px" }, ...shown.map((s, i) => h("div", { class: "sol " + (s.within_limits && s.exact ? "" : "out"), title: Object.entries(s.values).map(([n, v]) => `${n} ${deg(v).toFixed(1)}°`).join("\n") },
+      h("b", {}, i + 1), h("span", {}, s.label || "", h("div", { class: "mono" }, Object.values(s.values).map((v) => deg(v).toFixed(0)).join(" · ") + " °")),
+      h("span", { class: "badge " + (s.exact ? (s.within_limits ? "good" : "mid") : "neutral") }, !s.exact ? "approx." : s.within_limits ? `${(s.position_error * 1e9).toFixed(1)} nm` : "outside limits"),
+      h("button", { class: "btn small", disabled: !s.within_limits, onclick: () => api("/api/joints", { element: K.element, values: s.values, check: $("#kin-check").checked }) }, "apply")))));
+}
+
+async function runCompare() {
+  const b = $("#kin-compare-run"); b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Comparing…");
+  const r = await api("/api/compare", { n: 30 });
+  b.disabled = false; b.textContent = "Run comparison";
+  if (!r.ok) return;
+  const rows = r.arms.filter((a) => !a.error);
+  const ms = (v) => (v === undefined || v === null ? "–" : v < 0.1 ? `${(1000 * v).toFixed(0)} µs` : `${v.toFixed(v < 10 ? 2 : 0)} ms`);
+  const fastest = Math.min(...rows.map((a) => a.benchmark.numerical.ms));
+  $("#kin-compare-out").replaceChildren(...rows.map((a) => {
+    const an = a.benchmark.analytical, nu = a.benchmark.numerical;
+    return h("div", { class: "arm-row", onclick: () => { K.element = a.element; K.frame = a.frame; K.target = null; K.sols = null; kinRefresh(); } },
+      h("div", { class: "chainrow" }, h("b", {}, a.element), h("span", { class: "hint" }, `${a.joints.length} axes · ${a.frame}`),
+        h("span", { class: "badge " + (a.closed_form ? "good" : "mid") }, a.closed_form ? (a.held ? `closed form, ${a.held} swept` : "closed form") : "numerical only"),
+        h("span", { class: "badge neutral" }, familyName(a.family)), a.spherical_wrist ? h("span", { class: "badge good" }, "spherical wrist") : null),
+      h("div", { class: "metrics five" },
+        metric(a.reach.toFixed(2) + " m", "reach"),
+        metric(an ? `${an.solutions.toFixed(1)} (${an.within_limits.toFixed(1)})` : "–", "exact solutions (within limits)"),
+        metric(an ? ms(an.ms) : "–", `analytical time · error ${an && an.error_mm !== null ? (an.error_mm * 1e6).toExponential(0) + " nm" : "–"}`, "good"),
+        metric(`${Math.round(100 * nu.success)}%`, "numerical success", nu.success < 1 ? "mid" : ""),
+        metric(ms(nu.ms), `numerical median · slowest ${ms(nu.ms_max)}`, nu.ms > 5 * fastest ? "mid" : "")));
+  }),
+    h("div", { class: "note" }, "Targets: the forward kinematics of random joint values within the limits (so all reachable), the same for both solvers. Analytical: EAIK, every solution, checked with Pinocchio. Numerical: damped least squares from the zero pose with up to 12 restarts, stopping at 0.1 mm. A 7-axis arm has a family of solutions: the analytical count is per sweep of the held joint."),
+    ...r.arms.filter((a) => a.error).map((a) => h("div", { class: "alert warning" }, `${a.element}: ${a.error}`)));
+}
+
+function wireDesign() {
+  $$("#kin-solver button").forEach((b) => b.addEventListener("click", () => { K.solver = b.dataset.s; K.sols = null; renderKin(); }));
+  $("#kin-compare-run").addEventListener("click", runCompare);
 }
 
 // ---------- toasts ----------
@@ -1012,6 +1121,7 @@ function wire() {
   for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
     $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
   wireKin();
+  wireDesign();
   // project tab
   $("#btn-undo").addEventListener("click", () => api("/api/undo", {}));
   $("#btn-redo").addEventListener("click", () => api("/api/redo", {}));

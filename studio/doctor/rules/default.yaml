@@ -94,6 +94,9 @@ studio:
     pin:
       why: "Pinocchio: the Kinematics tab (DoF, Jacobians, singularities, IK)"
       install: "uv pip install --python {python} pin"
+    EAIK:
+      why: "analytical IK (every solution) and the arm-design evaluation"
+      install: "uv pip install --python {python} EAIK"
     xacro:
       why: "xacro robot models (ROS description packages), without ROS"
       install: "uv pip install --python {python} xacro"

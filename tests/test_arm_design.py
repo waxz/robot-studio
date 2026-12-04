@@ -1,0 +1,154 @@
+"""Arm design (studio/arm_design.py) on the vendored industrial arms (examples/industrial_arms): axis geometry, DH
+parameters against the published ones, kinematic families, analytical IK (EAIK) checked with Pinocchio, and the
+vendoring tool."""
+
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pinocchio")
+pytest.importorskip("eaik")
+
+from studio.arm_design import ArmDesign  # noqa: E402
+from studio.kinematics import Kinematics  # noqa: E402
+
+ARMS = Path(__file__).parents[1] / "examples" / "industrial_arms"
+
+
+def _design(folder, urdf, frame="tool0"):
+    return ArmDesign(Kinematics.load(ARMS / folder / urdf), frame)
+
+
+@pytest.mark.parametrize("folder,urdf,dh", [
+    # published values (mm): a1, a2, a3, d4, d6
+    ("fanuc_lrmate200id", "lrmate200id.urdf", (50, 330, 35, 335, 80)),
+    ("abb_irb1200", "irb1200_5_90.urdf", (0, 448, 42, 451, 82)),
+    ("kuka_kr6r900", "kr6r900sixx.urdf", (25, 455, 35, 420, 80)),
+])
+def test_industrial_layout(folder, urdf, dh):
+    d = _design(folder, urdf)
+    rows = d.dh()
+    a = [abs(1000 * r["a"]) for r in rows]
+    dd = [abs(1000 * r["d"]) for r in rows]
+    assert (a[1], a[2], a[3], dd[3], dd[5]) == pytest.approx(dh, abs=0.5)
+    kinds = [p["kind"] for p in d.pairs()]
+    assert kinds[1] == "parallel" and kinds[3] == kinds[4] == "intersecting"  # axes 2 || 3; wrist axes meet
+    assert d.wrist()["spherical"]
+    f = d.family()
+    assert f["family"] == "6R-SPHERICAL_SECOND_TWO_PARALLEL" and f["closed_form"] and f["spherical_wrist"]
+
+
+def test_ur5e_layout():
+    d = _design("ur5e", "ur5e.urdf")
+    kinds = [p["kind"] for p in d.pairs()]
+    assert kinds[1:3] == ["parallel", "parallel"]  # axes 2 || 3 || 4
+    assert not d.wrist()["spherical"] and d.wrist()["residual"] > 0.04
+    f = d.family()
+    assert f["family"] == "6R-THREE_INNER_PARALLEL" and f["closed_form"]
+    rows = d.dh()
+    assert (1000 * rows[2]["a"], 1000 * rows[3]["a"]) == pytest.approx((425, 392.2), abs=0.5)
+
+
+def test_fr3_is_redundant():
+    d = _design("franka_fr3", "fr3.urdf", "fr3_hand_tcp")
+    assert len(d.joints) == 7 and any("redundant" in f for f in d.features())
+    f = d.family()
+    assert f["closed_form"] and f["held"] == "fr3_joint7" and not f["spherical_wrist"]
+
+
+@pytest.mark.parametrize("folder,urdf,frame", [("fanuc_lrmate200id", "lrmate200id.urdf", "tool0"),
+                                               ("ur5e", "ur5e.urdf", "tool0"),
+                                               ("franka_fr3", "fr3.urdf", "fr3_hand_tcp")])
+def test_all_solutions_are_exact(folder, urdf, frame):
+    d = _design(folder, urdf, frame)
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        q = d._random(rng)
+        T = d.kin.placement(frame, q)
+        sols = d.solve_all(T)
+        exact = [s for s in sols if s["exact"]]
+        assert exact, "the configuration that made the target must be among the solutions"
+        for s in exact:
+            got = d.kin.placement(frame, s["values"])
+            assert np.linalg.norm(got[:3, 3] - T[:3, 3]) < 1e-9
+        if len(d.joints) == 6:
+            assert len(exact) <= 8
+        # the original configuration is one of them, for a 6-axis arm (modulo a turn: a joint with a range over
+        # 360 degrees, like FANUC's J6, reaches the same pose at q and q - 2 pi; one of them is listed)
+        if len(d.joints) == 6:
+            turn = lambda a: abs((a + np.pi) % (2 * np.pi) - np.pi)  # noqa: E731
+            assert min(max(turn(s["values"][n] - q[n]) for n in d.joints) for s in exact) < 1e-6
+
+
+def test_benchmark():
+    b = _design("abb_irb1200", "irb1200_5_90.urdf").benchmark(10)
+    assert b["analytical"]["success"] == 1.0 and b["analytical"]["error_mm"] < 1e-6
+    assert b["numerical"]["success"] >= 0.8 and b["analytical"]["ms"] < b["numerical"]["ms"]
+
+
+# ---- the app on the example world ------------------------------------------------------------------------------
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_example_world():
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    path = ARMS / "project.yaml"
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    try:
+        app.start()
+        assert app.scene is not None, app.error
+        robots = [e for e, x in app.scene["elements"].items() if x["type"] == "robot"]
+        assert len(robots) == 5
+        for eid in robots:  # every arm starts in the same task pose: tool 0.45 m ahead, 0.45 m up
+            frame = app._tips(eid)[0]
+            k = app.kinematics(eid, frame)
+            base = app._root_world(eid)[:3, 3]
+            assert np.asarray(k["position"]) - base == pytest.approx([0.45, 0.0, 0.45], abs=1e-3), eid
+        sols = app.ik_all("abb_irb1200", "tool0", np.asarray(app.kinematics("abb_irb1200", "tool0")["world"]))
+        assert sum(s["exact"] and s["within_limits"] for s in sols) >= 2
+        app.set_joint_values("abb_irb1200", sols[-1]["values"], check=False)
+        app.show_axis_lines("kuka_kr6r900", "tool0")
+        assert len(app._axis_nodes) == 2  # the axes and the wrist centre
+        arms = app.compare_arms(5)
+        assert {a["element"] for a in arms} == set(robots) and all("benchmark" in a for a in arms)
+    finally:
+        app.close()
+
+
+def test_vendor_tool(tmp_path):
+    """A model from a ROS-like package becomes a self-contained folder that loads without the package."""
+    pkg = tmp_path / "src" / "demo_desc"
+    (pkg / "meshes").mkdir(parents=True)
+    (pkg / "urdf").mkdir()
+    (pkg / "package.xml").write_text("<package><name>demo_description</name><license>BSD</license></package>")
+    import trimesh
+
+    trimesh.creation.box(extents=[0.1, 0.1, 0.1]).export(pkg / "meshes" / "b.stl")
+    (pkg / "urdf" / "r.urdf").write_text("<robot name='r'><link name='a'><visual><geometry>"
+                                         "<mesh filename='package://demo_description/meshes/b.stl'/></geometry></visual></link></robot>")
+    out = tmp_path / "vendored"
+    r = subprocess.run([sys.executable, str(Path(__file__).parents[1] / "tools" / "vendor_model.py"),
+                        str(pkg / "urdf" / "r.urdf"), str(out), "--name", "r"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    text = (out / "r.urdf").read_text()
+    assert "meshes/demo_description/meshes/b.stl" in text and "package://" not in text
+    assert (out / "meshes" / "demo_description" / "meshes" / "b.stl").exists()
+    assert "BSD" in (out / "SOURCE.md").read_text()
+    import shutil
+
+    shutil.rmtree(tmp_path / "src")  # without the package it still loads
+    from studio.urdf.prepare import prepare
+
+    assert not prepare(out / "r.urdf").missing

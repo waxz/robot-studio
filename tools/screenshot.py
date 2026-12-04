@@ -53,6 +53,8 @@ def main() -> int:
     ap.add_argument("--element", help="element to select (robot, prop, generated shape)")
     ap.add_argument("--ik", help="ELEMENT/FRAME=x,y,z: solve IK to this position (orientation kept) before the screenshot")
     ap.add_argument("--ik-target", help="ELEMENT/FRAME: show the draggable IK target")
+    ap.add_argument("--click", action="append", default=[], help="CSS selector to click in the panel (after --tab), in order")
+    ap.add_argument("--click-wait", type=float, default=4.0, help="seconds after each --click")
     ap.add_argument("--scroll", help="CSS selector to scroll into view in the panel before the screenshot")
     args = ap.parse_args()
 
@@ -133,6 +135,9 @@ def main() -> int:
             if args.tab:
                 page.click(f".tab:has-text('{args.tab}')")
             page.wait_for_timeout(1500)
+            for sel in args.click:
+                page.click(sel)
+                page.wait_for_timeout(int(args.click_wait * 1000))
             if args.scroll:
                 page.eval_on_selector(args.scroll, "e => e.scrollIntoView({block: 'start'})")
                 page.wait_for_timeout(800)

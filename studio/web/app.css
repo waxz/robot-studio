@@ -249,3 +249,17 @@ table.t td.mono { font-family: var(--mono); font-size: 11px; }
 .heat { width: 100%; height: 240px; }
 #kin-use-sel { white-space: nowrap; flex: none; }
 .form .xyz { min-width: 0; }
+.feat { margin: 2px 0; padding-left: 14px; position: relative; font-size: 12px; }
+.feat::before { content: "•"; position: absolute; left: 3px; color: var(--brand); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+.badge.good { background: var(--ok-soft); color: var(--ok); } .badge.mid { background: var(--warn-soft); color: var(--warn); }
+.badge.neutral { background: #eef0f3; color: var(--muted); }
+.sol { display: grid; grid-template-columns: 22px 1fr auto auto; gap: 6px; align-items: center; padding: 3px 6px;
+  border-bottom: 1px solid #f0f1f4; font-size: 12px; }
+.sol .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.sol.out { opacity: .5; }
+table.t td.wrap { white-space: normal; min-width: 160px; }
+.arm-row { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-top: 8px; cursor: pointer; }
+.arm-row:hover { border-color: var(--brand); }
+.metrics.five { grid-template-columns: repeat(5, 1fr); margin: 4px 0 0; }
+.metrics.five .metric .v { font-size: 13px; }

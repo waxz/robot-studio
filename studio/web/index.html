@@ -137,10 +137,12 @@
         </div>
       </div>
       <div id="kin-dof" class="card"></div>
+      <div id="kin-design" class="card"></div>
       <div id="kin-jac" class="card"></div>
       <div id="kin-ik" class="card">
         <div class="card-title">Inverse kinematics <span class="hint">damped least squares, within the joint limits</span></div>
         <div class="form">
+          <label>solver</label><span id="kin-solver" class="seg small"><button data-s="num" title="damped least squares from the current pose: one solution, nearest">numerical</button><button data-s="all" title="closed form (EAIK): every configuration, exact">all analytical solutions</button></span>
           <label>target</label><span id="kin-mode" class="seg small"><button data-o="1">position + orientation</button><button data-o="0">position only</button></span>
           <label>position m</label><span id="kin-pos" class="xyz"></span>
           <label>rotation °</label><span id="kin-rpy" class="xyz"></span>
@@ -158,6 +160,12 @@
         <div id="kin-ik-result"></div>
       </div>
       <div id="kin-grav" class="card"></div>
+      <div id="kin-compare" class="card">
+        <div class="card-title">Compare arms <span class="hint">every robot in this world, the same random reachable targets</span></div>
+        <div class="form-actions" style="margin-top:0"><button id="kin-compare-run" class="btn small primary">Run comparison</button>
+          <span class="hint" style="align-self:center">30 targets per arm, a few seconds</span></div>
+        <div id="kin-compare-out"></div>
+      </div>
     </section>
 
     <section id="tab-scene" class="tabpane">

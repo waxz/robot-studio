@@ -486,6 +486,66 @@ base). Joint values are the studio's; continuous joints are converted to Pinocch
   (`tests/test_kinematics.py`: a planar two-link arm with its analytic Jacobian, workspace and gravity; the app on
   the built-in backend; UR5e from GitHub).
 
+### 3.13 Arm design: how the joint axes make the IK easy (industrial arms against UR and FR3)
+
+`studio/arm_design.py`, in the Kinematics tab ("Arm design", "Compare arms", and "all analytical solutions" in the
+IK card). Example world: `examples/industrial_arms` (FANUC LR Mate 200iD, ABB IRB 1200-5/0.9, KUKA KR 6 R900 sixx,
+UR5e, Franka FR3), each vendored from its ROS-Industrial or vendor package with `tools/vendor_model.py` (expanded URDF,
+only the meshes used, license, SOURCE.md with repository and commit), all in the same task pose (tool 0.45 m ahead,
+0.45 m up, pointing down: the analytical solution nearest the zero pose).
+
+What it computes from the model (Pinocchio, zero pose): each joint axis as a line; for each pair of neighbours,
+parallel / intersecting / skew with the offset; the DH parameters (modified, Craig) recovered from the lines; whether
+the last three axes meet (spherical wrist, residual); the kinematic family and whether a closed form is known (EAIK,
+subproblem decomposition, BSD-3; built from the same axes and the studio's tool frame); every analytical solution,
+each checked with Pinocchio's forward kinematics; the reach; and a benchmark: random reachable targets (forward
+kinematics of random values within the limits) solved by both solvers. In the 3D view, "axis lines" draws the chain's
+axes as long lines and the wrist centre, so parallel and intersecting axes are seen.
+
+DH parameters recovered from the URDFs (mm) match the manufacturers' published values: FANUC LR Mate 200iD
+a1 50, a2 330, a3 35, d4 335, d6 80; ABB IRB 1200 a2 448, a3 42, d4 451, d6 82; KUKA KR 6 R900 a1 25, a2 455, a3 35,
+d4 420, d6 80; UR5e a2 425, a3 392.2, d4 133.3, d5 99.7, d6 99.6 (tested).
+
+| Arm | Axes | Layout (EAIK family) | Exact solutions (within limits) | Analytical | Numerical: success, median, slowest |
+|---|---:|---|---|---|---|
+| FANUC LR Mate 200iD | 6 | spherical wrist, axes 2 ∥ 3 | 7.2 (4.7) | 23 µs | 97 %, 1.5 ms, 370 ms |
+| ABB IRB 1200 | 6 | spherical wrist, axes 2 ∥ 3 | 8.0 (5.1) | 25 µs | 98 %, 1.1 ms, 380 ms |
+| KUKA KR 6 R900 | 6 | spherical wrist, axes 2 ∥ 3 | 7.6 (5.0) | 20 µs | 98 %, 1.5 ms, 390 ms |
+| UR5e | 6 | axes 2 ∥ 3 ∥ 4, offset wrist | 6.9 (6.9) | 33 µs | 100 %, 1.9 ms, 235 ms |
+| Franka FR3 | 7 | redundant; joint 7 held and swept (24 values): spherical shoulder | 76 per sweep (20) | 0.29 ms | 97 %, 33 ms, 380 ms |
+
+(30–50 targets each, studio process alone; inside the running studio the times roughly double. Analytical error:
+1e-13 to 1e-10 mm, i.e. floating point. Numerical: damped least squares from the zero pose, up to 12 restarts,
+stopping at 0.1 mm.)
+
+Evaluation:
+- **The industrial layout is designed for the IK.** FANUC, ABB and KUKA make the same two choices: the last three axes
+  meet in one point (a spherical wrist) and axes 2 and 3 are parallel. The first separates position from
+  orientation (Pieper, 1968): the wrist centre is the tool point minus the fixed tool offset along the tool axis, it
+  depends on axes 1-3 only; axis 1 turns toward it, axes 2 ∥ 3 reach it as a planar two-link arm (cosine law); the
+  wrist's three axes then produce the orientation as Euler angles. Every step is closed form: up to 8 exact
+  solutions (front/back × elbow up/down × wrist flip/no flip), the configuration an industrial controller asks the
+  programmer to choose (FANUC's configuration string). No iteration, no convergence question, microseconds; the
+  singularities are also simple to state (wrist: axes 4 and 6 aligned, joint 5 at 0; elbow: arm stretched; shoulder:
+  wrist centre on axis 1), so the controller can avoid or handle them by rule. The small offsets (FANUC a1 50 mm,
+  a3 35 mm; KUKA a1 25, a3 35) do not break this: they keep axes parallel or intersecting.
+- **UR trades the spherical wrist for three parallel axes.** Its wrist axes are offset (the last three miss a common
+  point by 50 mm), but axes 2, 3, 4 are parallel, which still gives a closed form with up to 8 solutions. The offsets
+  let every joint turn ±360° without the links colliding (all solutions within limits: 6.9 of 6.9) and keep the
+  hollow-shaft modular joints identical; the price is a sideways shoulder–wrist offset (d4 133 mm): to put the tool
+  straight ahead of the base, axis 1 turns 17° (example world), and its singularities are less intuitive (wrist
+  singularity when axes 2-4's plane contains axis 6).
+- **A 7-axis arm cannot be "solved", only parameterised.** FR3 has one redundant axis: the solutions form a family.
+  Holding one joint (joint 7, as in Franka's analytical IK) leaves a 6-axis arm with a closed form; sweeping it gives
+  dozens of solutions per target. Numerical IK is 15-20 times slower here (one solution, from one start); the
+  redundancy is used for other goals (elbow position, joint limits, obstacles).
+- **Numerical IK is general but unreliable in the tail**: 97-100 % success and a slowest case of several hundred
+  ms (restarts) even on these arms, where the analytical solver never fails and takes the same time for every
+  target. This is the practical reason industrial controllers use closed forms, and why the mechanical design keeps
+  them possible.
+- Not covered: whether the real robot matches its model (calibration, 3.12 note); collision-free choice among the
+  solutions (each can be applied with the collision check; picking automatically is a next step).
+
 ## 4. Configuration
 
 | File | Where | Content |
