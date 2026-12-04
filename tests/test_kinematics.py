@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from studio.config import AppConfig, SimulatorConfig
+from studio.ik_plugins import solve as ik_solve
 from studio.kinematics import Kinematics, target_matrix
 
 pytest.importorskip("pinocchio")
@@ -65,16 +66,20 @@ def test_root_placement(planar):
 
 
 def test_ik(planar):
+    """The built-in numerical solver (studio/ik_solvers/numerical.py), through the solver contract."""
     target = target_matrix([0.6, 0.3, 0.0])
-    r = planar.ik("tip", target, {"j1": 0.1, "j2": 0.2}, orientation=False)
-    assert r["converged"] and r["position_error"] < 1e-3
-    assert planar.placement("tip", r["values"])[:3, 3] == pytest.approx([0.6, 0.3, 0.0], abs=1e-3)
-    far = planar.ik("tip", target_matrix([1.5, 0, 0]), {}, orientation=False, restarts=2)
-    assert not far["converged"] and far["position_error"] == pytest.approx(1.5 - (L1 + L2), abs=1e-3)
+    out = ik_solve(planar, "tip", target, {"j1": 0.1, "j2": 0.2}, "num", orientation=False)
+    (r,) = out["solutions"]
+    assert r["exact"] and r["position_error"] < 1e-4 and out["info"]["starts"] == 1
+    assert planar.placement("tip", r["values"])[:3, 3] == pytest.approx([0.6, 0.3, 0.0], abs=1e-4)
+    far = ik_solve(planar, "tip", target_matrix([1.5, 0, 0]), {}, "num", orientation=False, options={"restarts": 2})
+    (r,) = far["solutions"]
+    assert not r["exact"] and r["position_error"] == pytest.approx(1.5 - (L1 + L2), abs=1e-3)
+    assert far["info"]["starts"] == 3
     # an orientation the arm can reach: the tip pointing along +y at (0, 0.9)
     pose = target_matrix([0.0, L1 + L2, 0.0], [0, 0, 90])
-    r = planar.ik("tip", pose, {"j1": 0.5, "j2": 0.5}, orientation=True)
-    assert r["converged"] and r["rotation_error"] < 1e-2
+    (r,) = ik_solve(planar, "tip", pose, {"j1": 0.5, "j2": 0.5}, "num", orientation=True)["solutions"]
+    assert r["exact"] and r["rotation_error"] < 1e-3
 
 
 def test_gravity_matches_static_torques(planar):
@@ -141,5 +146,7 @@ def test_ur5e_ik_and_singularity():
     rng = np.random.default_rng(3)
     for _ in range(10):
         q = {j["name"]: float(rng.uniform(-2.5, 2.5)) for j in k.joints}
-        r = k.ik("tool0", k.placement("tool0", q), {}, orientation=True)
-        assert r["converged"]
+        out = ik_solve(k, "tool0", k.placement("tool0", q), {}, "num", orientation=True)
+        assert out["solutions"][0]["exact"]
+        every = ik_solve(k, "tool0", k.placement("tool0", q), {}, "all")  # the analytical solver, same contract
+        assert 1 <= sum(s["exact"] for s in every["solutions"]) <= 8 and every["info"]["method"] == "closed form"

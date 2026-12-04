@@ -32,7 +32,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/open               {"path"}: another project file (or its folder), inside the workspaces
     POST /api/new                {"name", "workspace"?, "simulator"?}: a new project folder, opened
     POST /api/kinematics         {"element", "frame"}: DoF, Jacobian, singular values at the current pose (Pinocchio)
-    POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?}: solve, apply
+    POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?, "solver"?}: solve
+                                 with any solver (num, all, or file:...), apply the best solution
     POST /api/design             {"element", "frame"}: the arm's axis geometry, DH, wrist, kinematic family, reach
     POST /api/ik_all             {"element", "frame", "pos", "rpy_deg"?}: every analytical IK solution (not applied)
     GET  /api/ik_solvers         your IK solvers (ik_solvers/ in the workspaces) and the examples
@@ -304,7 +305,7 @@ class _Handler(BaseHTTPRequestHandler):
                 target = target_matrix(data["pos"], data.get("rpy_deg"), current)
                 app.move_ik_target(target)  # the 3D target shows what was solved
                 r = app.solve_ik(data["element"], data["frame"], target, bool(data.get("orientation", True)),
-                                 data.get("check"))
+                                 data.get("check"), solver=data.get("solver", "num"))
                 return self._json({"ok": True, "result": r})
             if path == "/api/ik_target":
                 app.show_ik_target(data.get("element"), data.get("frame"), bool(data.get("orientation", True)),

@@ -551,9 +551,15 @@ base). Joint values are the studio's; continuous joints are converted to Pinocch
   the chosen solver: numerical (one solution, no restarts while dragging, with restarts on release) or analytical
   (every solution at each update, the arm takes the one nearest its current pose, and the panel shows the table and
   the error, as "Find all solutions" does).
-- **Your own IK solvers** (`studio/ik_plugins.py`). The IK card's solver menu: the built-in numerical solver, "all
-  analytical solutions", then every Python file in the workspace's `ik_solvers/` folder ("Your solvers") and the
-  examples in `studio/ik_solvers/` (damped least squares with restarts; cyclic coordinate descent, position only).
+- **IK solvers, built in and yours alike** (`studio/ik_plugins.py`). Every solver is a file with the same contract:
+  the built-in ones in `studio/ik_solvers/` (`numerical.py`, id "num": damped least squares with seeded restarts,
+  the solver that was `Kinematics.ik`; `analytical.py`, id "all": every exact solution through the arm's geometry,
+  EAIK or the CRX 1-D search) are the reference for yours; the examples sit beside them (damped least squares;
+  cyclic coordinate descent, position only); yours go in the workspace's `ik_solvers/` folder. The studio runs all of
+  them through `ik_plugins.solve`: the Solve button, the 3D target (while dragging `options = {"restarts": 0}`; on
+  release a full solve), the benchmark, the arm comparison. `problem.options` carries such requests to a solver,
+  `problem.info` carries what it reports back (iterations, starts, method); `problem.limited` marks the joints with
+  limits (`clip` leaves continuous joints alone). The menu groups them: built in, yours, examples.
   A solver is `solve(problem) -> joint vector | list of them | None`; `problem` gives the chain's joints and limits,
   the seed (the current values), the target (root frame), `fk`, `jacobian` (matches `error`), `error`, `axes` (for
   geometric solvers), `clip`, `random`. The studio verifies every solution with Pinocchio (reached: 0.1 mm and

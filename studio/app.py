@@ -835,51 +835,47 @@ class StudioApp:
                   limit=self.last_limit)
         return reply
 
+    def ik_solve(self, element: str, frame: str, target_world: np.ndarray, solver: str = "num",
+                 orientation: bool = True, options: dict | None = None, seed: dict | None = None) -> dict:
+        """Any IK solver (studio/ik_solvers/: built in, examples; the workspace's ik_solvers/: yours) on one target
+        in the world, from the current joint values: its solutions, each verified (studio/ik_plugins.run)."""
+        from studio.ik_plugins import solve, solver_dirs
+
+        target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
+        d = self.design(element, frame)
+        return solve(self.kin(element), frame, target_root, seed if seed is not None else self._values(element),
+                     solver, orientation, options=options, dirs=solver_dirs(self.workspaces),
+                     label=d._label if len(d.joints) == 6 else None)
+
     def solve_ik(self, element: str, frame: str, target: np.ndarray, orientation: bool = True,
                  check: bool | None = None, restarts: int = 12, apply: bool = True,
-                 target_json: dict | None = None) -> dict:
-        """IK to a world pose; the result is applied to the robot (with the collision check when on)."""
-        k = self.kin(element)
-        r = k.ik(frame, target, self._values(element), self._root_world(element), orientation=orientation,
-                 restarts=restarts)
-        if apply:
-            reply = self.set_joint_values(element, r["values"], check)
+                 target_json: dict | None = None, solver: str = "num") -> dict:
+        """IK to a world pose with any solver; the first solution that reaches the target within the limits (the
+        nearest the current pose) is applied (with the collision check when on). The panel gets the result, every
+        solution, what the solver printed and the target."""
+        out = self.ik_solve(element, frame, target, solver, orientation if solver != "all" else True,
+                            options={"restarts": restarts})
+        sols = out["solutions"]
+        best = next((x for x in sols if x["exact"] and x["within_limits"]), sols[0] if sols else None)
+        info = out.get("info") or {}
+        r = {"element": element, "frame": frame, "orientation": orientation, "joints": out.get("joints", []),
+             "iterations": info.get("iterations", 0), "starts": info.get("starts", 1), "ms": out["ms"],
+             "solver": solver, "plugin_error": out["error"], "values": best["values"] if best else {},
+             "converged": bool(best and best["exact"] and best["within_limits"]), "limited": False,
+             "position_error": best["position_error"] if best else None,
+             "rotation_error": best["rotation_error"] if best else None}
+        if best is not None:
+            kin = self.kin(element)
+            r["at_limit"] = [n for n, v in best["values"].items() if kin.by_name[n]["nq"] == 1 and
+                             (abs(v - kin.by_name[n]["lower"]) < 1e-6 or abs(v - kin.by_name[n]["upper"]) < 1e-6)]
+        if apply and best is not None and best["within_limits"]:
+            reply = self.set_joint_values(element, best["values"], check)
             r["limited"] = bool(reply.get("limited"))
             if r["limited"]:
                 r["converged"] = False
-        r["element"], r["frame"] = element, frame
-        self.emit("ik", result={kk: v for kk, v in r.items() if kk != "values"}, target=target_json)
+        self.emit("ik", result={kk: v for kk, v in r.items() if kk != "values"}, solutions=sols[:40],
+                  target=target_json, log=out["log"], plugin_error=out["error"], ms=out["ms"])
         return r
-
-    def _drag_all(self, element: str, frame: str, m: np.ndarray, check: bool | None, final: bool) -> None:
-        """Dragging with the analytical solver: every solution for the handle's pose; the arm takes the one nearest
-        its current pose (continuity while dragging); the panel gets the table."""
-        sols = self.ik_all(element, frame, m)
-        usable = [x for x in sols if x["exact"] and x["within_limits"]]
-        r = {"element": element, "frame": frame, "orientation": True, "starts": 1, "iterations": 0,
-             "joints": list(usable[0]["values"]) if usable else [], "at_limit": []}
-        if usable:  # solve_all sorts them nearest the current values first
-            reply = self.set_joint_values(element, usable[0]["values"], check if final else False)
-            r.update(converged=not reply.get("limited"), limited=bool(reply.get("limited")),
-                     position_error=usable[0]["position_error"], rotation_error=usable[0]["rotation_error"])
-        else:
-            r.update(converged=False, limited=False, position_error=None, rotation_error=None)  # JSON: no NaN
-        self.emit("ik", result=r, solutions=sols[:40], target=self._target_json(m))
-
-    def _drag_plugin(self, element, frame, m, solver, orientation, check, final) -> None:
-        out = self.ik_plugin(element, frame, m, solver, orientation)
-        sols = out["solutions"]
-        best = next((x for x in sols if x["exact"] and x["within_limits"]), sols[0] if sols else None)
-        r = {"element": element, "frame": frame, "orientation": orientation, "starts": 1, "iterations": 0,
-             "joints": out.get("joints", []), "at_limit": [], "ms": out["ms"], "plugin_error": out["error"]}
-        if best is not None and best["within_limits"]:
-            reply = self.set_joint_values(element, best["values"], check if final else False)
-            r.update(converged=best["exact"] and not reply.get("limited"), limited=bool(reply.get("limited")),
-                     position_error=best["position_error"], rotation_error=best["rotation_error"])
-        else:
-            r.update(converged=False, limited=False, position_error=None, rotation_error=None)
-        self.emit("ik", result=r, solutions=sols[:40], target=self._target_json(m), log=out["log"],
-                  plugin_error=out["error"], ms=out["ms"])
 
     @staticmethod
     def _target_json(m: np.ndarray) -> dict:
@@ -923,13 +919,10 @@ class StudioApp:
                 return  # the next update brings a newer pose
             self._ik_busy = True
             try:
-                if solver == "all":
-                    self._drag_all(element, frame, m, check, final)
-                elif solver.startswith("file:"):
-                    self._drag_plugin(element, frame, m, solver, orientation, check, final)
-                else:
-                    self.solve_ik(element, frame, m, orientation, check if final else False,
-                                  restarts=12 if final else 0, target_json=self._target_json(m))
+                # every solver the same way; while dragging no restarts (the arm follows from where it is),
+                # on release a full solve and, if asked, the collision check
+                self.solve_ik(element, frame, m, orientation, check if final else False,
+                              restarts=12 if final else 0, target_json=self._target_json(m), solver=solver)
             finally:
                 self._ik_busy = False
 
@@ -950,9 +943,8 @@ class StudioApp:
         return {"element": element, **d.report(), **d.reach(500)}
 
     def ik_all(self, element: str, frame: str, target_world: np.ndarray) -> list[dict]:
-        """Every analytical IK solution (closed-form arms), for the panel to apply one."""
-        target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
-        return self.design(element, frame).solve_all(target_root, self._values(element))
+        """Every analytical IK solution (the built-in "all" solver), for the panel to apply one."""
+        return self.ik_solve(element, frame, target_world, "all")["solutions"]
 
     # ---- your own IK solvers (studio/ik_plugins.py) ----------------------------------------------------------------
     def ik_solvers(self) -> dict:
@@ -962,60 +954,31 @@ class StudioApp:
         return {"solvers": discover(dirs), "dirs": [str(d) for d in dirs],
                 "workspace_dir": str(dirs[0]) if self.workspaces else None}
 
-    def _plugin_file(self, solver: str) -> Path:
-        from studio.ik_plugins import solver_dirs
-
-        path = Path(solver[5:] if solver.startswith("file:") else solver).resolve()
-        if not any(d.resolve() in path.parents for d in solver_dirs(self.workspaces)):
-            raise PermissionError(f"{path} is not in an ik_solvers folder")
-        return path
-
     def ik_plugin(self, element: str, frame: str, target_world: np.ndarray, solver: str, orientation: bool = True,
                   seed: dict | None = None) -> dict:
-        """Run your solver once (seed: the current joint values) and verify what it returns."""
-        from studio.ik_plugins import Problem, run
-
-        target_root = np.linalg.inv(self._root_world(element)) @ np.asarray(target_world, float)
-        problem = Problem(self.kin(element), frame, target_root, seed if seed is not None else self._values(element),
-                          orientation)
-        d = self.design(element, frame)
-        out = run(self._plugin_file(solver), problem, d._label if len(d.joints) == 6 else None)
-        out["joints"] = problem.joints
-        return out
+        return self.ik_solve(element, frame, target_world, solver, orientation, seed=seed)
 
     def ik_benchmark(self, element: str, frame: str, solver: str, n: int = 30, orientation: bool = True) -> dict:
-        """A solver on n random reachable targets (forward kinematics of random values within the limits), each
+        """Any solver on n random reachable targets (forward kinematics of random values within the limits), each
         solved from the zero pose: how often it reaches the target within the limits, how long it takes."""
-        from studio.ik_plugins import Problem, run
+        from studio.ik_plugins import solve, solver_dirs
 
         d = self.design(element, frame)
         rng = np.random.default_rng(0)
         targets = [d.kin.placement(frame, d._random(rng)) for _ in range(n)]
         ok, ms, errs, counts, failures = 0, [], [], [], []
         for T in targets:
-            if solver in ("num", "all"):
-                import time as _t
-
-                t0 = _t.perf_counter()
-                if solver == "num":
-                    r = d.kin.ik(frame, T, {}, orientation=orientation, joints=d.joints)
-                    sols = [{"exact": r["converged"], "within_limits": True, "position_error": r["position_error"]}]
-                else:
-                    sols = d.solve_all(T)
-                ms.append(1000 * (_t.perf_counter() - t0))
-                err = None
-            else:
-                out = run(self._plugin_file(solver), Problem(d.kin, frame, T, {}, orientation, d.joints))
-                sols, err = out["solutions"], out["error"]
-                ms.append(out["ms"])
-                if err:
-                    failures.append(err)
-                    if len(failures) >= 3:
-                        break
-            good = [x for x in sols if x["exact"] and x["within_limits"]]
+            out = solve(d.kin, frame, T, {}, solver, orientation if solver != "all" else True, d.joints,
+                        dirs=solver_dirs(self.workspaces))
+            ms.append(out["ms"])
+            if out["error"]:
+                failures.append(out["error"])
+                if len(failures) >= 3:
+                    break
+            good = [x for x in out["solutions"] if x["exact"] and x["within_limits"]]
             ok += bool(good)
             counts.append(len(good))
-            errs.append(min((x["position_error"] for x in sols), default=float("nan")))
+            errs.append(min((x["position_error"] for x in out["solutions"]), default=float("nan")))
         done = len(ms)
         return {"solver": solver, "targets": done, "success": ok / max(done, 1),
                 "ms": float(np.median(ms)) if ms else None, "ms_max": float(np.max(ms)) if ms else None,

@@ -1,4 +1,5 @@
-"""Kinematic analysis with Pinocchio: degrees of freedom, frame Jacobians, singularities, inverse kinematics.
+"""Kinematic analysis with Pinocchio: degrees of freedom, frame Jacobians, singularities. (Inverse kinematics: the
+solvers in studio/ik_solvers/, run through studio/ik_plugins.py, built-in and yours alike.)
 
 Runs in the studio (not in a worker) on the robot's prepared URDF (or MJCF), so it works with every backend. The
 robot's root link is fixed: Pinocchio's universe is the root link's frame, placed in the world where the scene has
@@ -8,7 +9,6 @@ model) and are not variables.
     kin = Kinematics.load(urdf)
     kin.dof()                                  # joints, nq, nv, types, mimic
     kin.analyze("tool0", q, root_world)        # Jacobian (world axes, at the frame's origin), singular values ...
-    kin.ik("tool0", target_world, q, root_world, orientation=True)
 """
 
 from __future__ import annotations
@@ -179,85 +179,6 @@ class Kinematics:
         self.model.gravity.linear = np.array([0.0, 0.0, -float(g)])
         tau = pin.computeGeneralizedGravity(self.model, self.data, self.q_of(values))
         return {j["name"]: float(tau[j["idx_v"]]) for j in self.joints if j["nv"] == 1}
-
-    # ---- inverse kinematics -------------------------------------------------------------------------------------
-    def ik(self, frame: str, target_world: np.ndarray, values: dict, root_world: np.ndarray | None = None,
-           orientation: bool = True, iterations: int = 300, tol_pos: float = 1e-4, tol_rot: float = 1e-3,
-           damping: float = 1e-3, joints: list[str] | None = None, restarts: int = 12) -> dict:
-        """Damped least squares from the current values to the target pose (world), within the joint limits.
-        orientation False: position only. joints: the joints that may move (default: the frame's chain). When the
-        current values do not lead there (a local minimum, a joint limit), up to `restarts` more starts from
-        random values within the limits (seeded: the same call gives the same answer); the closest result wins,
-        and among converged ones the one nearest the current values."""
-        first = self._ik(frame, target_world, values, root_world, orientation, iterations, tol_pos, tol_rot, damping, joints)
-        if first["converged"] or restarts <= 0:
-            return first
-        rng = np.random.default_rng(0)
-        results = [first]
-        for _ in range(restarts):
-            seed = dict(values)
-            for n in first["joints"]:
-                j = self.by_name[n]
-                lo, hi = (j["lower"], j["upper"]) if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else (-np.pi, np.pi)
-                seed[n] = float(rng.uniform(lo, hi))
-            r = self._ik(frame, target_world, seed, root_world, orientation, iterations, tol_pos, tol_rot, damping, joints)
-            results.append(r)
-            if r["converged"]:
-                break
-        done = [r for r in results if r["converged"]]
-        if done:
-            best = min(done, key=lambda r: sum((r["values"][n] - float(values.get(n, 0.0))) ** 2 for n in r["joints"]))
-        else:
-            best = min(results, key=lambda r: r["position_error"] + 0.1 * r["rotation_error"])
-        best["starts"] = len(results)
-        return best
-
-    def _ik(self, frame, target_world, values, root_world, orientation, iterations, tol_pos, tol_rot, damping, joints):
-        pin = self.pin
-        fid = self.frame_id(frame)
-        root = np.eye(4) if root_world is None else np.asarray(root_world, float)
-        target = np.linalg.inv(root) @ np.asarray(target_world, float)  # in the root frame
-        names = [j for j in (joints or self.chain(frame)) if j in self.by_name]
-        if not names:
-            raise ValueError(f"no joint moves '{frame}'")
-        cols = [self.by_name[n]["idx_v"] for n in names]
-        q = self.q_of(values)
-        lo, hi = self.model.lowerPositionLimit, self.model.upperPositionLimit
-        best = None
-        for it in range(iterations + 1):
-            pin.framesForwardKinematics(self.model, self.data, q)
-            cur = self.data.oMf[fid]
-            e_pos = target[:3, 3] - cur.translation
-            e_rot = pin.log3(target[:3, :3] @ cur.rotation.T) if orientation else np.zeros(3)  # world-aligned
-            err = np.hstack([e_pos, e_rot])
-            norm = (float(np.linalg.norm(e_pos)), float(np.linalg.norm(e_rot)))
-            if best is None or norm[0] + 0.1 * norm[1] < best[0][0] + 0.1 * best[0][1]:
-                best = (norm, q.copy(), it)
-            if norm[0] < tol_pos and norm[1] < tol_rot:
-                break
-            if it == iterations:
-                break
-            J = np.asarray(pin.computeFrameJacobian(self.model, self.data, q, fid,
-                                                    pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)).reshape(6, -1)[:, cols]
-            if not orientation:
-                J, err = J[:3], err[:3]
-            lam = damping + 0.01 * float(err @ err)  # more damping far away (Levenberg-Marquardt style)
-            dq_s = J.T @ np.linalg.solve(J @ J.T + lam * np.eye(J.shape[0]), err)
-            dq = np.zeros(self.model.nv)
-            dq[cols] = dq_s
-            step = min(1.0, 0.5 / (np.abs(dq).max() + 1e-12))  # at most 0.5 rad or m per iteration
-            q = pin.integrate(self.model, q, dq * step)
-            for n in names:  # stay within the limits (continuous joints have none)
-                j = self.by_name[n]
-                if j["nq"] == 1 and np.isfinite(lo[j["idx_q"]]) and np.isfinite(hi[j["idx_q"]]) and hi[j["idx_q"]] > lo[j["idx_q"]]:
-                    q[j["idx_q"]] = np.clip(q[j["idx_q"]], lo[j["idx_q"]], hi[j["idx_q"]])
-        (pos_err, rot_err), qb, its = best
-        ok = pos_err < max(tol_pos * 10, 1e-3) and (not orientation or rot_err < max(tol_rot * 10, 1e-2))
-        out = self.values_of(qb)
-        return {"values": {n: out[n] for n in names}, "converged": bool(ok), "position_error": pos_err,
-                "rotation_error": rot_err, "iterations": its, "joints": names, "orientation": orientation,
-                "starts": 1, "at_limit": [n for n in names if self.by_name[n]["nq"] == 1 and
-                             (abs(out[n] - self.by_name[n]["lower"]) < 1e-6 or abs(out[n] - self.by_name[n]["upper"]) < 1e-6)]}
 
 
 def target_matrix(pos, rpy_deg=None, base: np.ndarray | None = None) -> np.ndarray:

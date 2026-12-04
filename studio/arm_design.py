@@ -428,12 +428,14 @@ class ArmDesign:
         rng = np.random.default_rng(seed)
         targets = [self.kin.placement(self.frame, self._random(rng)) for _ in range(n)]
         num_ok, num_t, num_err = 0, [], []
-        for T in targets:
-            t = time.perf_counter()
-            r = self.kin.ik(self.frame, T, {}, orientation=len(self.joints) >= 6, joints=self.joints)
-            num_t.append(time.perf_counter() - t)
-            num_ok += r["converged"]
-            num_err.append(r["position_error"])
+        from studio.ik_plugins import solve as ik_solve
+
+        for T in targets:  # the built-in numerical solver (studio/ik_solvers/numerical.py), from the zero pose
+            out = ik_solve(self.kin, self.frame, T, {}, "num", orientation=len(self.joints) >= 6, joints=self.joints)
+            num_t.append(out["ms"] / 1000)
+            best = out["solutions"][0] if out["solutions"] else None
+            num_ok += bool(best and best["exact"] and best["within_limits"])
+            num_err.append(best["position_error"] if best else float("nan"))
         out = {"targets": n, "numerical": {"success": num_ok / n, "ms": 1000 * float(np.median(num_t)),
                                            "ms_max": 1000 * float(np.max(num_t)),
                                            "error_mm": 1000 * float(np.median(num_err))}}

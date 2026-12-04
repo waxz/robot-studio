@@ -1,6 +1,8 @@
-"""Your own IK solvers, run and checked by the studio (the Kinematics tab's solver menu).
+"""IK solvers: the built-in ones and yours, all the same kind of file, run and checked the same way (the
+Kinematics tab's solver menu, the 3D target, benchmarks, the arm comparison).
 
-A solver is a Python file in a workspace's `ik_solvers/` folder (or studio/ik_solvers/, the examples):
+A solver is a Python file: studio/ik_solvers/ holds the built-in ones (numerical.py: damped least squares;
+analytical.py: every exact solution) and examples; a workspace's `ik_solvers/` folder holds yours:
 
     NAME = "My solver"                       # shown in the menu (default: the file name)
     DESCRIPTION = "one line"                 # optional
@@ -15,7 +17,8 @@ joint limits, times the call, and keeps what it printed. A file is reloaded when
 solve again. Solvers run in the studio's process (your own code, like any script you run).
 
 `Problem` (everything in the robot's root frame, joint vectors in chain order):
-    joints, lower, upper           names, limits (arrays; +-inf / +-pi where a joint has none)
+    joints, lower, upper           names, limits (arrays; +-pi where a joint has none)
+    limited                        which joints have limits (clip leaves the others alone)
     seed                           the current joint values (start here)
     target                         4x4 pose to reach (the frame's)
     orientation                    False: only the position matters
@@ -28,6 +31,12 @@ solve again. Solvers run in the studio's process (your own code, like any script
     axes(q) -> (points, dirs)      each joint's axis line (n x 3 each), for geometric solvers (CCD)
     clip(q) -> q                   into the limits
     random(rng) -> q               uniform within the limits
+    options                        what the caller asked for: {"restarts": 0} while dragging the 3D target, ...
+    info                           a dict the solver may fill (iterations, method, ...): returned with the result
+    kin, frame                     the Pinocchio model (studio/kinematics.py) and the link, for solvers that need
+                                   more than the helpers (the analytical one: the arm's geometry)
+
+Built-in solvers set ID (a short name: "num", "all") and KIND = "builtin"; the examples KIND = "example".
 """
 
 from __future__ import annotations
@@ -36,6 +45,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -60,11 +70,16 @@ def discover(dirs: list[Path]) -> list[dict]:
             if f.name.startswith("_"):
                 continue
             entry = {"id": f"file:{f.resolve()}", "file": str(f.resolve()), "builtin": d == BUILTIN_DIR,
-                     "name": f.stem, "description": "", "error": None}
+                     "kind": "example" if d == BUILTIN_DIR else "yours", "name": f.stem, "description": "",
+                     "error": None}
             try:
                 mod = load(f)
                 entry["name"] = getattr(mod, "NAME", f.stem)
                 entry["description"] = getattr(mod, "DESCRIPTION", "")
+                if d == BUILTIN_DIR:
+                    entry["kind"] = getattr(mod, "KIND", "example")
+                    if getattr(mod, "ID", None):
+                        entry["id"] = mod.ID
                 if not callable(getattr(mod, "solve", None)):
                     entry["error"] = "no solve(problem) function"
             except Exception as e:  # listed with its error: fix the file, it is reloaded
@@ -83,7 +98,11 @@ def load(path: Path):
     name = "studio_ik_" + hashlib.sha1(str(path).encode()).hexdigest()[:10]
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    saved, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no __pycache__ next to your solver files
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = saved
     _cache[str(path)] = (mtime, mod)
     return mod
 
@@ -97,8 +116,12 @@ class Problem:
         if not self.joints:
             raise ValueError(f"no joint moves '{frame}'")
         js = [kin.by_name[n] for n in self.joints]
-        self.lower = np.array([j["lower"] if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else -np.pi for j in js])
-        self.upper = np.array([j["upper"] if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else np.pi for j in js])
+        self.kin = kin
+        self.limited = np.array([j["nq"] == 1 and bool(np.isfinite(j["lower"])) and j["upper"] > j["lower"] for j in js])
+        self.lower = np.array([j["lower"] if lim else -np.pi for j, lim in zip(js, self.limited)])
+        self.upper = np.array([j["upper"] if lim else np.pi for j, lim in zip(js, self.limited)])
+        self.options: dict = {}
+        self.info: dict = {}
         self.seed = np.array([float(seed.get(n, 0.0)) for n in self.joints])
         self.target = np.asarray(target_root, float)
         self.orientation = bool(orientation)
@@ -145,7 +168,8 @@ class Problem:
         return np.asarray(pts), np.asarray(dirs)
 
     def clip(self, q) -> np.ndarray:
-        return np.clip(np.asarray(q, float), self.lower, self.upper)
+        q = np.asarray(q, float)
+        return np.where(self.limited, np.clip(q, self.lower, self.upper), q)
 
     def random(self, rng) -> np.ndarray:
         return rng.uniform(self.lower, self.upper)
@@ -197,7 +221,34 @@ def run(path: Path, problem: Problem, label=None) -> dict:
     seed = problem.seed
     rows.sort(key=lambda r: (not r["exact"], not r["within_limits"],
                              sum((r["values"][n] - seed[i]) ** 2 for i, n in enumerate(problem.joints))))
-    return {"solutions": rows, "ms": ms, "log": log.getvalue()[-4000:], "error": None, "calls": problem.calls}
+    return {"solutions": rows, "ms": ms, "log": log.getvalue()[-4000:], "error": None, "calls": problem.calls,
+            "info": problem.info}
+
+
+def solver_file(solver: str, dirs: list[Path] | None = None) -> Path:
+    """The file of a solver id: a built-in short id ("num", "all"), "file:<path>", or a path. Only files in the
+    solver folders (`dirs`, default: the built-in one) run."""
+    dirs = [Path(d).resolve() for d in (dirs or [BUILTIN_DIR])]
+    if not solver.startswith("file:") and "/" not in solver and not solver.endswith(".py"):
+        for f in sorted(BUILTIN_DIR.glob("*.py")):
+            if not f.name.startswith("_") and getattr(load(f), "ID", None) == solver:
+                return f.resolve()
+        raise KeyError(f"no built-in IK solver '{solver}'")
+    path = Path(solver[5:] if solver.startswith("file:") else solver).resolve()
+    if not any(d in path.parents for d in dirs + [BUILTIN_DIR.resolve()]):
+        raise PermissionError(f"{path} is not in an ik_solvers folder")
+    return path
+
+
+def solve(kin, frame: str, target_root: np.ndarray, seed: dict | None = None, solver: str = "num",
+          orientation: bool = True, joints: list[str] | None = None, options: dict | None = None,
+          dirs: list[Path] | None = None, label=None) -> dict:
+    """Any solver on one target (root frame): run() of its file. The studio calls every solver this way."""
+    problem = Problem(kin, frame, target_root, seed or {}, orientation, joints)
+    problem.options.update(options or {})
+    out = run(solver_file(solver, dirs), problem, label)
+    out["joints"] = problem.joints
+    return out
 
 
 TEMPLATE = (BUILTIN_DIR / "dls_example.py")

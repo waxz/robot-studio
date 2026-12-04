@@ -111,3 +111,27 @@ def test_app(tmp_path):
             app.ik_plugin("ur5e", "tool0", target, f"file:{tmp_path / 'elsewhere.py'}")
     finally:
         app.close()
+
+
+def test_builtin_solvers_are_solver_files(ur5e):
+    """The built-in solvers live in studio/ik_solvers/ and follow the same contract as yours."""
+    from studio.ik_plugins import solver_file
+
+    listed = {x["id"]: x for x in discover([BUILTIN_DIR])}
+    assert listed["num"]["kind"] == listed["all"]["kind"] == "builtin"
+    assert {x["kind"] for x in listed.values()} == {"builtin", "example"}
+    assert solver_file("num") == BUILTIN_DIR.resolve() / "numerical.py"
+    assert solver_file("all") == BUILTIN_DIR.resolve() / "analytical.py"
+    with pytest.raises(KeyError):
+        solver_file("nope")
+    q = {"shoulder_lift_joint": -1.0, "elbow_joint": 1.2, "wrist_2_joint": 0.7}
+    p = Problem(ur5e, "tool0", _target(ur5e, q), {}, orientation=True)
+    p.options["restarts"] = 0
+    out = run(solver_file("num"), p)
+    assert out["error"] is None and "start(s)" in out["log"] and out["info"]["starts"] == 1
+    out = run(solver_file("all"), Problem(ur5e, "tool0", _target(ur5e, q), {}))
+    assert out["info"]["family"] == "6R-THREE_INNER_PARALLEL" and len(out["solutions"]) >= 2
+    assert all(s["exact"] for s in out["solutions"])
+    # continuous joints are not clipped to +-pi (no limits)
+    p2 = Problem(ur5e, "tool0", _target(ur5e, {}), {})
+    assert np.all(p2.limited)  # UR5e: every joint limited (+-360 / +-180 degrees)

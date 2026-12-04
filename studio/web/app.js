@@ -962,7 +962,7 @@ function renderKin() {
   renderSolverMenu();
   if (K.solver === "all") K.orientation = true;   // a closed form solves the full pose
   $("#kin-mode").classList.toggle("hidden", K.solver === "all");
-  $("#kin-solve").textContent = K.solver === "all" ? "Find all solutions" : "Solve and move";
+  $("#kin-solve").textContent = "Solve and move";
   const xyzIn = (vals, labels, step, digits, key) => labels.flatMap((l, i) => [h("span", { class: "ax" }, l),
     h("input", { type: "number", class: "num", step, value: Number(vals[i]).toFixed(digits), onchange: (ev) => { K.target[key][i] = Number(ev.target.value); } })]);
   $("#kin-pos").replaceChildren(...xyzIn(t.pos, ["x", "y", "z"], 0.01, 3, "pos"));
@@ -1008,8 +1008,7 @@ function renderIkResult() {
 
 async function kinSolve() {
   if (!K.element || !K.frame) return;
-  if (K.solver === "all") return solveAll();
-  if (isPlugin()) return solvePlugin();
+  return solveWith();
   const b = $("#kin-solve"); b.disabled = true;
   const r = await api("/api/ik", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
     orientation: K.orientation, check: $("#kin-check").checked });
@@ -1101,21 +1100,18 @@ function renderDesign() {
       `The last three axes miss a common point by ${(1000 * d.wrist.residual).toFixed(1)} mm.`) : null);
 }
 
-async function solveAll() {
-  const r = await api("/api/ik_all", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.target.rpy });
-  K.sols = r.ok ? r.solutions : [];
-  renderIkResult();
-}
 
 function renderSolutions(box) {
   const sols = K.sols;
   if (!sols.length) { box.replaceChildren(h("div", { class: "alert warning", style: "margin-top:8px" }, K.design && !K.design.solver ? "No closed form and no 1-D search for this arm: use the numerical solver." : "No solution: the target is out of reach.")); return; }
   const exact = sols.filter((s) => s.exact), ok = exact.filter((s) => s.within_limits);
   const shown = sols.length > 40 ? ok.slice(0, 40) : sols;
-  const r = K.drag && K.ik && K.ik.position_error !== undefined ? K.ik : null;
+  const r = K.ik && K.ik.position_error !== undefined ? K.ik : null;
   box.replaceChildren(...[
-    r ? h("div", { class: `alert ${r.converged ? "ok" : "warning"}`, style: "margin-top:8px" }, h("b", {}, r.converged ? "Following the handle. " : r.limited ? "Stopped by a collision. " : "Not reachable. "),
-      r.position_error !== null ? `solution 1 applied: position error ${(1e9 * r.position_error).toFixed(1)} nm, rotation ${(deg(r.rotation_error) * 3600).toFixed(2)}″` : "no exact solution within the limits for this pose") : null,
+    r ? h("div", { class: `alert ${r.converged ? "ok" : "warning"}`, style: "margin-top:8px" }, h("b", {}, r.converged ? (K.drag ? "Following the handle. " : "Reached. ") : r.limited ? "Stopped by a collision. " : "Not reached. "),
+      r.position_error !== null && r.position_error !== undefined ? `solution 1 applied: position error ${lengthText(r.position_error)}, rotation ${(deg(r.rotation_error) * 3600).toFixed(2)}″` +
+        (r.starts > 1 || r.iterations ? ` · ${r.iterations} iterations${r.starts > 1 ? `, ${r.starts} starts` : ""}` : "") + (r.at_limit && r.at_limit.length ? ` · at a limit: ${r.at_limit.join(", ")}` : "")
+        : "no solution within the limits for this pose") : null,
     h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
     h("div", { class: "scroll-table", style: "max-height:260px" }, ...shown.map((s, i) => h("div", { class: "sol " + (s.within_limits && s.exact ? "" : "out"), title: Object.entries(s.values).map(([n, v]) => `${n} ${deg(v).toFixed(1)}°`).join("\n") },
       h("b", {}, i + 1), h("span", {}, s.label || "", h("div", { class: "mono" }, Object.values(s.values).map((v) => deg(v).toFixed(0)).join(" · ") + " °")),
@@ -1319,7 +1315,7 @@ function wireEnvelope() {
 
 // ---------- your own IK solvers ----------
 const lengthText = (m) => (m < 1e-6 ? `${(m * 1e9).toFixed(1)} nm` : m < 1e-3 ? `${(m * 1e6).toFixed(1)} µm` : `${(m * 1e3).toFixed(2)} mm`);
-const isPlugin = () => String(K.solver || "").startsWith("file:");
+const isPlugin = () => true;   // every solver, built in or yours, is a solver file run the same way
 
 async function loadSolvers() {
   const r = await api("/api/ik_solvers");
@@ -1331,29 +1327,26 @@ function renderSolverMenu() {
   const sel = $("#kin-solver-sel");
   if (!sel) return;
   const list = K.solvers || [];
-  const mine = list.filter((x) => !x.builtin), examples = list.filter((x) => x.builtin);
+  const builtin = list.filter((x) => x.kind === "builtin"), mine = list.filter((x) => x.kind === "yours"),
+    examples = list.filter((x) => x.kind === "example");
   const opt = (v, label, title) => h("option", { value: v, selected: K.solver === v, title: title || "" }, label);
   sel.replaceChildren(
-    h("optgroup", { label: "Built in" }, opt("num", "numerical (damped least squares, one solution)"), opt("all", "all analytical solutions (closed form / 1-D search)")),
+    h("optgroup", { label: "Built in (studio/ik_solvers)" }, ...(builtin.length ? builtin.map((x) => opt(x.id, x.name, x.file)) : [opt("num", "Numerical: damped least squares")])),
     ...(mine.length ? [h("optgroup", { label: "Your solvers" }, ...mine.map((x) => opt(x.id, x.error ? `⚠ ${x.name}` : x.name, x.file)))] : []),
     ...(examples.length ? [h("optgroup", { label: "Examples (copy one to edit)" }, ...examples.map((x) => opt(x.id, x.name, x.file)))] : []));
   if (![...sel.options].some((o) => o.value === K.solver)) { K.solver = "num"; sel.value = "num"; }
   const cur = list.find((x) => x.id === K.solver);
-  $("#kin-solver-info").replaceChildren(...(cur ? [cur.description ? cur.description + " · " : "", h("code", {}, cur.file), cur.error ? h("div", { style: "color:var(--err)" }, cur.error) : " · reloaded when you save it"]
-    : K.solver === "all" ? ["every exact configuration (EAIK closed form, or the CRX 1-D search)"] : ["the studio's damped least squares, from the current pose, with restarts"]));
+  $("#kin-solver-info").replaceChildren(...(cur ? [cur.description ? cur.description + " · " : "", h("code", {}, cur.file),
+    cur.error ? h("div", { style: "color:var(--err)" }, cur.error) : cur.kind === "builtin" ? " · built in: the reference for yours" : " · reloaded when you save it"] : []));
   $("#kin-mode").classList.toggle("hidden", K.solver === "all");
 }
 
-async function solvePlugin() {
+async function solveWith() {   // any solver: the server solves, applies the best solution, and sends the table
   const b = $("#kin-solve"); b.disabled = true;
-  const r = await api("/api/ik_solve", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
-    orientation: K.orientation, solver: K.solver });
+  const r = await api("/api/ik", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation || K.solver === "all" ? K.target.rpy : null,
+    orientation: K.orientation, check: $("#kin-check").checked, solver: K.solver });
   b.disabled = false;
-  if (!r.ok) return;
-  K.sols = r.solutions; K.plugin = { ms: r.ms, log: r.log, error: r.error, calls: r.calls };
-  renderIkResult();
-  if (!r.error && r.solutions.length && r.solutions[0].exact && r.solutions[0].within_limits)   // like "Solve and move"
-    api("/api/joints", { element: K.element, values: r.solutions[0].values, check: $("#kin-check").checked });
+  if (r.ok) { K.ik = r.result; renderIkResult(); kinRefreshSoon(0); }
 }
 
 function renderPluginResult(box) {
@@ -1382,8 +1375,7 @@ async function benchSolver() {
   b.disabled = false; b.textContent = "Benchmark";
   if (!r.ok) return;
   K.bench = r;
-  if (isPlugin()) renderIkResult();
-  else $("#kin-ik-result").prepend(benchLine(r));
+  renderIkResult();
 }
 
 async function newSolver() {
