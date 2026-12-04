@@ -217,11 +217,13 @@ class ArmDesign:
         return self._eaik or None
 
     def offset_wrist(self):
-        """The 1-D search solver (studio/offset_wrist.py) when the arm has the FANUC CRX layout, else None."""
+        """The 1-D search (studio/ik_solvers/offset_wrist.py, the solver file) when the arm has the FANUC CRX layout,
+        else None."""
         if not hasattr(self, "_offset"):
             try:
-                from studio.offset_wrist import OffsetWrist
+                from studio.ik_plugins import BUILTIN_DIR, load
 
+                OffsetWrist = load(BUILTIN_DIR / "offset_wrist.py").OffsetWrist
                 self._offset = OffsetWrist(self) if len(self.joints) == 6 else None
             except (ValueError, ImportError, np.linalg.LinAlgError):
                 self._offset = None

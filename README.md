@@ -77,6 +77,9 @@ checks every returned solution with Pinocchio and shows the error, the time, and
 contract and the helpers (`fk`, `jacobian`, `error`, `axes`, ...) are in `studio/ik_plugins.py`; the examples in
 `studio/ik_solvers/`.
 
+How to design one, numerical or analytical, from the robot's geometry (including the FANUC LR Mate's spherical
+wrist and the CRX's offset wrist): [docs/ik_solver_guide.md](docs/ik_solver_guide.md).
+
 ## Industrial arms (arm design)
 
 ```bash

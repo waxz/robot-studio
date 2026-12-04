@@ -559,7 +559,10 @@ base). Joint values are the studio's; continuous joints are converted to Pinocch
   them through `ik_plugins.solve`: the Solve button, the 3D target (while dragging `options = {"restarts": 0}`; on
   release a full solve), the benchmark, the arm comparison. `problem.options` carries such requests to a solver,
   `problem.info` carries what it reports back (iterations, starts, method); `problem.limited` marks the joints with
-  limits (`clip` leaves continuous joints alone). The menu groups them: built in, yours, examples.
+  limits (`clip` leaves continuous joints alone). The menu groups them: built in, yours, examples. Built in also:
+  `offset_wrist.py` (id `crx`, the CRX 1-D search); example: `spherical_wrist_example.py` (the industrial closed form
+  from the axes with subproblems; EAIK's solution set on the LR Mate, ABB and KUKA). The guide to designing a solver:
+  docs/ik_solver_guide.md.
   A solver is `solve(problem) -> joint vector | list of them | None`; `problem` gives the chain's joints and limits,
   the seed (the current values), the target (root frame), `fk`, `jacobian` (matches `error`), `error`, `axes` (for
   geometric solvers), `clip`, `random`. The studio verifies every solution with Pinocchio (reached: 0.1 mm and
@@ -646,7 +649,7 @@ into `examples/robots/fanuc_crx10ia` (the robot library) and stands next to the 
 **2 ∥ 3 (540 mm)**, 3 meets 4, 4 ⟂ 5 meet, 5 ⟂ 6 meet; the 4-5 and 5-6 points are 150 mm apart along axis 5 (DH d5),
 so the last three axes have no common point: no spherical wrist, no Pieper decoupling, and EAIK knows no closed form.
 
-`studio/offset_wrist.py` solves it after Abbes & Poisson (Robotics 13(6) 91, 2024; also crx_kinematics): the 5-6
+`studio/ik_solvers/offset_wrist.py` (a solver file, id `crx`; also what the analytical solver uses for this layout) solves it after Abbes & Poisson (Robotics 13(6) 91, 2024; also crx_kinematics): the 5-6
 point W and axis 6 follow from the target; axis 5 is perpendicular to axis 6, so joint 4's origin lies on a circle of
 radius 150 mm around W (angle q); joints 1-3 place it (the arm plane through axis 1, the elbow closing the triangle
 shoulder-elbow-O4, up or down); the forearm must be perpendicular to axis 5: f(q) = 0, one scalar equation. Roots:

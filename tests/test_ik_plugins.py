@@ -135,3 +135,38 @@ def test_builtin_solvers_are_solver_files(ur5e):
     # continuous joints are not clipped to +-pi (no limits)
     p2 = Problem(ur5e, "tool0", _target(ur5e, {}), {})
     assert np.all(p2.limited)  # UR5e: every joint limited (+-360 / +-180 degrees)
+
+
+@pytest.mark.parametrize("arm", ["fanuc_lrmate200id/lrmate200id.urdf", "abb_irb1200/irb1200_5_90.urdf",
+                                 "kuka_kr6r900/kr6r900sixx.urdf"])
+def test_spherical_wrist_example_matches_eaik(arm):
+    """docs/ik_solver_guide.md section 4: the subproblem closed form gives EAIK's solution set, and the configuration
+    that made the target is among its solutions."""
+    from studio.ik_plugins import solve
+
+    k = Kinematics.load(ROBOTS / arm)
+    example = f"file:{BUILTIN_DIR / 'spherical_wrist_example.py'}"
+    rng = np.random.default_rng(7)
+    p = Problem(k, "tool0", np.eye(4), {})
+    turn = lambda a: abs((a + np.pi) % (2 * np.pi) - np.pi)  # noqa: E731
+    for _ in range(8):
+        q = dict(zip(p.joints, p.random(rng)))
+        T = k.placement("tool0", q)
+        mine = sorted(tuple(np.round(list(s["values"].values()), 5)) for s in solve(k, "tool0", T, {}, example)["solutions"] if s["exact"])
+        eaik = sorted(tuple(np.round(list(s["values"].values()), 5)) for s in solve(k, "tool0", T, {}, "all")["solutions"] if s["exact"])
+        assert len(mine) == len(eaik) <= 8 and np.allclose(mine, eaik, atol=1e-4)
+        assert min(max(turn(v - q[n]) for n, v in zip(p.joints, s)) for s in mine) < 1e-5
+
+
+def test_offset_wrist_is_a_solver(ur5e):
+    """studio/ik_solvers/offset_wrist.py: a solver file (id crx) and what "all" uses for the CRX."""
+    from studio.ik_plugins import solve
+
+    assert {x["id"]: x["kind"] for x in discover([BUILTIN_DIR])}["crx"] == "builtin"
+    crx = Kinematics.load(ROBOTS / "fanuc_crx10ia" / "crx10ia.urdf")
+    T = crx.placement("ee_link", {"J1": 0.3, "J2": 0.8, "J3": -0.4, "J4": 0.5, "J5": 0.9, "J6": -0.2})
+    a, b = solve(crx, "ee_link", T, {}, "crx"), solve(crx, "ee_link", T, {}, "all")
+    assert sum(s["exact"] for s in a["solutions"]) == sum(s["exact"] for s in b["solutions"]) >= 4
+    assert a["info"]["method"] == "1-D search"
+    out = solve(ur5e, "tool0", ur5e.placement("tool0", {}), {}, "crx")  # not this layout: no solution, a reason
+    assert out["solutions"] == [] and "not an offset-wrist arm" in out["log"]

@@ -1,4 +1,4 @@
-"""All IK solutions of 6-axis arms with an offset wrist (FANUC CRX layout) by a 1-D search, after Abbes & Poisson,
+"""IK solver: all solutions of 6-axis arms with an offset wrist (FANUC CRX layout) by a 1-D search, after Abbes & Poisson,
 "Geometric Approach for Inverse Kinematics of the FANUC CRX Collaborative Robot", Robotics 13(6) 91, 2024 (the same
 idea as github.com/danielcranston/crx_kinematics). Not closed form: one scalar equation is solved numerically.
 
@@ -17,6 +17,11 @@ facing or turned away (front/back): up to 16 solutions.
 from __future__ import annotations
 
 import numpy as np
+
+NAME = "Offset wrist (FANUC CRX): 1-D search"
+ID = "crx"
+KIND = "builtin"
+DESCRIPTION = "every solution of an arm with an offset wrist (FANUC CRX layout): one angle searched, the rest closed form"
 
 SAMPLES = 720
 
@@ -217,3 +222,28 @@ class OffsetWrist:
                     vals[j6] = _angle(Tf[:3, 1], T[:3, 1], dirs[5])
                 sols.append([vals[n] for n in self.joints])
         return sols
+
+
+# ---- the solver contract (studio/ik_plugins.py) --------------------------------------------------------------------
+_cache: dict = {}
+
+
+def solve(problem):
+    """Every solution, as the analytical solver gives it for a CRX-type arm (this file is what it calls)."""
+    from studio.arm_design import ArmDesign
+
+    key = (id(problem.kin), problem.frame)
+    hit = _cache.get(key)
+    if hit is None or hit[0] is not problem.kin:
+        try:
+            hit = _cache[key] = (problem.kin, OffsetWrist(ArmDesign(problem.kin, problem.frame)))
+        except ValueError as e:  # not this layout
+            print(f"not an offset-wrist arm: {e}")
+            hit = _cache[key] = (problem.kin, None)
+    ow = hit[1]
+    if ow is None:
+        return None
+    sols = ow.solve(problem.target)
+    problem.info.update(method="1-D search", roots=len(sols) // 2)
+    print(f"{len(sols) // 2} roots of f(q) -> {len(sols)} candidate solutions")
+    return [np.asarray(q, float) for q in sols]
