@@ -218,12 +218,12 @@ class StudioApp:
                     self.worker.close()
                     self.worker = None
                 self.worker = WorkerClient.from_config(self.cfg, self.project.simulator)
-            reply = self.worker.request({"op": "build",
-                                         "project": worker_payload(self.project, self._project_dir())})
-        except WorkerError as e:
+            payload = worker_payload(self.project, self._project_dir(), self.cfg.ros.package_paths)
+            reply = self.worker.request({"op": "build", "project": payload})
+        except (WorkerError, OSError, ValueError, RuntimeError) as e:  # also: a ROS package or a xacro that fails
             self.scene = None
             self.server.scene.reset()
-            self.error = {"message": str(e), "detail": e.detail}
+            self.error = {"message": str(e), "detail": getattr(e, "detail", "")}
             self.emit("state")
             return
         self.scene = reply["scene"]
@@ -897,7 +897,8 @@ class StudioApp:
             elements.append({"type": "robot", "id": eid, "mass": e["mass"], "source_mass": e["source_mass"],
                              "root_body": e["root_body"], "nbody": e["nbody"], "njoint": len(e["joints"]),
                              "nq": e["nq"], "nv": e["nv"], "nu": e["nu"], "looks": e.get("looks"),
-                             "asset": e["asset"], "tree": [i for i, _ in body_tree(sc, eid)]})
+                             "asset": e["asset"], "tree": [i for i, _ in body_tree(sc, eid)],
+                             "packages": e.get("packages") or {}})
         return _jsonable({
             "project": {"name": self.project.name, "simulator": sc["simulator"], "version": sc["version"],
                         "path": str(self.project_path or ""), **self._edit_state()},

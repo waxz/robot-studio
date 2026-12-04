@@ -1,0 +1,29 @@
+# Open-source robot models from GitHub, to validate the URDF loader and checks against (tools/validate_models.py).
+# repo: cloned shallow into ~/.cache/robot_studio/models/<dir>; sparse: only these folders; file: in the clone.
+repos:
+  urdf_tutorial: {url: https://github.com/ros/urdf_tutorial.git, branch: ros2}
+  ur_description: {url: https://github.com/UniversalRobots/Universal_Robots_ROS2_Description.git}
+  franka_description: {url: https://github.com/frankaemika/franka_description.git}
+  anymal_c_simple_description: {url: https://github.com/ANYbotics/anymal_c_simple_description.git}
+  unitree_ros: {url: https://github.com/unitreerobotics/unitree_ros.git,
+                sparse: [robots/go1_description, robots/go2_description, robots/h1_description]}
+  example-robot-data: {url: https://github.com/Gepetto/example-robot-data.git,
+                       sparse: [robots/solo_description, robots/talos_data, robots/panda_description]}
+  abb: {url: https://github.com/ros-industrial/abb.git, branch: kinetic-devel}
+  kuka_experimental: {url: https://github.com/ros-industrial/kuka_experimental.git}
+
+models:
+  - {name: r2d2 (urdf_tutorial), repo: urdf_tutorial, file: urdf/08-macroed.urdf.xacro}
+  - {name: UR5e, repo: ur_description, file: urdf/ur.urdf.xacro, args: {ur_type: ur5e, name: ur}}
+  - {name: UR10e, repo: ur_description, file: urdf/ur.urdf.xacro, args: {ur_type: ur10e, name: ur}}
+  - {name: Franka FR3 + hand, repo: franka_description, file: robots/fr3/fr3.urdf.xacro, args: {hand: "true"}}
+  - {name: ANYmal C, repo: anymal_c_simple_description, file: urdf/anymal.urdf, mirror: base}
+  - {name: Unitree Go1, repo: unitree_ros, file: robots/go1_description/xacro/robot.xacro, mirror: trunk}
+  - {name: Unitree Go2, repo: unitree_ros, file: robots/go2_description/xacro/robot.xacro, mirror: base}
+  - {name: Unitree H1, repo: unitree_ros, file: robots/h1_description/urdf/h1.urdf, mirror: pelvis}
+  - {name: Solo 12, repo: example-robot-data, file: robots/solo_description/robots/solo12.urdf, mirror: base_link}
+  - {name: TALOS (reduced), repo: example-robot-data, file: robots/talos_data/robots/talos_reduced.urdf, mirror: base_link}
+  - {name: Panda, repo: example-robot-data, file: robots/panda_description/urdf/panda.urdf}
+  - {name: ABB IRB 2400, repo: abb, file: abb_irb2400_support/urdf/irb2400.xacro}
+  - {name: KUKA KR 210, repo: kuka_experimental, file: kuka_kr210_support/urdf/kr210l150.xacro}
+  - {name: KUKA LBR iiwa 14, repo: kuka_experimental, file: kuka_lbr_iiwa_support/urdf/lbr_iiwa_14_r820.xacro}

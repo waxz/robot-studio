@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import subprocess
 import threading
 import time
@@ -11,7 +12,8 @@ from pathlib import Path
 from studio import protocol
 from studio.config import AppConfig
 
-WORKERS = {"mujoco": Path(__file__).with_name("workers") / "mujoco_worker.py",
+WORKERS = {"builtin": Path(__file__).with_name("workers") / "builtin_worker.py",
+           "mujoco": Path(__file__).with_name("workers") / "mujoco_worker.py",
            "isaac": Path(__file__).with_name("workers") / "isaac_worker.py"}
 LOG_DIR = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "workers"
 
@@ -39,6 +41,8 @@ class WorkerClient:
     def from_config(cls, cfg: AppConfig, simulator: str) -> "WorkerClient":
         sim = cfg.simulator(simulator)
         python = sim.python_path()
+        if simulator == "builtin" and python is None:  # plain Python: the studio's own interpreter
+            python = Path(sys.executable)
         if python is None:
             raise WorkerError(f"no Python configured for '{simulator}': set python under [simulators.{simulator}] "
                               f"in studio.toml (`studio config init`, then `studio doctor`)")

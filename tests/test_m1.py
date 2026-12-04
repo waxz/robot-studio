@@ -29,7 +29,9 @@ def test_project_roundtrip_and_payload(tmp_path):
     save_project(p, tmp_path / "copy.yaml")
     assert load_project(tmp_path / "copy.yaml") == p
     payload = worker_payload(p, ASSETS)
-    assert payload["elements"][1]["asset"] == str(ARM.resolve())
+    assert payload["elements"][1]["source_asset"] == str(ARM.resolve())
+    prepared = Path(payload["elements"][1]["asset"])  # a plain URDF with absolute paths (studio.urdf.prepare)
+    assert prepared.exists() and prepared.name == "arm.urdf"
 
 
 def test_project_validation(tmp_path):

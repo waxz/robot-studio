@@ -602,6 +602,18 @@ function renderElementForm(id) {
   if (e.type === "robot") {
     row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
     row("base", seg([["floating", "floating"], ["fixed", "fixed"]], e.base, (v) => update(e.id, { base: v })));
+    const argText = Object.entries(e.xacro_args || {}).map(([k, v]) => `${k}:=${v}`).join(" ");
+    if (/\.xacro$/i.test(e.asset) || argText)
+      row("xacro args", h("input", { class: "text", type: "text", value: argText, placeholder: "name:=value …", spellcheck: "false",
+        title: "xacro arguments, e.g. ur_type:=ur5e name:=ur",
+        onchange: (ev) => { const args = {}; for (const t of ev.target.value.trim().split(/\s+/).filter(Boolean)) { const [k, ...v] = t.split(":="); if (k && v.length) args[k] = v.join(":="); }
+          update(e.id, { xacro_args: args }); } }));
+    row("ROS packages", h("input", { class: "text", type: "text", value: (e.packages || []).join("; "), placeholder: "found automatically · extra folders; separated by ;", spellcheck: "false",
+      title: "folders with ROS packages (searched below). Packages are also found through ROS_PACKAGE_PATH, AMENT_PREFIX_PATH and the model's own repository",
+      onchange: (ev) => update(e.id, { packages: ev.target.value.split(";").map((x) => x.trim()).filter(Boolean) }) }));
+    const sc = (st().elements || []).find((x) => x.id === e.id);
+    if (sc && sc.packages && Object.keys(sc.packages).length)
+      row("resolved", h("span", { class: "hint" }, Object.entries(sc.packages).map(([k, v]) => `${k} → ${v}`).join(" · ")));
     const n = Object.keys(e.initial_joints || {}).length;
     row("initial joints", h("span", { class: "hint" }, n ? `${n} set in the file` : "from the model"));
   }
@@ -619,6 +631,11 @@ const SHAPE_OPTS = [["box", "box"], ["sphere", "sphere"], ["cylinder", "cylinder
 
 function renderPhysicsForm() {
   const d = doc(), sim = d.simulator, ph = d.physics[sim];
+  if (!ph) {   // the built-in backend: no physics
+    $("#physics-form").replaceChildren(h("div", { class: "card-title" }, "Physics"),
+      h("div", { class: "hint" }, "The built-in backend (plain Python) moves joints kinematically and checks collisions; it has no physics. Switch the simulator to MuJoCo or Isaac to play. Their settings are kept in the project either way."));
+    return;
+  }
   const rows = [];
   const row = (label, input) => rows.push(h("label", {}, label), input);
   const set = (changes) => edit({ action: "physics", simulator: sim, changes });

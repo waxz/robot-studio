@@ -116,7 +116,7 @@ def main() -> int:
             if args.tab:
                 page.click(f".tab:has-text('{args.tab}')")
             page.wait_for_timeout(1500)
-            page.screenshot(path=args.out)
+            page.screenshot(path=args.out, timeout=180000)  # software WebGL can take a while
             browser.close()
         for e in errors:
             print(f"browser error: {e}", file=sys.stderr)

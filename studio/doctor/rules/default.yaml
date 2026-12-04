@@ -77,7 +77,23 @@ simulators:
 
 # The studio app's own environment (the interpreter running `studio`).
 studio:
-  optional:
+  required:
     viser:
-      why: "web UI (M1)"
+      why: "the 3D view of the web UI"
       install: "uv pip install --python {python} viser"
+    trimesh:
+      why: "meshes (built-in backend, checks)"
+      install: "uv pip install --python {python} trimesh"
+    yourdfpy:
+      why: "URDF parsing (built-in backend, studio check)"
+      install: "uv pip install --python {python} yourdfpy"
+    python-fcl:
+      why: "collision check without a simulator (built-in backend)"
+      install: "uv pip install --python {python} python-fcl"
+  optional:
+    xacro:
+      why: "xacro robot models (ROS description packages), without ROS"
+      install: "uv pip install --python {python} xacro"
+    playwright:
+      why: "tools/screenshot.py (visual checks without a display)"
+      install: "uv pip install --python {python} playwright && {python} -m playwright install chromium"

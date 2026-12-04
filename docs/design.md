@@ -1,20 +1,24 @@
 # Robot Studio: design
 
-Robot Studio is a local web application for building robot simulation scenes. Python serves the web UI and runs one
-simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
+Robot Studio is a local web application for robot models and simulation scenes. Python serves the web UI. The core
+needs no simulator: it loads URDF and xacro models (ROS packages resolved without ROS), moves joints, checks
+collisions and physical properties in plain Python (the built-in backend, section 3.11). A simulator (MuJoCo or Isaac
+Sim, one per project) adds physics. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03, M2 on 2026-12-04. Next step: M3
-(constraints).
+Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03, M2 on 2026-12-04. Redesign on 2026-12-04:
+the core runs without a simulator (3.11). Next step: M3 (constraints).
 
 ## 1. Decisions
 
 | # | Decision |
 |---|---|
-| D1 | One simulator per project, set globally in the project file (`simulator: mujoco \| isaac`). Only one simulator worker runs at a time. Changing the simulator restarts the worker. |
+| D1 | One backend per project, set globally in the project file (`simulator: builtin \| mujoco \| isaac`; new projects: `builtin`). Only one worker runs at a time. Changing it restarts the worker. |
+| D1b | **The core needs no simulator** (redesign, 3.11): model loading, kinematics, the collision check, the physical-property checks, editing and the web UI are plain Python (numpy, trimesh, yourdfpy, python-fcl, xacro). Simulators are optional backends for physics and their own asset formats (MJCF, USD). `studio check` validates models from the command line. |
+| D1c | Robot models are ROS description packages: `package://`, `$(find)` and xacro are resolved by the studio, without ROS, and every backend receives the same prepared URDF (absolute paths). |
 | D2 | Each simulator runs in a **worker process** inside its own Python environment. MuJoCo and Isaac Sim cannot share a process: Isaac needs its own Python, the Kit runtime and a EULA, and on w1 it has a separate venv (`~/.venv-isaac`). The web server stays light: no torch, no Isaac. |
 | D3 | Rendering: the backend sends the geometry once, then streams body poses; the browser draws with three.js. We do not write this layer: the 3D view is **viser** (React + three.js client), and the MuJoCo worker uses **mjviser**'s geometry conversion. The controls, explorer and reports are the studio's own page next to it (section 3.8). The simulator is the single source of truth (see section 3). |
-| D4 | Assets are checked against the active simulator. MuJoCo accepts URDF and MJCF. Isaac accepts USD, and converts URDF and MJCF once with its importers, caching the result. Every name the project refers to must exist in the **compiled** model. |
+| D4 | Assets are checked against the active backend. Built-in: URDF and xacro. MuJoCo: URDF (prepared) and MJCF. Isaac: USD, and URDF (prepared) converted once with urdf-usd-converter, cached. Every name the project refers to must exist in the **compiled** model. |
 | D5 | Physics settings belong to one simulator and are written in that simulator's own terms, in one section per simulator. Nothing is mapped between simulators. Settings for the inactive simulator are kept but ignored. Visual settings (lights, sky) are shared, because viser draws them. |
 | D6 | The project contains **elements** (robots, props, ground, generated shapes such as stairs) and **constraints** (weld, ball, slider, tether, each with an optional release time). This also covers "hang the robot in the air". |
 | D7 | Edits change the project model, never the running simulation. The scene is rebuilt from the project after each edit. This gives undo/redo, save and reload, and the same result on every backend. |
@@ -25,16 +29,18 @@ Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0
 ## 2. Architecture
 
 ```
- browser: viser client (React + three.js, shipped inside the viser package)
-     |  viser WebSocket: scene nodes, meshes (once), pose updates, GUI panels and events
+ browser: the studio page (panel: HTML/CSS/JS) + the 3D view (viser client, in an iframe), one port
+     |  JSON API + server-sent events (panel)      viser WebSocket under /viser/ (meshes once, then poses)
      v
- studio app (Python, light venv: viser, pydantic, numpy; no torch, no Isaac)
-     |-- project model (Pydantic) + undo/redo history
-     |-- ui/: panels, scene tree, gizmos, all written in Python with viser
+ studio app (Python, light venv: viser, pydantic, numpy, trimesh, yourdfpy, python-fcl, xacro; no simulator)
+     |-- project model (Pydantic), edits, undo/redo                       studio/project.py, editing.py
+     |-- robot assets: ROS packages, xacro -> prepared URDF                 studio/urdf/packages.py, prepare.py
+     |-- `studio check`: model validation                                   studio/urdf/validate.py
      |  worker protocol (multiprocessing.connection: local TCP + auth key, standard library only)
      v
- one worker process, in the active simulator's venv
-     mujoco_worker (~/.venv-robot, uses mjviser.conversions)   or   isaac_worker (~/.venv-isaac)
+ one worker process
+     builtin_worker (the studio's own venv: studio/urdf/model.py, collision.py; no physics)
+  or mujoco_worker (~/.venv-robot, mjviser.conversions)   or   isaac_worker (~/.venv-isaac, PhysX)
 ```
 
 The worker protocol needs only the standard library and numpy (decided in M1, instead of ZeroMQ + msgpack): the
@@ -376,6 +382,63 @@ own control panel is minimized. Everything else is the studio's own page (`studi
 - Tested in both: a 2 kg box dropped above the first step of the stairs rests on it at z = 0.25 m (rise 0.15 + half
   of 0.2); reset puts it back.
 
+### 3.11 The core without a simulator: built-in backend, ROS packages, `studio check` (redesign)
+
+Why: most of what the studio does (show a model, move its joints, find self-collisions, check inertia and symmetry,
+edit a scene) is geometry and kinematics; it does not need a physics engine. Requiring MuJoCo or Isaac for it made the
+studio heavy to install and hid model errors behind simulator errors. Most robot models come as ROS description
+packages (xacro, `package://`, `$(find)`), so the loader must handle them, without a ROS install.
+
+Layers (studio venv only):
+
+| Module | Does | Libraries |
+|---|---|---|
+| `studio/urdf/packages.py` | find ROS packages: explicit folders (project `packages`, `[ros] package_paths`), `ROS_PACKAGE_PATH`, `AMENT_PREFIX_PATH`/`COLCON_PREFIX_PATH` `share/`, the model's own repository or workspace (searched below for `package.xml`, by its `<name>`, not the folder name), last a parent folder with the package's name | standard library (the simulator workers import it too) |
+| `studio/urdf/prepare.py` | xacro expanded (`$(find)` answered by the index above, arguments from the project), every `package://`, `model://`, `file://` and relative path made absolute; missing files listed; cached by content and arguments under `~/.cache/robot_studio/urdf/` | xacro (pip, no ROS) |
+| `studio/urdf/model.py` | links (topological), joints (revolute/continuous = hinge, prismatic = slide, mimic followed, floating/planar held), forward kinematics, mass properties, visual and collision geometry with their looks (mesh files' own materials, else the URDF material); COLLADA `<unit>` applied (trimesh ignores it) | yourdfpy (parsing), trimesh |
+| `studio/urdf/collision.py` | penetration depth per pair of bodies: URDF boxes, cylinders, spheres exactly, meshes as convex hulls (like MuJoCo and PhysX), ground as a box; one rigid part never collides with itself | python-fcl |
+| `studio/urdf/validate.py` | `studio check`: files, structure, joints, mass of moving parts, mesh units, self-contact at the initial pose, inertia and mirror checks (studio/workers/inspect.py) | the above |
+| `studio/workers/builtin_worker.py` | the worker protocol on top: build (robots, ground, props, generators), checked joint moves and free ranges (ContactLimits, the same rules as MuJoCo and Isaac), checks, highlight meshes; no `step` | the above |
+
+- The studio prepares every URDF/xacro robot before any worker sees it (`worker_payload`); MuJoCo and Isaac read the
+  same prepared URDF, so package resolution and xacro are the same everywhere.
+- Viewer meshes are GLB per link (textures at most 1024 px), cached next to the prepared URDF, keyed by the sizes and
+  times of the files it references: ANYmal D builds in 5.6 s the first time, 0.4 s after.
+- Self-contact: pairs in the same rigid part, or rigid parts joined by one joint, are "adjacent" (MuJoCo filters a
+  body against its parent's weld group the same way): they touch at joints by design. Other overlaps at the initial
+  pose are reported; joint moves allow initial overlaps up to their depth (unchanged rule).
+- Limits: no physics (Play needs MuJoCo or Isaac); floating and planar joints are not moved; mesh collisions are
+  convex hulls (a concave part collides as its hull, as in MuJoCo); MJCF and USD need their simulator.
+
+Agreement with MuJoCo (same prepared URDF): ANYmal D 64.492 kg in both, all 89 link positions identical, contact-free
+ranges of LF_HAA, LF_HFE, LF_KFE, RH_KFE identical to 0.1 degree with the same blocking pairs, the same check results
+(15 mirror pairs, 5 notes). Tested (`tests/test_builtin.py` compares a two-arm scene with MuJoCo).
+
+Open-source models (`tools/models.yaml`, `tools/validate_models.py --mujoco`), cloned from GitHub, no ROS installed.
+All 14 load and resolve every package and mesh; where MuJoCo compiles them, the mass and every link position agree.
+
+| Model | Format | Links | DoF | kg | Errors / warnings | What | MuJoCo (same URDF) |
+|---|---|---:|---:|---:|---|---|---|
+| r2d2 (urdf_tutorial) | xacro | 16 | 8 | 57.250 | 0 / 15 | tutorial inertias, 2 overlaps | 57.250 kg, FK equal |
+| UR5e | xacro + args | 13 | 6 | 21.700 | 0 / 0 | | 21.700 kg, FK equal |
+| UR10e | xacro + args | 13 | 6 | 33.104 | 0 / 0 | | 33.104 kg, FK equal |
+| Franka FR3 + hand | xacro + args | 26 | 8 (+1 mimic) | 18.604 | 0 / 4 | 2 overlaps, inertia | 18.604 kg, FK equal |
+| ANYmal C | URDF | 78 | 12 | 52.135 | 5 / 11 | impossible inertias (triangle inequality) | refuses: the same inertias |
+| Unitree Go1 | xacro | 46 | 12 | 13.101 | 0 / 12 | inertia against shape | 13.101 kg, FK equal |
+| Unitree Go2 | xacro | 32 | 12 | 16.166 | 1 / 12 | `trunk.dae` missing upstream (the file is `base.dae`) | 16.166 kg, FK equal |
+| Unitree H1 | URDF | 25 | 19 | 59.338 | 0 / 17 | inertia against shape | 59.338 kg, FK equal |
+| Solo 12 | URDF | 17 | 12 | 2.500 | 0 / 4 | 4 overlaps | 2.500 kg, FK equal |
+| TALOS (reduced) | URDF (xacro ns) | 60 | 32 | 90.272 | 5 / 31 | zero inertias, 20 overlaps of simplified shapes | 90.272 kg, FK equal |
+| Panda | URDF | 13 | 8 | 17.452 | 0 / 8 | | 17.452 kg, FK equal |
+| ABB IRB 2400 | xacro, 2 packages | 9 | 6 | 0 | 6 / 7 | no inertials, effort 0 (kinematic-only support package) | refuses: massless moving bodies |
+| KUKA KR 210 | xacro | 11 | 6 | 4879.265 | 0 / 7 | effort 0 | 4879.265 kg, FK equal |
+| KUKA LBR iiwa 14 | xacro | 10 | 7 | 0 | 8 / 7 | no inertials, malformed `base_link.dae` upstream | refuses: that DAE |
+
+Found on the way: KUKA's KR 210 visuals are COLLADA in inches; trimesh ignores `<unit>`, so they were drawn 39 times too
+large in both the built-in backend and the MuJoCo worker. Both apply the unit now. example-robot-data uses
+`package://example-robot-data/...` while its package.xml says `example_robot_descriptions`: found by the folder-name
+fallback.
+
 ## 4. Configuration
 
 | File | Where | Content |
@@ -521,16 +584,16 @@ studio convert <asset> --to usd|mjcf
 robot_studio/
   pyproject.toml
   studio/
-    cli.py
+    cli.py              studio serve | check | doctor | config
     config.py           app config
-    project.py          project model, migrations, undo history
+    project.py          project model;  editing.py: edits, undo
     doctor/             probes, checks, rules/*.yaml
-    app.py              viser server, scene sync (worker geometry and poses -> viser nodes)
-    ui/                 viser panels: project, elements, physics, simulation, system (doctor)
+    app.py              3D view (viser) and the state behind the panel;  web.py + web/: the page, API, events
+    urdf/               no simulator: packages.py, prepare.py, model.py, collision.py, looks.py, validate.py
     protocol.py         worker messages
-    workers/            base.py, mujoco_worker.py, isaac_worker.py
-    generators/         stairs, ramp, wall, ...
-    converters/
+    workers/            base.py, inspect.py, shapes.py, builtin_worker.py, mujoco_worker.py (+ mujoco_urdf.py),
+                        isaac_worker.py
+  tools/                screenshot.py, validate_models.py + models.yaml
   tests/
   docs/
 ```

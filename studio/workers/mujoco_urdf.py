@@ -29,6 +29,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from studio.urdf.looks import collada_unit, declares_materials, material_look as _material_look
 from studio.workers.urdf_packages import resolve_uri
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "mujoco"
@@ -122,25 +123,6 @@ def _write_obj(path: Path, vertices: np.ndarray, faces: np.ndarray, uv: np.ndarr
     path.write_text("\n".join(lines) + "\n")
 
 
-def _material_look(visual) -> tuple[tuple | None, object | None]:
-    """(rgba 0-1, PIL image) of a trimesh visual; (None, None) when the mesh carries no look of its own."""
-    import trimesh
-
-    if isinstance(visual, trimesh.visual.TextureVisuals) and visual.material is not None:
-        mat = visual.material
-        image = getattr(mat, "image", None) or getattr(mat, "baseColorTexture", None)
-        color = getattr(mat, "baseColorFactor", None)
-        if color is None:
-            color = getattr(mat, "diffuse", None)
-        rgba = tuple(np.asarray(color, float) / 255.0) if color is not None else None
-        if rgba is not None and len(rgba) == 3:
-            rgba = (*rgba, 1.0)
-        return rgba, image
-    if isinstance(visual, trimesh.visual.ColorVisuals) and visual.kind is not None:
-        return tuple(np.asarray(visual.main_color, float) / 255.0), None
-    return None, None
-
-
 def mesh_parts(src: Path, scale: np.ndarray, out_dir: Path, stem: str) -> list[Part]:
     """Split a mesh file into one OBJ per material, in the file's own frame (scale applied), with each part's own
     look (colour, texture as PNG) when the file has one."""
@@ -148,6 +130,7 @@ def mesh_parts(src: Path, scale: np.ndarray, out_dir: Path, stem: str) -> list[P
 
     scene = trimesh.load(str(src), force="scene", process=False)
     own = declares_materials(src)
+    scale = np.asarray(scale, float) * collada_unit(src)  # trimesh ignores COLLADA <unit>
     parts = []
     for i, node in enumerate(scene.graph.nodes_geometry):
         transform, geom_name = scene.graph[node]
@@ -168,21 +151,6 @@ def mesh_parts(src: Path, scale: np.ndarray, out_dir: Path, stem: str) -> list[P
             image.convert("RGBA").save(tex)
         parts.append(Part(obj=obj, rgba=rgba, texture=tex, has_uv=uv is not None))
     return parts
-
-
-def declares_materials(src: Path) -> bool:
-    """Whether the mesh file itself defines its look. trimesh gives files without one a placeholder material (grey,
-    a 2x2 image), which must not hide the URDF's material."""
-    suffix = src.suffix.lower()
-    if suffix in (".stl", ".ply", ".msh"):
-        return False
-    if suffix == ".obj":
-        with src.open(errors="replace") as f:
-            for line in f:
-                if line.startswith("mtllib"):
-                    return (src.parent / line.split(None, 1)[1].strip()).exists()
-        return False
-    return True  # .dae, .glb, .gltf: materials are part of the format
 
 
 def cached_mesh_parts(src: Path, scale: np.ndarray, out_dir: Path, stem: str) -> list[Part]:

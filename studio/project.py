@@ -34,6 +34,8 @@ class RobotElement(_Strict):
     pose: Pose = Field(default_factory=Pose)
     base: Literal["floating", "fixed"] = "floating"
     initial_joints: dict[str, float] = Field(default_factory=dict)  # joint name -> rad or m
+    xacro_args: dict[str, str] = Field(default_factory=dict)  # for a .xacro asset, e.g. {ur_type: ur5e}
+    packages: list[str] = Field(default_factory=list)  # folders with the ROS packages it uses (relative to the project)
 
 
 class GroundElement(_Strict):
@@ -105,7 +107,7 @@ class Visual(_Strict):
 class Project(_Strict):
     schema_version: int = SCHEMA_VERSION
     name: str
-    simulator: SimulatorName = "mujoco"
+    simulator: SimulatorName = "builtin"
     visual: Visual = Field(default_factory=Visual)
     physics: Physics = Field(default_factory=Physics)
     elements: list[Element] = Field(default_factory=list)
@@ -137,21 +139,39 @@ def save_project(project: Project, path: Path | str) -> None:
     Path(path).expanduser().write_text(yaml.safe_dump(project.model_dump(mode="json"), sort_keys=False))
 
 
-def quick_project(asset: Path | str, name: str | None = None, simulator: SimulatorName = "mujoco") -> Project:
+def quick_project(asset: Path | str, name: str | None = None, simulator: SimulatorName = "builtin",
+                  xacro_args: dict | None = None, packages: list | None = None) -> Project:
     """A one-robot project for `studio serve --robot FILE`, robot placed above a ground plane."""
     asset = Path(asset).expanduser().resolve()
     return Project(
         name=name or asset.stem,
         simulator=simulator,
-        elements=[GroundElement(id="ground"), RobotElement(id="robot", asset=str(asset))],
+        elements=[GroundElement(id="ground"), RobotElement(id="robot", asset=str(asset), xacro_args=xacro_args or {},
+                                                           packages=[str(Path(p).expanduser().resolve()) for p in packages or []])],
     )
 
 
-def worker_payload(project: Project, project_dir: Path | str | None) -> dict:
-    """What a worker receives: plain data, asset paths made absolute."""
+def worker_payload(project: Project, project_dir: Path | str | None, package_paths: list[str] | None = None,
+                   warnings: list | None = None) -> dict:
+    """What a worker receives: plain data, asset paths made absolute. A URDF or xacro robot is prepared here
+    (studio.urdf.prepare: xacro expanded, ROS packages resolved, every file path absolute), so every backend reads a
+    plain URDF; `source_asset` keeps the file the project names. Files that are missing go into `warnings`."""
     base = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd()
     data = project.model_dump(mode="json")
     for el in data["elements"]:
-        if el["type"] == "robot":
-            el["asset"] = str((base / Path(el["asset"]).expanduser()).resolve())
+        if el["type"] != "robot":
+            continue
+        src = (base / Path(el["asset"]).expanduser()).resolve()
+        el["source_asset"] = el["asset"] = str(src)
+        el["packages"] = [str((base / Path(p).expanduser()).resolve()) for p in el.get("packages") or []]
+        el["packages"] += [str(Path(p).expanduser()) for p in package_paths or []]
+        name = src.name.lower()
+        if name.endswith((".urdf", ".xacro")) and src.exists():
+            from studio.urdf.prepare import prepare
+
+            prep = prepare(src, el.get("xacro_args") or None, el["packages"])
+            el["asset"] = str(prep.urdf)
+            el["xacro_args"] = {}  # expanded
+            if warnings is not None:
+                warnings += [{"element": el["id"], "message": f"missing file {u}: {why}"} for u, why in prep.missing]
     return data

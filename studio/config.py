@@ -9,8 +9,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SimulatorName = Literal["mujoco", "isaac"]
-SIMULATORS: tuple[SimulatorName, ...] = ("mujoco", "isaac")
+SimulatorName = Literal["builtin", "mujoco", "isaac"]
+SIMULATORS: tuple[SimulatorName, ...] = ("mujoco", "isaac")  # external simulators, each in its own venv
+BACKENDS: tuple[SimulatorName, ...] = ("builtin", *SIMULATORS)  # builtin: plain Python, in the studio's own venv
 
 DEFAULT_PATH = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser() / "robot_studio" / "studio.toml"
 
@@ -34,12 +35,17 @@ class SimulatorConfig(_Strict):
         return Path(self.python).expanduser() if self.python else None
 
 
+class RosConfig(_Strict):
+    package_paths: list[str] = Field(default_factory=list)  # folders with ROS packages (searched below), for every model
+
+
 class AppConfig(_Strict):
     schema_version: int = 1
     server: ServerConfig = Field(default_factory=ServerConfig)
     simulators: dict[SimulatorName, SimulatorConfig] = Field(
         default_factory=lambda: {"mujoco": SimulatorConfig(), "isaac": SimulatorConfig()}
     )
+    ros: RosConfig = Field(default_factory=RosConfig)
 
     def simulator(self, name: SimulatorName) -> SimulatorConfig:
         return self.simulators.get(name) or SimulatorConfig()
@@ -66,6 +72,10 @@ port = 8090
 workspaces = ["~/robot_projects"]
 
 # Python interpreter of each simulator's venv. The doctor and the workers run with it.
+[ros]
+# package_paths = ["~/ros2_ws/src"]   # folders searched for ROS packages (package://, $(find ...)), besides
+                                      # ROS_PACKAGE_PATH, AMENT_PREFIX_PATH and the model's own repository
+
 [simulators.mujoco]
 # python = "~/.venv-robot/bin/python"
 

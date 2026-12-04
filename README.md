@@ -1,10 +1,25 @@
 # Robot Studio
 
-A local web application for building robot simulation scenes (robots, props, terrain, constraints) and running them
-in one simulator at a time: MuJoCo or Isaac Sim. It also includes a `studio doctor` command that checks the machine and
-the installed software.
+A local web application for robot models and simulation scenes. Without any simulator it loads URDF and xacro robots
+(ROS packages resolved without ROS), moves their joints with a collision check, and checks their physical properties;
+MuJoCo or Isaac Sim, when installed, add physics. `studio check` validates models from the command line, and
+`studio doctor` checks the machine and the installed software.
 
-Status: M1 (MuJoCo scene viewer) and `studio doctor`. Design: [docs/design.md](docs/design.md).
+Status: M0–M2 and the simulator-free core. Design: [docs/design.md](docs/design.md).
+
+## Check a robot model (no simulator)
+
+```bash
+studio check path/to/robot.urdf
+studio check ur_description/urdf/ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur   # xacro arguments
+studio check robot.urdf --mirror-frame base --html report.html --json                 # symmetry, reports
+studio serve --robot ur_description/urdf/ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur
+```
+
+ROS packages (`package://`, `$(find ...)`) are found in the model's own repository or workspace, then in
+`ROS_PACKAGE_PATH` / `AMENT_PREFIX_PATH`, then in `--package-path DIR` or `[ros] package_paths` in studio.toml. Exit
+code 1 when a model has errors. `tools/validate_models.py` clones 14 open-source models from GitHub and checks them
+(results in docs/design.md, 3.11).
 
 ## Install (M0)
 
@@ -12,7 +27,7 @@ Status: M1 (MuJoCo scene viewer) and `studio doctor`. Design: [docs/design.md](d
 uv venv --python 3.12 ~/.venv-studio          # keep venvs on ext4, not on the NTFS disk
 uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 ~/.venv-studio/bin/studio config init          # writes ~/.config/robot_studio/studio.toml
-# edit it: set python = ".../bin/python" for each simulator venv
+# optional, for physics: set python = ".../bin/python" for each simulator venv (MuJoCo, Isaac)
 ~/.venv-studio/bin/studio doctor               # add --json, -v, --only mujoco, --no-import
 ~/.venv-studio/bin/studio doctor --smoke       # also run a small simulation in each simulator
 ~/.venv-studio/bin/studio doctor --gif         # ... and render it to ~/.cache/robot_studio/doctor/*.gif
@@ -30,10 +45,11 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 ```
 
 Open http://127.0.0.1:8090: the 3D view on the left, the studio panel (explorer, details, checks, scene, physics) on
-the right. One port: the 3D view is served under /viser/ (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`). The studio starts the simulator
-worker with the interpreter set in `studio.toml`. The panel shows the compiled mass of each robot against its file,
-warnings, joint sliders (kinematics only) and the body tree. "Reload project" re-reads the file after you edit it.
-Worker log: `~/.cache/robot_studio/workers/mujoco.log`.
+the right. One port: the 3D view is served under /viser/ (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`).
+The project's `simulator` picks the backend: `builtin` (default; plain Python in the studio's own venv: kinematics,
+collision check, checks, no physics), `mujoco` or `isaac` (started with the interpreter set in `studio.toml`; physics).
+The panel shows the compiled mass of each robot against its file, warnings, joints and the body tree. "Reload"
+re-reads the file after you edit it. Worker logs: `~/.cache/robot_studio/workers/<backend>.log`.
 
 ## Edit a project (M2)
 

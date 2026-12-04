@@ -37,6 +37,54 @@ def _config(args) -> int:
     return 0
 
 
+def _xacro_args(items: list[str] | None) -> dict[str, str]:
+    out = {}
+    for item in items or []:
+        k, sep, v = item.partition(":=")
+        if not sep:
+            k, sep, v = item.partition("=")
+        if not sep or not k:
+            raise SystemExit(f"xacro argument '{item}': write NAME:=VALUE")
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _check(args) -> int:
+    """Validate robot models without a simulator; exit 1 if any has an error."""
+    import json
+    from pathlib import Path
+
+    from studio.urdf.validate import html_report, text_report, validate
+
+    cfg, _ = load_config(args.config)
+    packages = list(args.package_path or []) + list(cfg.ros.package_paths)
+    mirror = {"frame": args.mirror_frame or None, "normal": args.mirror_normal} if (args.mirror_frame or args.mirror_normal) else None
+    initial = {}
+    for item in args.joint or []:
+        k, _, v = item.partition("=")
+        initial[k] = float(v)
+    reports = []
+    for model in args.models:
+        try:
+            reports.append(validate(Path(model), _xacro_args(args.arg), packages, initial or None, mirror))
+        except Exception as e:  # a model that does not load is a result too
+            reports.append({"model": {"source": str(Path(model).resolve()), "name": Path(model).name, "xacro": False,
+                                      "args": {}, "packages": {}, "links": 0, "dof": 0, "mass": 0.0, "joints": {},
+                                      "mimic": 0, "root": None, "visual_parts": 0, "collision_parts": 0,
+                                      "looks": {"textured": 0, "colored": 0, "default": 0}},
+                            "summary": {"error": 1, "warning": 0, "info": 0}, "contacts": [], "seconds": 0,
+                            "issues": [{"severity": "error", "category": "load", "message": f"{type(e).__name__}: {e}"}]})
+    if args.html:
+        Path(args.html).write_text(html_report(reports))
+    if args.json:
+        print(json.dumps(reports if len(reports) > 1 else reports[0], indent=1, default=str))
+    else:
+        print("\n\n".join(text_report(r) for r in reports))
+        if args.html:
+            print(f"\nHTML report: {args.html}")
+    return 1 if any(r["summary"]["error"] for r in reports) else 0
+
+
 def _serve(args) -> int:
     from pathlib import Path
 
@@ -53,7 +101,8 @@ def _serve(args) -> int:
             path = path / "project.yaml"
         project = load_project(path)
     else:
-        path, project = None, quick_project(args.robot, simulator=args.simulator)
+        path, project = None, quick_project(args.robot, simulator=args.simulator, xacro_args=_xacro_args(args.arg),
+                                            packages=args.package_path)
     from studio.web import StudioWeb
 
     host = args.host or cfg.server.host
@@ -102,10 +151,26 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="start the web UI")
     s.add_argument("project", nargs="?", help="project.yaml, or a folder containing one")
     s.add_argument("--robot", help="view a single robot file (URDF/MJCF) on a ground plane, without a project")
-    s.add_argument("--simulator", default="mujoco", choices=["mujoco", "isaac"], help="with --robot")
+    s.add_argument("--simulator", default="builtin", choices=["builtin", "mujoco", "isaac"],
+                   help="with --robot (builtin: plain Python, no simulator needed; no physics)")
+    s.add_argument("--arg", action="append", metavar="NAME:=VALUE", help="with --robot: a xacro argument")
+    s.add_argument("--package-path", action="append", metavar="DIR", help="with --robot: a folder with ROS packages")
     s.add_argument("--host", help="default: [server] host in studio.toml (127.0.0.1)")
     s.add_argument("--port", type=int, help="default: [server] port in studio.toml (8090)")
     s.set_defaults(func=_serve)
+
+    k = sub.add_parser("check", help="validate URDF / xacro robot models (no simulator needed)")
+    k.add_argument("models", nargs="+", help="URDF or xacro files")
+    k.add_argument("--arg", action="append", metavar="NAME:=VALUE", help="xacro argument (repeat)")
+    k.add_argument("--package-path", action="append", metavar="DIR",
+                   help="folder with ROS packages, searched below (repeat); besides ROS_PACKAGE_PATH, "
+                        "AMENT_PREFIX_PATH and the model's own repository")
+    k.add_argument("--joint", action="append", metavar="NAME=VALUE", help="joint value of the pose checked (rad, m)")
+    k.add_argument("--mirror-frame", help="also check mirror symmetry about a plane through this link")
+    k.add_argument("--mirror-normal", choices=["x", "y", "z"], help="the plane's normal in that link (default y)")
+    k.add_argument("--json", action="store_true", help="machine-readable report")
+    k.add_argument("--html", metavar="FILE", help="also write an HTML report")
+    k.set_defaults(func=_check)
 
     c = sub.add_parser("config", help="show or create the app config")
     c.add_argument("action", choices=["show", "init"])
