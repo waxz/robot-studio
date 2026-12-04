@@ -309,3 +309,6 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .solver-log { font-family: var(--mono); font-size: 11px; white-space: pre-wrap; background: #f6f7f9; border: 1px solid var(--line);
   border-radius: 6px; padding: 6px 8px; margin-top: 6px; max-height: 160px; overflow: auto; }
 .solver-log.err { background: var(--err-soft); border-color: #f2a8a8; color: #7f1d1d; }
+.seg.off { opacity: .45; pointer-events: none; }
+.run-row .btn, .form-actions .btn { white-space: nowrap; }
+.form .xyz .hint { white-space: nowrap; }

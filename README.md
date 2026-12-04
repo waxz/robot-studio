@@ -1,101 +1,150 @@
 # Robot Studio
 
-A local web application for robot models and simulation scenes. Without any simulator it loads URDF and xacro robots
-(ROS packages resolved without ROS), moves their joints with a collision check, and checks their physical properties;
-MuJoCo or Isaac Sim, when installed, add physics. `studio check` validates models from the command line, and
-`studio doctor` checks the machine and the installed software.
+A local web application to inspect, check and analyse robot models, and to build simulation scenes with them. It
+loads URDF and xacro robots straight from ROS description packages (no ROS needed), moves their joints with a
+collision check, checks their physical properties, analyses their kinematics (Jacobians, singularities, IK, the
+operating space), and with MuJoCo or Isaac Sim installed adds physics. Everything runs in your browser from one
+Python process; `studio check` does the model checks from the command line.
 
-Status: M0–M2 and the simulator-free core. Design: [docs/design.md](docs/design.md).
-
-## Check a robot model (no simulator)
-
-```bash
-studio check path/to/robot.urdf
-studio check ur_description/urdf/ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur   # xacro arguments
-studio check robot.urdf --mirror-frame base --html report.html --json                 # symmetry, reports
-studio serve --robot ur_description/urdf/ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur
-```
-
-ROS packages (`package://`, `$(find ...)`) are found in the model's own repository or workspace, then in
-`ROS_PACKAGE_PATH` / `AMENT_PREFIX_PATH`, then in `--package-path DIR` or `[ros] package_paths` in studio.toml. Exit
-code 1 when a model has errors. `tools/validate_models.py` clones 14 open-source models from GitHub and checks them
-(results in docs/design.md, 3.11).
-
-## Install (M0)
+![Six arms in one world: the robot bar, the explorer tree and a link's details](docs/images/overview.jpg)
 
 ```bash
-uv venv --python 3.12 ~/.venv-studio          # keep venvs on ext4, not on the NTFS disk
-uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
-~/.venv-studio/bin/studio config init          # writes ~/.config/robot_studio/studio.toml
-# optional, for physics: set python = ".../bin/python" for each simulator venv (MuJoCo, Isaac)
-~/.venv-studio/bin/studio doctor               # add --json, -v, --only mujoco, --no-import
-~/.venv-studio/bin/studio doctor --smoke       # also run a small simulation in each simulator
-~/.venv-studio/bin/studio doctor --gif         # ... and render it to ~/.cache/robot_studio/doctor/*.gif
-~/.venv-studio/bin/python -m pytest -q         # smoke tests
+uv venv --python 3.12 ~/.venv-studio && uv pip install --python ~/.venv-studio/bin/python -e ".[dev,visual]"
+~/.venv-studio/bin/studio serve examples          # then open http://127.0.0.1:8090
 ```
 
-`studio doctor` exits with 1 if any check fails. The version and install rules are in
-`studio/doctor/rules/default.yaml`; use `--rules` to try another file.
+## What it does
 
-## Run the studio on a workspace
+### Explore a robot
+
+The tree of links and joints of every robot (props and generated shapes too), the details of the selected one (mass,
+inertia, centre of mass, world pose; a joint's type, axis and limits), with links to its parent and children. Click a
+part in the 3D view to select it; the robot bar above the tabs is shared by Explore, Checks and Kinematics.
+
+Move a joint with its slider, or drag its handle in the 3D view: a move handle on a lever beside the joint, so the
+joint follows the angle you sweep around its axis. With the collision check on, a move stops at the first new
+contact and the two parts turn red; "Free range" sweeps the joint to both limits. "Drag mode" keeps the selection
+while you work in the 3D view.
+
+![A joint's drag handle and its details](docs/images/joint_handle.jpg)
+
+### Physics (MuJoCo, Isaac Sim)
+
+Play, pause and step the simulation, with gravity and a PD hold on every joint (kp, kd); moving a joint while it runs
+sets that joint's target. Contacts are drawn and counted. Pick the simulator per project: Built-in (plain Python,
+no physics), MuJoCo or Isaac Sim (PhysX).
+
+![ANYmal D after 3 s of MuJoCo, joints held, standing on 4 contacts](docs/images/physics.jpg)
+
+### Check a model
+
+The Checks tab, step by step, for one robot or all of them:
+
+1. **Mass and density**: each link's mass, the volume of its geometry and the density (a link heavier than any metal
+   is an error; one far too light is a note), centre of mass inside its geometry.
+2. **Inertia**: valid, and compared with a uniform solid of the link's own shape and mass (a factor of 10 is usually
+   a unit error).
+3. **Static joint torques**: what each joint must hold against gravity at the current pose, against its effort limit.
+4. **Joint limits**: limits, current value and margin, soft limits, effort and velocity, and the contact-free range
+   at this pose.
+5. **Mirror symmetry** (optional): pairs links across a plane and compares them.
+
+![Checks: mass, density and inertia of ANYmal D](docs/images/checks.jpg)
+
+![Checks: joint torques and joint limits with contact-free ranges (UR5e)](docs/images/checks_limits.jpg)
+
+### Kinematics and the arm's design
+
+Degrees of freedom, the Jacobian of any link (heatmap, singular values, rank, manipulability, condition number,
+singularities and the directions they lose), Pinocchio's gravity torques, and the **arm design**: every joint axis
+as a line (parallel, intersecting, offsets), the DH parameters read from the geometry, the wrist (spherical or
+offset), and whether the IK has a closed form. "Axis lines" draws them in the 3D view.
+
+![Arm design of the FANUC CRX-10iA: offset wrist, axis lines](docs/images/arm_design.jpg)
+
+### Inverse kinematics, with your own solvers
+
+Pick a solver: the built-in numerical one (damped least squares), every analytical solution (closed form, or the
+1-D search for the FANUC CRX), the examples, or your own file in the workspace's `ik_solvers/` folder. Type a
+target or drag it in the 3D view; every solution is checked against Pinocchio and listed with its configuration
+(front/back, elbow up/down, wrist flip), its error and whether it is within the limits.
+
+![Every analytical solution of the KUKA KR 6 for a target, the 3D target](docs/images/ik_solutions.jpg)
+
+"New solver..." copies an example into your workspace: edit `solve(problem)`, save (it is reloaded), then "Solve and
+move" or "Benchmark" (30 random reachable targets). You see the time, the error, what your solver printed, and any
+traceback. How to design a solver from the robot's geometry: [docs/ik_solver_guide.md](docs/ik_solver_guide.md).
+
+![Your own solver: the damped-least-squares example, a benchmark and its output](docs/images/ik_custom.jpg)
+
+### Operating space and arm comparison
+
+Where the arm can reach: every joint sampled over its limits, collision-free configurations kept, the J5 axis centre
+(as in the makers' catalogues) or the tool, shown in 3D, from the side and from above, with the reach, height and
+volume. For the FANUC LR Mate 200iD the reach figures equal its catalogue's (717 mm in front, 617 behind, 997 mm up,
+277 mm below the base). "Compare arms" runs the same IK benchmark on every arm in the world.
+
+![The operating space of the FANUC LR Mate 200iD](docs/images/operating_space.jpg)
+
+![Six arms compared: layout, closed form, analytical against numerical IK](docs/images/compare_arms.jpg)
+
+### Projects, workspaces and the robot library
+
+A workspace is a folder of projects; switch between them from the project name in the top bar, or create one. The
+Project tab edits the scene (robots, ground, boxes, spheres, cylinders, capsules, stairs, ramps, walls; poses,
+sizes, masses, friction; the simulator and its physics settings), with undo, save and a move handle in the 3D view.
+Robot models live in the workspace's robot library, `robots/`, and projects share them as `asset: lib://NAME`.
+
+![The project switcher](docs/images/projects.jpg)
+
+![Adding a robot from the library](docs/images/library.jpg)
+
+## Install
 
 ```bash
-~/.venv-studio/bin/studio serve examples                      # a workspace: switch between its projects in the UI
-~/.venv-studio/bin/studio serve examples --project industrial_arms
-~/.venv-studio/bin/studio serve examples/anymal_d             # a project; its parent folder is the workspace
-~/.venv-studio/bin/studio serve                               # the workspaces in studio.toml ([server] workspaces)
-~/.venv-studio/bin/studio projects examples                   # list the projects
-~/.venv-studio/bin/studio serve --robot path/to/robot.urdf    # one robot on a ground plane, no project
+uv venv --python 3.12 ~/.venv-studio                 # keep venvs on ext4, not on an NTFS disk
+uv pip install --python ~/.venv-studio/bin/python -e ".[dev,visual]"
+~/.venv-studio/bin/python -m playwright install chromium   # only for tools/screenshot.py
+~/.venv-studio/bin/studio config init                 # writes ~/.config/robot_studio/studio.toml
+~/.venv-studio/bin/studio doctor                      # the machine, CUDA, the simulators; add --smoke, --gif, --json
+~/.venv-studio/bin/python -m pytest -q
 ```
 
-Robot models live in the workspace's robot library, `robots/` (one folder per model, optional `robot.yaml`), and
-projects share them as `asset: lib://NAME`: `studio robots examples` lists them, the Project tab's "Robot…" button
-adds one. Put a model into a library with `tools/vendor_model.py SOURCE WORKSPACE/robots/NAME`.
+The studio needs only its own venv (viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK). For physics, install
+MuJoCo or Isaac Sim in their own venvs and set `python = ".../bin/python"` under `[simulators.mujoco]` /
+`[simulators.isaac]` in `studio.toml` (Isaac also needs `accept_eula = true`).
 
-Click the project name in the top bar to switch project or create a new one in the workspace. The studio reopens the
-project you used last in that workspace.
-
-Open http://127.0.0.1:8090: the 3D view on the left, the studio panel (explorer, details, checks, scene, physics) on
-the right. One port: the 3D view is served under /viser/ (from another machine: `ssh -L 8090:127.0.0.1:8090 w1`).
-The project's `simulator` picks the backend: `builtin` (default; plain Python in the studio's own venv: kinematics,
-collision check, checks, no physics), `mujoco` or `isaac` (started with the interpreter set in `studio.toml`; physics).
-The panel shows the compiled mass of each robot against its file, warnings, joints and the body tree. "Reload"
-re-reads the file after you edit it. Worker logs: `~/.cache/robot_studio/workers/<backend>.log`.
-
-## Kinematics (Pinocchio)
-
-The Kinematics tab: degrees of freedom, the Jacobian of a chosen link (heatmap, singular values, rank,
-manipulability, condition number, singularities and the directions they lose), inverse kinematics to a typed target
-or to a handle dragged in the 3D view (position only or with orientation, within the joint limits, optionally with the
-collision check), and Pinocchio's gravity torques. Needs `pin` (installed with the studio).
-
-## Your own IK solver
-
-In the Kinematics tab, "New solver…" writes `WORKSPACE/ik_solvers/<name>.py` from the example (damped least
-squares); edit `solve(problem)`, save, then "Solve and move" or "Benchmark" (30 random reachable targets). The studio
-checks every returned solution with Pinocchio and shows the error, the time, and what your solver printed. The
-contract and the helpers (`fk`, `jacobian`, `error`, `axes`, ...) are in `studio/ik_plugins.py`; the examples in
-`studio/ik_solvers/`.
-
-How to design one, numerical or analytical, from the robot's geometry (including the FANUC LR Mate's spherical
-wrist and the CRX's offset wrist): [docs/ik_solver_guide.md](docs/ik_solver_guide.md).
-
-## Industrial arms (arm design)
+## Command line
 
 ```bash
-~/.venv-studio/bin/studio serve examples/industrial_arms     # FANUC, ABB, KUKA, UR5e, Franka FR3 in one world
+studio serve examples                                   # a workspace: switch between its projects in the UI
+studio serve examples --project industrial_arms         # ... starting with this one (default: the last one used)
+studio serve --robot ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur   # one robot, no project
+studio projects examples                                # the projects of a workspace
+studio robots examples                                  # its robot library (lib://NAME)
+studio check robot.urdf                                 # validate a model, no simulator
+studio check ur.urdf.xacro --arg ur_type:=ur5e --arg name:=ur --html report.html --json
+studio doctor                                           # check the machine and the simulator environments
 ```
 
-Kinematics tab: "Arm design" shows an arm's joint axes (parallel, intersecting, offsets), DH parameters, wrist, and
-whether its IK has a closed form; "all analytical solutions" lists every configuration for a target; "Compare arms"
-runs the same IK benchmark on every arm. Bring other models in with `tools/vendor_model.py`.
+Open http://127.0.0.1:8090 (one port: the page, its API and the 3D view under /viser/; from another machine
+`ssh -L 8090:127.0.0.1:8090 HOST`). ROS packages (`package://`, `$(find ...)`) are found in the model's own repository
+or workspace, `ROS_PACKAGE_PATH` / `AMENT_PREFIX_PATH`, the robot library, `--package-path`, or `[ros] package_paths`.
 
-## Edit a project (M2)
+Tools: `tools/vendor_model.py` copies a model from a ROS package or a GitHub repository into a library entry (the
+expanded URDF, the meshes it uses, its license); `tools/validate_models.py` checks 14 open-source models from GitHub;
+`tools/screenshot.py` takes a picture of the studio without a display; `tools/readme_screenshots.sh` makes the images
+above.
 
-The Project tab edits the project file: add boxes, spheres, cylinders, capsules, stairs, ramps, walls, robots and a
-ground; change an element's pose, size, mass, colour and friction, or a generator's numbers; set the physics for the
-active simulator; switch simulator. Drag the handle on a selected element in the 3D view to move it. Undo and redo
-(Ctrl+Z, Ctrl+Shift+Z), Save (Ctrl+S), Save as, Open. Every edit rebuilds the scene; the file changes only on save.
+## Examples
 
-Screenshot without a display (needs the `visual` extra and `python -m playwright install chromium`):
-`~/.venv-studio/bin/python tools/screenshot.py examples/anymal_d /tmp/anymal.png`
+- `examples/anymal_d`: ANYmal D with the GrandTour Boxi payload (64.49 kg).
+- `examples/industrial_arms`: FANUC CRX-10iA and LR Mate 200iD, ABB IRB 1200, KUKA KR 6 R900, Universal Robots
+  UR5e and Franka FR3 in one world, each in the same task pose.
+- `examples/robots`: the shared robot library they use.
+
+## Documentation
+
+- [docs/design.md](docs/design.md): the design, every feature, and what was measured.
+- [docs/ik_solver_guide.md](docs/ik_solver_guide.md): designing an IK solver, numerical or analytical, from the
+  robot's geometry (the industrial spherical wrist, the FANUC CRX's offset wrist, 7-axis arms).

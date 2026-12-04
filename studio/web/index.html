@@ -171,7 +171,7 @@
       </div>
       <div id="kin-jac" class="card"></div>
       <div id="kin-ik" class="card">
-        <div class="card-title">Inverse kinematics <span class="hint">damped least squares, within the joint limits</span></div>
+        <div class="card-title">Inverse kinematics <span id="kin-ik-hint" class="hint">the solver's solutions, checked with Pinocchio, within the joint limits</span></div>
         <div class="form">
           <label>solver</label><span class="xyz"><select id="kin-solver-sel" style="flex:1;min-width:0" title="the IK solver: built in, or your own (a Python file in the workspace's ik_solvers/ folder)"></select>
             <button id="kin-solver-new" class="btn small" title="a new solver file in the workspace, from the example: edit it, save, solve again">New solver…</button></span>

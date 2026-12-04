@@ -139,7 +139,7 @@ function renderRobotBar() {
   const rep = st().report;
   const count = (id) => (rep ? rep.issues.filter((i) => issueElement(i) === id && i.severity !== "info").length : 0);
   const chip = (e) => h("span", { class: "chip robot " + (kinCur === e.id ? "active" : ""), title: rep && e.type === "robot" ? `${count(e.id)} errors and warnings in the checks` : e.type,
-    onclick: () => setRobot(e.id) }, e.type === "robot" || e.dynamic ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · static`,
+    onclick: () => setRobot(e.id) }, e.type === "robot" || e.dynamic ? (e.mass > 1e-6 ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · no mass`) : `${e.id} · static`,
     rep && count(e.id) ? h("span", { class: "count warn", style: "margin-left:4px" }, count(e.id)) : null);
   bar.replaceChildren(
     ...(!kin && els.length > 1 ? [h("span", { class: "chip " + (cur === "*" ? "active" : ""), onclick: () => setRobot("*") }, "All")] : []),
@@ -961,7 +961,9 @@ function renderKin() {
   $$("#kin-mode button").forEach((b) => b.classList.toggle("active", (b.dataset.o === "1") === K.orientation));
   renderSolverMenu();
   if (K.solver === "all") K.orientation = true;   // a closed form solves the full pose
-  $("#kin-mode").classList.toggle("hidden", K.solver === "all");
+  // the analytical solver always solves the full pose: the switch stays in its grid cell, disabled
+  $("#kin-mode").classList.toggle("off", K.solver === "all");
+  $("#kin-mode").title = K.solver === "all" ? "the analytical solver always solves position and orientation" : "";
   $("#kin-solve").textContent = "Solve and move";
   const xyzIn = (vals, labels, step, digits, key) => labels.flatMap((l, i) => [h("span", { class: "ax" }, l),
     h("input", { type: "number", class: "num", step, value: Number(vals[i]).toFixed(digits), onchange: (ev) => { K.target[key][i] = Number(ev.target.value); } })]);
@@ -1336,9 +1338,13 @@ function renderSolverMenu() {
     ...(examples.length ? [h("optgroup", { label: "Examples (copy one to edit)" }, ...examples.map((x) => opt(x.id, x.name, x.file)))] : []));
   if (![...sel.options].some((o) => o.value === K.solver)) { K.solver = "num"; sel.value = "num"; }
   const cur = list.find((x) => x.id === K.solver);
+  $("#kin-ik-hint").textContent = K.solver === "num" ? "damped least squares, within the joint limits"
+    : K.solver === "all" ? "every exact configuration, checked with Pinocchio" : "your solver's solutions, checked with Pinocchio";
   $("#kin-solver-info").replaceChildren(...(cur ? [cur.description ? cur.description + " · " : "", h("code", {}, cur.file),
     cur.error ? h("div", { style: "color:var(--err)" }, cur.error) : cur.kind === "builtin" ? " · built in: the reference for yours" : " · reloaded when you save it"] : []));
-  $("#kin-mode").classList.toggle("hidden", K.solver === "all");
+  // the analytical solver always solves the full pose: the switch stays in its grid cell, disabled
+  $("#kin-mode").classList.toggle("off", K.solver === "all");
+  $("#kin-mode").title = K.solver === "all" ? "the analytical solver always solves position and orientation" : "";
 }
 
 async function solveWith() {   // any solver: the server solves, applies the best solution, and sends the table

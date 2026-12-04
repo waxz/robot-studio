@@ -53,6 +53,8 @@ def main() -> int:
     ap.add_argument("--element", help="element to select (robot, prop, generated shape)")
     ap.add_argument("--ik", help="ELEMENT/FRAME=x,y,z: solve IK to this position (orientation kept) before the screenshot")
     ap.add_argument("--ik-target", help="ELEMENT/FRAME: show the draggable IK target")
+    ap.add_argument("--before", action="append", default=[], help="JavaScript to run before the clicks (e.g. pick a solver)")
+    ap.add_argument("--keep-notice", action="store_true", help="keep viser's 'software WebGL' notice in the picture")
     ap.add_argument("--click", action="append", default=[], help="CSS selector to click in the panel (after --tab), in order")
     ap.add_argument("--click-wait", type=float, default=4.0, help="seconds after each --click")
     ap.add_argument("--eval", action="append", default=[], help="JavaScript to evaluate before the screenshot (printed)")
@@ -139,6 +141,9 @@ def main() -> int:
             if args.tab:
                 page.click(f".tab:has-text('{args.tab}')")
             page.wait_for_timeout(1500)
+            for js in args.before:
+                page.evaluate(js)
+                page.wait_for_timeout(1500)
             for sel in args.click:
                 page.click(sel)
                 page.wait_for_timeout(int(args.click_wait * 1000))
@@ -147,6 +152,15 @@ def main() -> int:
             if args.scroll:
                 page.eval_on_selector(args.scroll, "e => e.scrollIntoView({block: 'start'})")
                 page.wait_for_timeout(800)
+            if not args.keep_notice:  # headless Chromium renders in software; viser says so in a corner notice
+                for frame in page.frames:
+                    try:
+                        frame.evaluate("""() => document.querySelectorAll('div').forEach((d) => {
+                            if (d.textContent.startsWith('Software WebGL rendering') && d.closest('[class*=Notification]'))
+                                d.closest('[class*=Notification]').remove(); })""")
+                    except Exception:
+                        pass
+                page.wait_for_timeout(300)
             page.screenshot(path=args.out, timeout=180000)  # software WebGL can take a while
             browser.close()
         for e in errors:
