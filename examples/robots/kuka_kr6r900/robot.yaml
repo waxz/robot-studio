@@ -1,0 +1,9 @@
+# Robot library entry: projects use it as  asset: lib://kuka_kr6r900
+name: KUKA KR 6 R900 sixx
+file: kr6r900sixx.urdf
+base: fixed
+tip: tool0
+description: KUKA small industrial arm, 6 kg payload; spherical wrist (closed-form
+  IK).
+source: https://github.com/ros-industrial/kuka_experimental
+license: Apache-2.0

@@ -97,8 +97,9 @@
       <div class="card">
         <div class="card-title">Add</div>
         <div id="add-grid" class="add-grid"></div>
+        <div id="robot-library" class="lib-list hidden"></div>
         <div id="add-robot-row" class="file-row hidden">
-          <input id="robot-asset" class="text" type="text" placeholder="URDF, MJCF or USD path (relative to the project folder)" spellcheck="false">
+          <input id="robot-asset" class="text" type="text" placeholder="or a file: URDF, xacro, MJCF, USD (relative to the project folder)" spellcheck="false" list="lib-ids">
           <button id="robot-go" class="btn small primary">Add</button>
           <button id="robot-cancel" class="btn small ghost">Cancel</button>
         </div>
@@ -202,6 +203,7 @@
     </section>
   </aside>
   <div id="toasts"></div>
+  <datalist id="lib-ids"></datalist>
 </div>
 <script src="/static/plotly.min.js"></script>
 <script src="/static/app.js"></script>

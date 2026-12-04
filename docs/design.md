@@ -182,7 +182,7 @@ Found on the way:
   bodies' `<inertial>` is not written (base 0.0001 kg instead of 39.3 kg), and `inertiafromgeom="false"` is not
   written (+14.48 kg). The studio therefore never writes MJCF; it attaches specs directly.
 
-Example: `examples/anymal_d/` is self-contained: `urdf/anymal_d_grandtour.urdf` (PolicyIK's GrandTour URDF; Boxi's
+Example: `examples/robots/anymal_d/` (a robot library entry) is self-contained: `urdf/anymal_d_grandtour.urdf` (PolicyIK's GrandTour URDF; Boxi's
 own meshes added as visuals instead of its bounding box, physics byte-for-byte unchanged), the original ANYbotics
 meshes (`anymal_d_simple_description/`, COLLADA with JPEG textures, BSD-3) and Boxi's meshes (`grand_tour_box/`,
 coloured COLLADA, MIT), referenced as `package://` URIs. Both paths read it as is, with no conversion done by hand:
@@ -549,7 +549,7 @@ Evaluation:
 ### 3.14 FANUC CRX: an offset wrist, solved by a 1-D search
 
 The CRX-10iA is vendored from FANUC's official ROS 2 description (FANUC-CORPORATION/fanuc_description, Apache-2.0)
-into `examples/industrial_arms/fanuc_crx10ia` and stands next to the LR Mate. Its axes, from the model: 1 meets 2,
+into `examples/robots/fanuc_crx10ia` (the robot library) and stands next to the LR Mate. Its axes, from the model: 1 meets 2,
 **2 ∥ 3 (540 mm)**, 3 meets 4, 4 ⟂ 5 meet, 5 ⟂ 6 meet; the 4-5 and 5-6 points are 150 mm apart along axis 5 (DH d5),
 so the last three axes have no common point: no spherical wrist, no Pieper decoupling, and EAIK knows no closed form.
 
@@ -730,6 +730,20 @@ name in the top bar opens a switcher (search, simulator and robot count per proj
 project" with a name and a simulator); unsaved changes are confirmed before they are discarded. Opening, creating and
 "save as" stay inside the workspaces (D9): `/api/open`, `/api/save` outside them are refused. A workspace without a
 project starts with an unsaved "untitled" project. API: `GET /api/projects`, `POST /api/new`.
+
+Robot library (`studio/library.py`): robot models shared by projects. A project names one as `asset: lib://NAME`
+(or `lib://NAME/file` for another file of the entry) instead of a path; several projects use the same files, and a
+model is fixed or updated in one place. A library is a folder of entries, one folder per model, each with an optional
+`robot.yaml` (name, file, xacro_args, base, tip, description, source, license; without it, the folder's only
+URDF / xacro / MJCF / USD). Libraries: the `robots/` folder of each workspace, the `robots/` next to the project's
+folder, `[library] paths` in studio.toml. The studio resolves `lib://` before any worker sees it (the entry's
+default xacro arguments, overridden by the project's), and library folders are ROS package roots, so a description
+package copied into a library resolves its `package://` and `$(find)`. The panel's "Robot…" button lists the library
+(name, `lib://` id, description, default base, "in this project") with a file path as the alternative; the asset
+field suggests `lib://` names. `studio robots [WORKSPACE]` lists it; `studio check` takes an entry folder or
+`lib://NAME`; `tools/vendor_model.py` writes `robot.yaml`, so a vendored model is an entry. Examples:
+`examples/robots/` (ANYmal D, FANUC CRX-10iA and LR Mate 200iD, ABB IRB 1200, KUKA KR 6, UR5e, Franka FR3), used by
+`examples/anymal_d` and `examples/industrial_arms`.
 
 ## 8. Repository layout
 

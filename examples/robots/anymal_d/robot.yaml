@@ -1,0 +1,10 @@
+# Robot library entry: projects use it as  asset: lib://anymal_d
+name: ANYmal D (GrandTour, with Boxi)
+file: urdf/anymal_d_grandtour.urdf
+base: floating
+tip: LF_FOOT
+description: ANYbotics ANYmal D quadruped with the GrandTour Boxi sensor payload,
+  64.49 kg.
+source: ANYbotics anymal_d_simple_description (BSD-3) + grand_tour_box (MIT), via
+  PolicyIK
+license: BSD-3-Clause, MIT

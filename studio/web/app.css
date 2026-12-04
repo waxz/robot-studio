@@ -284,3 +284,13 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .sw-new { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
 .sw-new .text { flex: 1 1 140px; }
 .sw-new select { border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; max-width: 200px; }
+
+/* ---- robot library ---- */
+.lib-list { border: 1px solid var(--line); border-radius: 8px; max-height: 260px; overflow-y: auto; margin: 6px 0; }
+.lib-head { padding: 6px 10px 2px; font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.lib-item { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 6px 10px; border-top: 1px solid #f0f1f4; cursor: pointer; }
+.lib-item:hover { background: var(--brand-soft); }
+.lib-item .n { font-weight: 600; }
+.lib-item .d { color: var(--muted); font-size: 11px; grid-column: 1 / span 2; }
+.lib-item .id { font-family: var(--mono); font-size: 11px; color: var(--brand); }
+.lib-item .u { font-size: 10.5px; color: var(--ok); }

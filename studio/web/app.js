@@ -637,7 +637,7 @@ function renderProject() {
   $$("#proj-sim button").forEach((b) => b.classList.toggle("active", b.dataset.sim === p.doc.simulator));
 
   $("#add-grid").replaceChildren(...ADD.map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : `add a ${kind}`,
-    onclick: () => { if (kind === "robot") { $("#add-robot-row").classList.remove("hidden"); $("#robot-asset").focus(); } else edit({ action: "add", kind }); } },
+    onclick: () => { if (kind === "robot") showLibrary(); else edit({ action: "add", kind }); } },
     h("span", { class: "glyph" }, glyph), label)),
     ...(p.doc.elements.some((e) => e.type === "ground") ? [] : [h("button", { class: "add-btn", onclick: () => edit({ action: "add", kind: "ground" }) }, h("span", { class: "glyph" }, "▁"), "Ground")]));
 
@@ -690,7 +690,8 @@ function renderElementForm(id) {
     row("friction", numInput(e.friction, (v) => update(e.id, { friction: v }), { step: 0.05, min: 0 }));
   }
   if (e.type === "robot") {
-    row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
+    row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", list: "lib-ids", title: "lib://NAME (the robot library) or a file path",
+      onfocus: loadLibraryIds, onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
     row("base", seg([["floating", "floating"], ["fixed", "fixed"]], e.base, (v) => update(e.id, { base: v })));
     const argText = Object.entries(e.xacro_args || {}).map(([k, v]) => `${k}:=${v}`).join(" ");
     if (/\.xacro$/i.test(e.asset) || argText)
@@ -1090,6 +1091,40 @@ function wireSwitcher() {
   window.addEventListener("beforeunload", (e) => { if (st() && st().project && st().project.dirty) { e.preventDefault(); e.returnValue = ""; } });
 }
 
+// ---------- robot library ----------
+async function loadLibraryIds() {
+  const lib = await api("/api/library");
+  $("#lib-ids").replaceChildren(...lib.robots.filter((r) => !r.error).map((r) => h("option", { value: `lib://${r.id}` }, r.name)));
+  return lib;
+}
+
+function hideLibrary() { $("#robot-library").classList.add("hidden"); $("#add-robot-row").classList.add("hidden"); }
+
+async function showLibrary() {
+  const box = $("#robot-library");
+  box.classList.remove("hidden"); $("#add-robot-row").classList.remove("hidden");
+  box.replaceChildren(h("div", { class: "lib-head" }, "Robot library…"));
+  const lib = await loadLibraryIds();
+  if (!lib.libraries.length) {
+    box.replaceChildren(h("div", { class: "hint", style: "padding:8px" }, "No robot library: add a robots/ folder to the workspace (one folder per model, see examples/robots), or [library] paths in studio.toml. A file path works too:"));
+    return;
+  }
+  const out = [];
+  for (const d of lib.libraries) {
+    const mine = lib.robots.filter((r) => r.library === d || r.folder.startsWith(d + "/"));
+    out.push(h("div", { class: "lib-head" }, `${d} · ${mine.length}`));
+    for (const r of mine) {
+      const ref = `lib://${r.id}`, used = lib.used.includes(ref);
+      out.push(h("div", { class: "lib-item", title: r.error || `${r.file}\n${r.source || ""}${r.license ? "\nlicense: " + r.license : ""}`,
+        onclick: async () => { if (r.error) return toast("error", r.error); const res = await edit({ action: "add", kind: "robot", asset: ref, base: r.base, name: r.id }); if (res.ok) hideLibrary(); } },
+        h("span", {}, h("span", { class: "n" }, r.name), " ", h("span", { class: "id" }, ref)),
+        h("span", { class: "u" }, r.error ? "error" : used ? "in this project" : r.base || ""),
+        h("span", { class: "d" }, r.error || r.description || r.file)));
+    }
+  }
+  box.replaceChildren(...out);
+}
+
 // ---------- toasts ----------
 function toast(kind, text, onclick) {
   const t = h("div", { class: `toast ${kind}`, onclick: () => { if (onclick) onclick(); t.remove(); } }, text);
@@ -1210,10 +1245,10 @@ function wire() {
   $$("#proj-sim button").forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.sim !== doc().simulator) { toast("info", `Starting ${b.textContent}…`); edit({ action: "project", changes: { simulator: b.dataset.sim } }); }
   }));
-  const addRobot = async () => { const a = $("#robot-asset").value.trim(); if (!a) return; const r = await edit({ action: "add", kind: "robot", asset: a }); if (r.ok) { $("#add-robot-row").classList.add("hidden"); $("#robot-asset").value = ""; } };
+  const addRobot = async () => { const a = $("#robot-asset").value.trim(); if (!a) return; const r = await edit({ action: "add", kind: "robot", asset: a }); if (r.ok) { hideLibrary(); $("#robot-asset").value = ""; } };
   $("#robot-go").addEventListener("click", addRobot);
   $("#robot-asset").addEventListener("keydown", (e) => { if (e.key === "Enter") addRobot(); if (e.key === "Escape") $("#add-robot-row").classList.add("hidden"); });
-  $("#robot-cancel").addEventListener("click", () => $("#add-robot-row").classList.add("hidden"));
+  $("#robot-cancel").addEventListener("click", hideLibrary);
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
     const k = e.key.toLowerCase();

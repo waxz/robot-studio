@@ -48,6 +48,10 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev]"
 ~/.venv-studio/bin/studio serve --robot path/to/robot.urdf    # one robot on a ground plane, no project
 ```
 
+Robot models live in the workspace's robot library, `robots/` (one folder per model, optional `robot.yaml`), and
+projects share them as `asset: lib://NAME`: `studio robots examples` lists them, the Project tab's "Robot…" button
+adds one. Put a model into a library with `tools/vendor_model.py SOURCE WORKSPACE/robots/NAME`.
+
 Click the project name in the top bar to switch project or create a new one in the workspace. The studio reopens the
 project you used last in that workspace.
 

@@ -1,4 +1,4 @@
-"""Arm design (studio/arm_design.py) on the vendored industrial arms (examples/industrial_arms): axis geometry, DH
+"""Arm design (studio/arm_design.py) on the vendored industrial arms (the library examples/robots, the world examples/industrial_arms): axis geometry, DH
 parameters against the published ones, kinematic families, analytical IK (EAIK) checked with Pinocchio, and the
 vendoring tool."""
 
@@ -16,7 +16,8 @@ pytest.importorskip("eaik")
 from studio.arm_design import ArmDesign  # noqa: E402
 from studio.kinematics import Kinematics  # noqa: E402
 
-ARMS = Path(__file__).parents[1] / "examples" / "industrial_arms"
+ARMS = Path(__file__).parents[1] / "examples" / "robots"  # the robot library
+WORLD = Path(__file__).parents[1] / "examples" / "industrial_arms"
 
 
 def _design(folder, urdf, frame="tool0"):
@@ -104,7 +105,7 @@ def test_example_world():
 
     cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
                                 "isaac": SimulatorConfig()})
-    path = ARMS / "project.yaml"
+    path = WORLD / "project.yaml"
     app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
     try:
         app.start()
@@ -146,6 +147,10 @@ def test_vendor_tool(tmp_path):
     assert "meshes/demo_description/meshes/b.stl" in text and "package://" not in text
     assert (out / "meshes" / "demo_description" / "meshes" / "b.stl").exists()
     assert "BSD" in (out / "SOURCE.md").read_text()
+    import yaml
+
+    meta = yaml.safe_load((out / "robot.yaml").read_text())  # a robot library entry
+    assert meta["file"] == "r.urdf" and meta["license"] == "BSD"
     import shutil
 
     shutil.rmtree(tmp_path / "src")  # without the package it still loads

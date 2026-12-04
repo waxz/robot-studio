@@ -1,0 +1,9 @@
+# Robot library entry: projects use it as  asset: lib://ur5e
+name: Universal Robots UR5e
+file: ur5e.urdf
+base: fixed
+tip: tool0
+description: UR collaborative arm, 5 kg payload; axes 2-4 parallel, offset wrist (closed-form
+  IK).
+source: https://github.com/UniversalRobots/Universal_Robots_ROS2_Description
+license: BSD-3-Clause

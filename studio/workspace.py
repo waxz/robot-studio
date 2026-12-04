@@ -17,7 +17,7 @@ import yaml
 
 PROJECT_FILE = "project.yaml"
 MAX_DEPTH = 3
-SKIP = {"meshes", "urdf", "build", "install", "log", "node_modules", "__pycache__"}
+SKIP = {"robots", "meshes", "urdf", "build", "install", "log", "node_modules", "__pycache__"}  # robots: the library
 LAST = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "last_projects.json"
 
 

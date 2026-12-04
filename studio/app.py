@@ -252,7 +252,8 @@ class StudioApp:
                     self.worker.close()
                     self.worker = None
                 self.worker = WorkerClient.from_config(self.cfg, self.project.simulator)
-            payload = worker_payload(self.project, self._project_dir(), self.cfg.ros.package_paths)
+            payload = worker_payload(self.project, self._project_dir(), self.cfg.ros.package_paths,
+                                     library=self.library_dirs())
             reply = self.worker.request({"op": "build", "project": payload})
         except (WorkerError, OSError, ValueError, RuntimeError) as e:  # also: a ROS package or a xacro that fails
             self.scene = None
@@ -381,6 +382,20 @@ class StudioApp:
 
         if self.workspaces and not inside(path, self.workspaces):
             raise PermissionError(f"{path} is outside the workspaces ({', '.join(map(str, self.workspaces))})")
+
+    def library_dirs(self) -> list[Path]:
+        """Robot libraries (lib://NAME): each workspace's robots/, the one next to the project, [library] paths."""
+        from studio.library import library_dirs
+
+        return library_dirs(self.workspaces, self._project_dir(), self.cfg.library.paths)
+
+    def library(self) -> dict:
+        from studio.library import scan
+
+        dirs = self.library_dirs()
+        return {"libraries": [str(d) for d in dirs], "robots": scan(dirs),
+                "used": sorted({e.asset for e in self.project.elements if e.type == "robot"
+                                and e.asset.startswith("lib://")})}
 
     def projects(self) -> dict:
         """The projects of the workspaces, for the project switcher."""

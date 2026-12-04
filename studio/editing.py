@@ -47,7 +47,8 @@ def _half_height(kind: str, size: list[float]) -> float:
     return size[1] / 2 + size[0]  # capsule
 
 
-def new_element(kind: str, taken, asset: str | None = None, pos=None) -> dict:
+def new_element(kind: str, taken, asset: str | None = None, pos=None, base: str | None = None,
+                name: str | None = None) -> dict:
     """A new element of this kind with sensible defaults, placed where it does not start inside the ground."""
     if kind not in KINDS:
         raise ValueError(f"unknown element kind '{kind}' (one of {', '.join(KINDS)})")
@@ -56,8 +57,12 @@ def new_element(kind: str, taken, asset: str | None = None, pos=None) -> dict:
     if kind == "robot":
         if not asset:
             raise ValueError("a robot needs an asset: a URDF, MJCF or USD path")
-        return {"id": unique_id("robot", taken), "type": "robot", "asset": asset,
-                "pose": {"pos": list(pos or [0.0, 0.0, 0.7]), "rpy_deg": [0.0, 0.0, 0.0]}}
+        fixed = base == "fixed"
+        out = {"id": unique_id(re.sub(r"[^A-Za-z0-9_-]+", "_", name or "robot") or "robot", taken), "type": "robot",
+               "asset": asset, "pose": {"pos": list(pos or [0.0, 0.0, 0.0 if fixed else 0.7]), "rpy_deg": [0.0, 0.0, 0.0]}}
+        if base in ("fixed", "floating"):
+            out["base"] = base
+        return out
     if kind in SHAPES:
         size = _SIZES[kind]
         p = list(pos) if pos is not None else [1.0, 0.0, _half_height(kind, size)]
@@ -90,7 +95,8 @@ def apply_edit(project: Project, edit: dict) -> Project:
         return ids.index(eid)
 
     if action == "add":
-        els.append(new_element(edit.get("kind", "box"), ids, edit.get("asset"), edit.get("pos")))
+        els.append(new_element(edit.get("kind", "box"), ids, edit.get("asset"), edit.get("pos"), edit.get("base"),
+                               edit.get("name")))
     elif action == "update":
         k = find(edit["id"])
         changes = dict(edit.get("changes") or {})

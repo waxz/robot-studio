@@ -1,0 +1,9 @@
+# Robot library entry: projects use it as  asset: lib://fanuc_lrmate200id
+name: FANUC LR Mate 200iD
+file: lrmate200id.urdf
+base: fixed
+tip: tool0
+description: FANUC compact industrial arm, 7 kg payload; spherical wrist (closed-form
+  IK).
+source: https://github.com/ros-industrial/fanuc
+license: BSD-3-Clause

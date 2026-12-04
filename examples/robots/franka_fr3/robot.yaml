@@ -1,0 +1,8 @@
+# Robot library entry: projects use it as  asset: lib://franka_fr3
+name: Franka Research 3 + hand
+file: fr3.urdf
+base: fixed
+tip: fr3_hand_tcp
+description: Franka 7-axis research arm with the Franka hand; redundant.
+source: https://github.com/frankaemika/franka_description
+license: Apache-2.0

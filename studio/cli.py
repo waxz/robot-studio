@@ -66,7 +66,15 @@ def _check(args) -> int:
     reports = []
     for model in args.models:
         try:
-            reports.append(validate(Path(model), _xacro_args(args.arg), packages, initial or None, mirror))
+            model_args = _xacro_args(args.arg)
+            if model.startswith("lib://") or (Path(model).is_dir() and (Path(model) / "robot.yaml").exists()):
+                from studio.library import entry, library_dirs, resolve
+
+                e = resolve(model, library_dirs([Path(w).expanduser() for w in cfg.server.workspaces] + [Path.cwd()],
+                                                None, cfg.library.paths)) if model.startswith("lib://") \
+                    else entry(Path(model))
+                model, model_args = e["file"], {**e.get("xacro_args", {}), **model_args}
+            reports.append(validate(Path(model), model_args, packages, initial or None, mirror))
         except Exception as e:  # a model that does not load is a result too
             reports.append({"model": {"source": str(Path(model).resolve()), "name": Path(model).name, "xacro": False,
                                       "args": {}, "packages": {}, "links": 0, "dof": 0, "mass": 0.0, "joints": {},
@@ -104,6 +112,34 @@ def _projects(args) -> int:
         for p in mine:
             extra = f"  ERROR {p['error']}" if p["error"] else f"  {p['simulator']}, {p['robots']} robots"
             print(f"  {p['rel']:28s} {p['name']}{extra}")
+    return 0
+
+
+def _robots(args) -> int:
+    """The robot library of workspaces: what lib://NAME can name."""
+    import json
+    from pathlib import Path
+
+    from studio.library import library_dirs, scan
+
+    cfg, _ = load_config(args.config)
+    ws = [Path(w).expanduser() for w in (args.workspaces or cfg.server.workspaces)]
+    dirs = library_dirs(ws, None, cfg.library.paths)
+    entries = scan(dirs)
+    if args.json:
+        print(json.dumps(entries, indent=1))
+        return 0
+    if not dirs:
+        print("no robot library: add a robots/ folder to the workspace, or [library] paths in studio.toml")
+        return 0
+    for d in dirs:
+        mine = [e for e in entries if e.get("library") == str(d) or Path(e["folder"]).parent == d]
+        print(f"{d}  ({len(mine)} robots)")
+        for e in mine:
+            if e.get("error"):
+                print(f"  lib://{e['id']:22s} ERROR {e['error']}")
+            else:
+                print(f"  lib://{e['id']:22s} {e['name']}  ({Path(e['file']).name}{', ' + e['base'] if e.get('base') else ''})")
     return 0
 
 
@@ -211,7 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=_serve)
 
     k = sub.add_parser("check", help="validate URDF / xacro robot models (no simulator needed)")
-    k.add_argument("models", nargs="+", help="URDF or xacro files")
+    k.add_argument("models", nargs="+", help="URDF or xacro files, library entry folders, or lib://NAME")
     k.add_argument("--arg", action="append", metavar="NAME:=VALUE", help="xacro argument (repeat)")
     k.add_argument("--package-path", action="append", metavar="DIR",
                    help="folder with ROS packages, searched below (repeat); besides ROS_PACKAGE_PATH, "
@@ -227,6 +263,11 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("workspaces", nargs="*", help="default: [server] workspaces in studio.toml")
     w.add_argument("--json", action="store_true")
     w.set_defaults(func=_projects)
+
+    r = sub.add_parser("robots", help="list the robot library (models projects share as lib://NAME)")
+    r.add_argument("workspaces", nargs="*", help="default: [server] workspaces in studio.toml")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=_robots)
 
     c = sub.add_parser("config", help="show or create the app config")
     c.add_argument("action", choices=["show", "init"])

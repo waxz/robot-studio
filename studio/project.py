@@ -30,7 +30,7 @@ class Pose(_Strict):
 class RobotElement(_Strict):
     id: str
     type: Literal["robot"] = "robot"
-    asset: str  # URDF or MJCF (MuJoCo), USD (Isaac); relative to the project folder
+    asset: str  # lib://NAME (the robot library), or a URDF / xacro / MJCF / USD path relative to the project folder
     pose: Pose = Field(default_factory=Pose)
     base: Literal["floating", "fixed"] = "floating"
     initial_joints: dict[str, float] = Field(default_factory=dict)  # joint name -> rad or m
@@ -152,19 +152,32 @@ def quick_project(asset: Path | str, name: str | None = None, simulator: Simulat
 
 
 def worker_payload(project: Project, project_dir: Path | str | None, package_paths: list[str] | None = None,
-                   warnings: list | None = None) -> dict:
+                   warnings: list | None = None, library: list | None = None) -> dict:
     """What a worker receives: plain data, asset paths made absolute. A URDF or xacro robot is prepared here
     (studio.urdf.prepare: xacro expanded, ROS packages resolved, every file path absolute), so every backend reads a
     plain URDF; `source_asset` keeps the file the project names. Files that are missing go into `warnings`."""
+    from studio import library as lib
+
     base = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd()
+    if library is None:
+        library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
     for el in data["elements"]:
         if el["type"] != "robot":
             continue
-        src = (base / Path(el["asset"]).expanduser()).resolve()
-        el["source_asset"] = el["asset"] = str(src)
         el["packages"] = [str((base / Path(p).expanduser()).resolve()) for p in el.get("packages") or []]
+        if lib.is_ref(el["asset"]):  # the robot library: its model file, default xacro arguments, its packages
+            entry = lib.resolve(el["asset"], library)
+            el["source_asset"] = el["asset"]
+            src = Path(entry["file"])
+            el["xacro_args"] = {**entry.get("xacro_args", {}), **(el.get("xacro_args") or {})}
+            el["packages"] += [entry["folder"]]
+        else:
+            src = (base / Path(el["asset"]).expanduser()).resolve()
+            el["source_asset"] = str(src)
+        el["asset"] = str(src)
         el["packages"] += [str(Path(p).expanduser()) for p in package_paths or []]
+        el["packages"] += [str(d) for d in library]  # library folders hold ROS packages too
         name = src.name.lower()
         if name.endswith((".urdf", ".xacro")) and src.exists():
             from studio.urdf.prepare import prepare

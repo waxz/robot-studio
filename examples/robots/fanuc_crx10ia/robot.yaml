@@ -1,0 +1,9 @@
+# Robot library entry: projects use it as  asset: lib://fanuc_crx10ia
+name: FANUC CRX-10iA
+file: crx10ia.urdf
+base: fixed
+tip: ee_link
+description: FANUC collaborative arm, 10 kg payload, 1249 mm reach; offset wrist (1-D
+  search IK).
+source: https://github.com/FANUC-CORPORATION/fanuc_description
+license: Apache-2.0

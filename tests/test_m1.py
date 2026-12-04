@@ -17,7 +17,7 @@ from studio.worker_client import WorkerClient, WorkerError
 ASSETS = Path(__file__).parent / "assets"
 ARM = ASSETS / "arm.urdf"
 MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
-ANYMAL = Path(__file__).parents[1] / "examples" / "anymal_d" / "urdf" / "anymal_d_grandtour.urdf"
+ANYMAL = Path(__file__).parents[1] / "examples" / "robots" / "anymal_d" / "urdf" / "anymal_d_grandtour.urdf"
 needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
 
 

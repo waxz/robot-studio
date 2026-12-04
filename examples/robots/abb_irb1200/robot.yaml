@@ -1,0 +1,9 @@
+# Robot library entry: projects use it as  asset: lib://abb_irb1200
+name: ABB IRB 1200-5/0.9
+file: irb1200_5_90.urdf
+base: fixed
+tip: tool0
+description: ABB compact industrial arm, 5 kg payload; spherical wrist (closed-form
+  IK).
+source: https://github.com/ros-industrial/abb
+license: Apache-2.0

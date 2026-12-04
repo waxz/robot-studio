@@ -39,6 +39,10 @@ class RosConfig(_Strict):
     package_paths: list[str] = Field(default_factory=list)  # folders with ROS packages (searched below), for every model
 
 
+class LibraryConfig(_Strict):
+    paths: list[str] = Field(default_factory=list)  # robot libraries (lib://NAME) besides each workspace's robots/
+
+
 class AppConfig(_Strict):
     schema_version: int = 1
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -46,6 +50,7 @@ class AppConfig(_Strict):
         default_factory=lambda: {"mujoco": SimulatorConfig(), "isaac": SimulatorConfig()}
     )
     ros: RosConfig = Field(default_factory=RosConfig)
+    library: LibraryConfig = Field(default_factory=LibraryConfig)
 
     def simulator(self, name: SimulatorName) -> SimulatorConfig:
         return self.simulators.get(name) or SimulatorConfig()
@@ -75,6 +80,10 @@ workspaces = ["~/robot_projects"]
 [ros]
 # package_paths = ["~/ros2_ws/src"]   # folders searched for ROS packages (package://, $(find ...)), besides
                                       # ROS_PACKAGE_PATH, AMENT_PREFIX_PATH and the model's own repository
+
+[library]
+# paths = ["~/robot_library"]        # robot libraries shared by projects (asset: lib://NAME), besides the robots/
+                                     # folder of each workspace
 
 [simulators.mujoco]
 # python = "~/.venv-robot/bin/python"

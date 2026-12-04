@@ -5,6 +5,6 @@ each in the same task pose. Open it with `studio serve examples/industrial_arms`
 design" shows one arm's joint-axis geometry and what it means for its inverse kinematics, "Compare arms" runs the same
 IK benchmark on all six. Results and the discussion: docs/design.md, section 3.13.
 
-Each folder holds the expanded URDF, only the meshes it uses, the license and SOURCE.md (repository, commit),
+The robots are in the shared library `examples/robots` (`asset: lib://NAME`). Each entry holds the expanded URDF, only the meshes it uses, the license and SOURCE.md (repository, commit),
 made with `tools/vendor_model.py`. The industrial support packages (ROS-Industrial) carry kinematics and geometry but
 no inertia: the Checks tab says so.

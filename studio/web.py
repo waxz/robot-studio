@@ -13,6 +13,7 @@ URL, so /viser/ works without changes to viser.
     GET  /api/config             {"viser_path"}
     GET  /api/state              everything the panel shows (StudioApp.state)
     GET  /api/projects           the projects in the workspaces (the project switcher)
+    GET  /api/library            the robot library (lib://NAME): entries and the folders searched
     GET  /api/events             server-sent events: state, selection, joints, display, mirror, report
     POST /api/select             {"selection": {"kind": "robot"|"link"|"joint", ...} | null}
     POST /api/joint              {"element", "name", "value"}            value in rad or m
@@ -186,6 +187,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._file(p)
         if path == "/api/config":
             return self._json({"viser_path": "/viser/"})
+        if path == "/api/library":
+            return self._json(self.app.library())
         if path == "/api/projects":
             return self._json(self.app.projects())
         if path == "/api/state":

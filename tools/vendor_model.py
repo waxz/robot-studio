@@ -1,8 +1,9 @@
 """Copy a robot model (URDF or xacro, from a ROS package or a cloned repository) into a self-contained folder: the
-expanded URDF with relative paths, only the mesh and texture files it uses, its license, and where it came from.
+expanded URDF with relative paths, only the mesh and texture files it uses, its license, where it came from, and a
+robot.yaml, so the folder is an entry of a robot library (projects use it as `asset: lib://FOLDER`).
 
     ~/.venv-studio/bin/python tools/vendor_model.py ~/.cache/robot_studio/models/ur_description/urdf/ur.urdf.xacro \\
-        examples/industrial_arms/ur5e --name ur5e --arg ur_type:=ur5e --arg name:=ur
+        examples/robots/ur5e --name ur5e --title "Universal Robots UR5e" --base fixed --arg ur_type:=ur5e --arg name:=ur
 
 The result loads anywhere, without the original packages or xacro (studio.urdf.prepare does the expansion).
 """
@@ -46,7 +47,8 @@ def _license(pkg: Path) -> tuple[str, Path | None]:
     return name, None
 
 
-def vendor(source: Path, dest: Path, name: str, args: dict | None = None) -> Path:
+def vendor(source: Path, dest: Path, name: str, args: dict | None = None, title: str | None = None,
+           base: str | None = None, tip: str | None = None) -> Path:
     prep = prepare(source, args)
     if prep.missing:
         raise FileNotFoundError(f"missing files: {prep.missing}")
@@ -83,6 +85,17 @@ def vendor(source: Path, dest: Path, name: str, args: dict | None = None) -> Pat
     lines += ["", f"{len(copied)} mesh/texture files under meshes/. The URDF is the expanded model; edit the original "
               "package and vendor it again rather than editing this copy."]
     (dest / "SOURCE.md").write_text("\n".join(lines) + "\n")
+    meta = dest / "robot.yaml"
+    if not meta.exists():  # a library entry; kept when vendoring again (it may have been edited)
+        import yaml
+
+        first = sorted(prep.packages.items())
+        repo = _git(first[0][1], "config", "--get", "remote.origin.url") if first else ""
+        lic = _license(first[0][1])[0] if first else ""
+        data = {"name": title or name, "file": urdf.name, **({"base": base} if base else {}), **({"tip": tip} if tip else {}),
+                "description": "", "source": repo or str(source), "license": lic}
+        meta.write_text(f"# Robot library entry: projects use it as  asset: lib://{dest.name}\n"
+                        + yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     return urdf
 
 
@@ -92,10 +105,13 @@ def main() -> int:
     ap.add_argument("dest")
     ap.add_argument("--name")
     ap.add_argument("--arg", action="append", default=[], metavar="NAME:=VALUE")
+    ap.add_argument("--title", help="display name in the library")
+    ap.add_argument("--base", choices=["fixed", "floating"], help="default base when added to a project")
+    ap.add_argument("--tip", help="end-effector link (kinematics)")
     a = ap.parse_args()
     args = dict(item.split(":=", 1) for item in a.arg)
     src = Path(a.source).expanduser()
-    urdf = vendor(src, Path(a.dest), a.name or src.name.split(".")[0], args or None)
+    urdf = vendor(src, Path(a.dest), a.name or src.name.split(".")[0], args or None, a.title, a.base, a.tip)
     print(urdf)
     return 0
 
