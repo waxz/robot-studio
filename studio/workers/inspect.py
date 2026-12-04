@@ -13,7 +13,13 @@ Checks:
   centre of mass inside the geometry's bounding box. A link that carries a part's mass without geometry of its own
   is checked as part of its rigid part (links welded together);
 - placeholder masses (<= 1 g on a link with geometry);
-- mirror symmetry about a plane the user chooses: a frame (body) and the plane's normal axis in it. Links are paired
+- density: mass over the volume of the link's geometry (convex hulls, so a hollow shell reads light); a density
+  above any metal's is an error, a very low one a note;
+- static joint torques: the torque (force for a slide joint) each joint needs to hold the current pose against
+  gravity, with the robot's base held in place and no friction: tau = -axis . sum over the bodies the joint carries of
+  (com - anchor) x (m g). A worker gives the joints' world anchors and axes (`joints`); effort limits are compared
+  by the studio;
+- mirror symmetry (optional) about a plane the user chooses: a frame (body) and the plane's normal axis in it. Links are paired
   geometrically: a link's centre of mass, mirrored, must land within `tolerance` of its partner's (names are not
   used). Pairs are compared on mass, principal moments and the mirrored centre of mass; links on the plane are
   self-symmetric; links without a partner are listed. Done at the current pose: set the joints symmetric first.
@@ -25,11 +31,14 @@ import numpy as np
 
 PLACEHOLDER_MASS = 1e-3 * 1.0001  # kg: <= 1 g, with room for float32 masses (USD stores 0.001 as 0.00100000005)
 RATIO_LIMITS = (0.25, 4.0)  # inertia / uniform solid of the same shape
+DENSITY_MAX = 20000.0  # kg/m3: above tungsten (19 300) and gold: impossible for a solid part
+DENSITY_LOW = 50.0  # kg/m3: lighter than balsa for its hull: a note (shells are hollow, but this much?)
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
-def _issue(severity: str, message: str, element=None, body=None) -> dict:
-    return {"severity": severity, "message": message, "element": element, "body": body}
+def _issue(severity: str, message: str, element=None, body=None, category: str = "mass") -> dict:
+    """category: mass (weight, density, inertia, centre of mass), torque, mirror."""
+    return {"severity": severity, "message": message, "element": element, "body": body, "category": category}
 
 
 def principal(inertia: np.ndarray) -> np.ndarray:
@@ -68,6 +77,17 @@ def _geometry_checks(mass: float, com, inertia, meshes, element, body) -> tuple[
     row, issues = {}, []
     com = np.asarray(com, float)
     p = principal(inertia)
+    hulls = [h for h in (_hull(m) for m in meshes) if h is not None]
+    if hulls and mass > 0:
+        vol = float(sum(abs(h.volume) for h in hulls))
+        row["volume"] = vol
+        row["density"] = mass / vol
+        if row["density"] > DENSITY_MAX:
+            issues.append(_issue("error", f"density {row['density']:.0f} kg/m³ ({mass:.3g} kg in {vol * 1e3:.3g} L): "
+                                          f"heavier than any metal: mass too high, or geometry too small", element, body))
+        elif row["density"] < DENSITY_LOW:
+            issues.append(_issue("info", f"density {row['density']:.0f} kg/m³ ({mass:.3g} kg in {vol * 1e3:.3g} L): "
+                                         f"very light for its size", element, body))
     solid = _solid_inertia(meshes, mass, com)
     if solid is not None:
         estimate = principal(solid)  # a rough inertia from mass and shape: the hulls filled uniformly
@@ -89,7 +109,45 @@ def _geometry_checks(mass: float, com, inertia, meshes, element, body) -> tuple[
     return row, issues
 
 
-def analyze(bodies: list[dict], shapes: list[dict], frames: dict, mirror: dict | None = None) -> dict:
+def static_torques(bodies: list[dict], joints: list[dict], gravity: float) -> list[dict]:
+    """Holding torque of each joint at the current pose: base held, gravity only, no friction.
+    joints: [{"element", "name", "type": hinge|slide, "body" (child), "anchor": [3], "axis": [3] (world), "effort"?}]."""
+    by_index = {b["index"]: b for b in bodies}
+    children: dict[int, list[int]] = {}
+    for b in bodies:
+        if b.get("parent") in by_index and b["parent"] != b["index"]:
+            children.setdefault(b["parent"], []).append(b["index"])
+    g = np.array([0.0, 0.0, -float(gravity)])
+    out = []
+    for j in joints:
+        if j["body"] not in by_index:
+            continue
+        stack, carried = [j["body"]], []
+        while stack:
+            k = stack.pop()
+            carried.append(k)
+            stack += children.get(k, [])
+        mass = sum(by_index[k]["mass"] for k in carried)
+        axis = np.asarray(j["axis"], float)
+        axis = axis / (np.linalg.norm(axis) or 1.0)
+        anchor = np.asarray(j["anchor"], float)
+        com = (sum(by_index[k]["mass"] * np.asarray(by_index[k]["com"], float) for k in carried) / mass
+               if mass > 0 else anchor)
+        if j["type"] == "slide":
+            tau = -float(axis @ (mass * g))
+            arm = 0.0
+        else:
+            tau = -float(axis @ np.cross(com - anchor, mass * g))
+            r = com - anchor
+            arm = float(np.linalg.norm(r - (r @ axis) * axis))  # distance of the carried CoM from the axis
+        out.append({"element": j["element"], "name": j["name"], "type": j["type"], "body": j["body"],
+                    "torque": tau, "carried_mass": float(mass), "lever": arm,
+                    "effort": j.get("effort"), "mimic": bool(j.get("mimic"))})
+    return out
+
+
+def analyze(bodies: list[dict], shapes: list[dict], frames: dict, mirror: dict | None = None,
+            joints: list[dict] | None = None, gravity: float = 9.81) -> dict:
     meshes: dict[int, list] = {}
     for s in shapes:
         meshes.setdefault(s["body"], []).append(s["mesh"])
@@ -157,8 +215,8 @@ def analyze(bodies: list[dict], shapes: list[dict], frames: dict, mirror: dict |
     sym = None
     if mirror and mirror.get("frame") in frames:
         tol = float(mirror.get("tolerance", 0.025))
-        sym = _mirror(bodies, frames[mirror["frame"]], AXES[mirror.get("normal", "y")], tol, issues)
-        sym.update(frame=mirror["frame"], normal=mirror.get("normal", "y"), tolerance=tol)
+        sym = _mirror(bodies, frames[mirror["frame"]], AXES[mirror.get("normal") or "y"], tol, issues)
+        sym.update(frame=mirror["frame"], normal=mirror.get("normal") or "y", tolerance=tol)
 
     robots: dict = {}
     for b in bodies:
@@ -168,9 +226,24 @@ def analyze(bodies: list[dict], shapes: list[dict], frames: dict, mirror: dict |
     for r in robots.values():
         r["com"] = (r["com"] / r["mass"]).tolist() if r["mass"] > 0 else [0.0, 0.0, 0.0]
 
+    torques = static_torques(bodies, joints or [], gravity)
+    for t in torques:
+        if t["effort"] and t["effort"] > 0 and not t["mimic"]:
+            t["load"] = abs(t["torque"]) / t["effort"]
+            unit = "N" if t["type"] == "slide" else "N·m"
+            if t["load"] > 1.0:
+                issues.append(_issue("error", f"{t['name']}: needs {abs(t['torque']):.3g} {unit} to hold this pose, "
+                                              f"limit {t['effort']:.3g} {unit} ({100 * t['load']:.0f}%)",
+                                     t["element"], t["body"], "torque"))
+            elif t["load"] > 0.8:
+                issues.append(_issue("warning", f"{t['name']}: {100 * t['load']:.0f}% of its {t['effort']:.3g} {unit} "
+                                                f"limit just to hold this pose", t["element"], t["body"], "torque"))
+
     order = {"error": 0, "warning": 1, "info": 2}
-    issues.sort(key=lambda i: (order[i["severity"]], str(i["element"]), i["body"] or 0))
-    return {"links": links, "parts": parts, "robots": robots, "mirror": sym, "issues": issues}
+    cat = {"mass": 0, "torque": 1, "mirror": 2}
+    issues.sort(key=lambda i: (order[i["severity"]], cat.get(i["category"], 3), str(i["element"]), i["body"] or 0))
+    return {"links": links, "parts": parts, "robots": robots, "mirror": sym, "issues": issues, "torques": torques,
+            "gravity": float(gravity)}
 
 
 def _mirror(bodies: list[dict], frame: np.ndarray, axis: int, tol: float, issues: list) -> dict:
@@ -207,14 +280,14 @@ def _mirror(bodies: list[dict], frame: np.ndarray, axis: int, tol: float, issues
         sa, sb = b["name"].split("/", 1)[-1], best["name"].split("/", 1)[-1]
         if abs(dm) > 0.02:
             issues.append(_issue("warning", f"mirror {sa} / {sb}: masses differ by {100 * dm:+.1f}%",
-                                 b["element"], b["index"]))
+                                 b["element"], b["index"], "mirror"))
         if di > 0.05:
             issues.append(_issue("warning", f"mirror {sa} / {sb}: principal inertia differs by {100 * di:.0f}%",
-                                 b["element"], b["index"]))
+                                 b["element"], b["index"], "mirror"))
         if dc > 0.005:
             issues.append(_issue("warning", f"mirror {sa} / {sb}: centres of mass {1000 * dc:.0f} mm from mirror "
-                                            f"images", b["element"], b["index"]))
+                                            f"images", b["element"], b["index"], "mirror"))
     for u in unmatched:
         issues.append(_issue("info", f"{u['name'].split('/', 1)[-1]} ({u['mass']:.3g} kg): no mirror partner, "
-                                     f"{1000 * u['offset']:+.0f} mm from the plane", None, u["index"]))
+                                     f"{1000 * u['offset']:+.0f} mm from the plane", None, u["index"], "mirror"))
     return {"pairs": pairs, "on_plane": on_plane, "unmatched": unmatched}

@@ -18,7 +18,7 @@ URL, so /viser/ works without changes to viser.
     POST /api/free_range         {"element", "name"}
     POST /api/display            {"visual"?, "collision"?, "frames"?, "check"?, "ring"?}
     POST /api/isolate            {"on": bool}
-    POST /api/mirror             {"frame"?: body index, "normal"?: "x"|"y"|"z", "tolerance"?: m}
+    POST /api/mirror             {"frame"?: body index, "normal"?: "x"|"y"|"z", "tolerance"?: m, "enabled"?: bool}
     POST /api/checks             run the physical-property checks
     POST /api/sim                {"action"?: "play"|"pause"|"step", "gravity"?, "g"?, "hold"?, "kp"?, "kd"?,
                                  "realtime"?}
@@ -237,7 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
                 app.set_isolate(bool(data.get("on")))
                 return self._json({"ok": True})
             if path == "/api/mirror":
-                app.set_mirror(data.get("frame"), data.get("normal"), data.get("tolerance"))
+                app.set_mirror(data.get("frame"), data.get("normal"), data.get("tolerance"), data.get("enabled"))
                 return self._json({"ok": True, "mirror": app.mirror})
             if path == "/api/checks":
                 app.run_checks()

@@ -278,28 +278,42 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 
 ### 3.7 Checks: physical properties
 
-`studio/workers/inspect.py`, run by every worker on its own data (MuJoCo's compiled model, or the USD's MassAPI and
-collision shapes), at the current pose. Nothing is changed.
-- Every link with mass (> 1 g): inertia positive and possible (triangle inequality); against its own geometry (collision
-  shapes, else visual): a rough inertia from mass and shape (the shapes' convex hulls filled uniformly) compared with
-  the model's principal moments (warning outside 0.25 to 4 times), and the centre of mass inside the geometry. Mass on
-  links without geometry is checked with its rigid part. Placeholder masses (<= 1 g on a link with geometry) are
-  listed. (Density and "likely material" were tried and dropped: robot shells are mostly empty space.)
-- MuJoCo refuses an impossible inertia at load ("use balanceinertia"), so on MuJoCo that case is a build error; the USD
-  reader loads it and the check reports it.
-- Mirror symmetry about a plane the user chooses: a frame (any link: "Use selected link as frame") and the plane's
-  normal axis, with a tolerance. Links are paired geometrically, not by name: a link's centre of mass, mirrored, must
-  land within the tolerance of its partner's. Pairs are compared on mass (2 %), principal moments (5 %) and the
-  mirrored centre of mass (5 mm); links on the plane and links without a partner are listed. At the current pose.
-- ANYmal D (plane: x-z of `base`): 15 pairs equal, 11 links on the plane; without a partner: Boxi (centre of mass 19 mm
-  off the plane, as identified) and the depth cameras (front pair 43 mm to one side, rear pair to the other: point
-  symmetric, not mirrored). Boxi is checked as its own link (inertia 1.2-1.3 times the uniform-solid estimate). The
-  same from MuJoCo and from the USD (a test); USD stores masses as float32 (0.001 kg is 0.00100000005), so the 1 g
-  threshold has a margin.
-- Layout: two panels around the 3D view (viser's dockable panels). Left: the controls; its Checks tab has the mirror
-  plane, "Run checks", count tiles, the issues and the flagged links. Right: a report panel with "Report" (HTML tables:
-  each link's mass bar, model and estimated principal inertia, ratio chips; mirror pairs) and "Charts" (plotly: mass per
-  link; model against estimated inertia on log axes with the 0.25-4 band; mirror differences).
+`studio/workers/inspect.py`, run by every worker on its own data (the built-in model, MuJoCo's compiled model, or the
+USD's MassAPI and collision shapes), at the current pose. Nothing is changed. The Checks tab goes in this order (the
+physics first; symmetry is a last, optional step):
+
+1. **Mass and density.** Every link's mass; its volume (the convex hulls of its own geometry, collision shapes, else
+   visual) and density = mass / volume, shown with a material for scale (plastic, aluminium, steel...). Hulls include
+   the empty space in shells, so real parts read lighter than their material; the checks only flag what cannot be:
+   above 20 t/m³ (denser than tungsten) is an error (mass too high or geometry too small), below 50 kg/m³ a note.
+   Centre of mass inside the geometry. Mass on links without geometry is checked with its rigid part. Placeholder
+   masses (<= 1 g on a link with geometry) are listed.
+2. **Inertia.** Positive and possible (triangle inequality); the model's principal moments against the hulls filled
+   uniformly with the link's mass (warning outside 0.25 to 4 times; a factor of 10 is usually a unit error). MuJoCo
+   refuses an impossible inertia at load ("use balanceinertia"), so on MuJoCo that case is a build error; the
+   built-in backend and the USD reader load it and the check reports it.
+3. **Static joint torques.** The torque (force for a slide joint) each hinge and slide joint needs to hold the
+   current pose against gravity, with the robot's base held in place, no friction, no motion:
+   tau = -axis . sum over the bodies the joint carries of (com - anchor) x (m g). Workers give each joint's world
+   anchor and axis (`inspect_joints`); g is the simulation bar's. Shown with the mass carried, the lever (distance of
+   that mass's centre from the axis) and the load |tau| / effort limit (from the simulator, else from the URDF): over
+   100 % is an error, over 80 % a warning. Pose the robot with the joint controls, then run again. Checked: the
+   test arm's 1 kg link 0.15 m from its hip needs 0 hanging and m g L = 1.4715 N·m horizontal; ANYmal D's 12 joints
+   agree with MuJoCo's to 3 decimals; UR5e arm stretched horizontally: shoulder lift 59.8 N·m (40 % of 150 N·m).
+   Limit: a standing legged robot is supported at its feet, not its base (the legs then carry the body: a later
+   "supported at the feet" mode).
+4. **Mirror symmetry (optional, off by default).** For robots built symmetric: a plane through a frame (any link:
+   "Use as mirror frame" also switches the check on) and the plane's normal axis, with a tolerance. Links are paired
+   geometrically, not by name: a link's centre of mass, mirrored, must land within the tolerance of its partner's.
+   Pairs are compared on mass (2 %), principal moments (5 %) and the mirrored centre of mass (5 mm); links on the
+   plane and links without a partner are listed. At the current pose. ANYmal D (x-z plane of `base`): 15 pairs
+   equal, 11 links on the plane; without a partner: Boxi (centre of mass 19 mm off the plane) and the depth cameras
+   (point symmetric, not mirrored).
+
+Every issue has a category (mass, torque, mirror); the tab shows count tiles (total mass, errors, warnings, the peak
+hold load), the issues with a filter per category, then the four steps, each a sortable table and a plotly chart
+(mass per link; model against estimated inertia on log axes with the 0.25-4 band; load per joint with 80 % and 100 %
+lines; mirror differences). `studio check` reports the same, with the torques at the initial pose.
 
 ### 3.8 The studio page: 3D view and the studio's own panel (replaces the viser panels)
 

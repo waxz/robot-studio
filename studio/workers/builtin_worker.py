@@ -297,6 +297,20 @@ class BuiltinWorker(SimWorker, ContactLimits):
             r.q = dict(r.q0)
         return self._poses()
 
+    def inspect_joints(self) -> list[dict]:
+        out = []
+        for eid, r in self.robots.items():
+            world = r.world()
+            for j in r.model.joints:
+                if not j.kind:
+                    continue
+                t = world[j.child]  # a URDF joint sits at its child link's origin, axis in that frame
+                axis = t[:3, :3] @ (j.axis / (np.linalg.norm(j.axis) or 1.0))
+                out.append({"element": eid, "name": j.name, "type": j.kind, "body": r.offset + j.child,
+                            "anchor": t[:3, 3].tolist(), "axis": axis.tolist(), "effort": j.effort,
+                            "mimic": j.mimic is not None})
+        return out
+
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (links joined by fixed joints), in the body's frame."""
         eid, k = self.scene_bodies[body]

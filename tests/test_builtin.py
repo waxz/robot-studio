@@ -275,3 +275,42 @@ def test_github_models():
     if (MODELS / "kuka_experimental").exists():
         kr = validate(MODELS / "kuka_experimental" / "kuka_kr210_support" / "urdf" / "kr210l150.xacro")
         assert not [i for i in kr["issues"] if i["category"] == "geometry"]  # inch COLLADA visuals scaled
+
+
+# ---- physical properties: density, static torques ----------------------------------------------------------------
+def test_static_torques_and_density(builtin):
+    """The test arm's link (1 kg, CoM 0.15 m from the hip): hanging 0, horizontal m g L; MuJoCo-free."""
+    w, scene = builtin
+    w.request({"op": "reset"})
+    for q, expect in ((0.0, 0.0), (np.pi / 2, 9.81 * 0.15), (-np.pi / 2, -9.81 * 0.15)):
+        w.request({"op": "set_joints", "element": "right", "joints": {"hip": q}})
+        rep = w.request({"op": "inspect", "gravity": 9.81})["report"]
+        (t,) = [x for x in rep["torques"] if x["element"] == "right"]
+        assert t["torque"] == pytest.approx(expect, abs=1e-9) and t["carried_mass"] == pytest.approx(1.0)
+        assert t["effort"] == 50 and t["load"] == pytest.approx(abs(expect) / 50)
+    rep = w.request({"op": "inspect", "gravity": 9.81, "efforts": {}})["report"]
+    assert rep["gravity"] == 9.81
+    base = next(v for k, v in rep["links"].items() if v["name"] == "right/base")
+    assert base["density"] > 0 and base["volume"] > 0
+    w.request({"op": "reset"})
+
+
+def test_torque_and_density_issues():
+    from studio.workers.inspect import analyze
+
+    import trimesh
+
+    cube = trimesh.creation.box(extents=[0.1, 0.1, 0.1])  # 1 L
+    bodies = [{"index": 1, "name": "r/base", "element": "r", "group": 1, "parent": 0, "mass": 30.0,
+               "com": [0, 0, 0], "inertia": np.eye(3) * 30 * 0.01 / 6},  # 30 t/m3: impossible
+              {"index": 2, "name": "r/arm", "element": "r", "group": 2, "parent": 1, "mass": 2.0,
+               "com": [0.5, 0, 0], "inertia": np.eye(3) * 1e-3}]
+    shapes = [{"body": 1, "mesh": cube}]
+    joints = [{"element": "r", "name": "j", "type": "hinge", "body": 2, "anchor": [0, 0, 0], "axis": [0, 1, 0],
+               "effort": 5.0}]
+    rep = analyze(bodies, shapes, {}, joints=joints, gravity=10.0)
+    (t,) = rep["torques"]
+    assert t["torque"] == pytest.approx(-10.0) and t["load"] == pytest.approx(2.0)  # m g L = 2 * 10 * 0.5
+    cats = {(i["category"], i["severity"]) for i in rep["issues"]}
+    assert ("torque", "error") in cats and ("mass", "error") in cats
+    assert rep["links"][1]["density"] == pytest.approx(30000)

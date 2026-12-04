@@ -121,6 +121,29 @@ def _jsonable(x):
     return x
 
 
+def _urdf_efforts(payload: dict) -> dict:
+    """{element: {joint: effort limit}} from each robot's (prepared) URDF: the static torque check compares with them
+    when the simulator does not report limits itself (Isaac)."""
+    import xml.etree.ElementTree as ET
+
+    out: dict = {}
+    for el in payload.get("elements", []):
+        if el.get("type") != "robot" or not str(el.get("asset", "")).lower().endswith(".urdf"):
+            continue
+        try:
+            root = ET.parse(el["asset"]).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for j in root.iter("joint"):
+            lim = j.find("limit")
+            if lim is not None and lim.get("effort") not in (None, ""):
+                try:
+                    out.setdefault(el["id"], {})[j.get("name")] = float(lim.get("effort"))
+                except ValueError:
+                    pass
+    return out
+
+
 class StudioApp:
     def __init__(self, cfg: AppConfig, project: Project, project_path: Path | None = None,
                  host: str | None = None, port: int | None = None, verbose: bool = True):
@@ -147,6 +170,7 @@ class StudioApp:
         self.last_limit: dict | None = None  # the last move stopped by a contact
         self.report: dict | None = None
         self.mirror: dict = {}
+        self.efforts: dict = {}
         self.isolate = False
         self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
                         "joint_axes": False, "move": True}
@@ -239,8 +263,10 @@ class StudioApp:
                     self.q[(eid, j["name"])] = float(j["value"])
                     self.joint_info[(eid, j["name"])] = j
         robots = [e for e, x in self.scene["elements"].items() if x["type"] == "robot"]
+        enabled = bool(self.mirror.get("enabled"))  # optional: stays as the user set it
         self.mirror = {"frame": self.scene["elements"][robots[0]]["root_body"], "normal": "y",
-                       "tolerance": 0.025} if robots else {}
+                       "tolerance": 0.025, "enabled": enabled} if robots else {}
+        self.efforts = _urdf_efforts(payload)
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
         gz = float((self.scene.get("physics") or {}).get("gravity", [0, 0, -self.sim["g"]])[2])
@@ -854,7 +880,10 @@ class StudioApp:
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 
     # ---- checks ----------------------------------------------------------------------------------------------------
-    def set_mirror(self, frame: int | None = None, normal: str | None = None, tolerance: float | None = None) -> None:
+    def set_mirror(self, frame: int | None = None, normal: str | None = None, tolerance: float | None = None,
+                   enabled: bool | None = None) -> None:
+        if enabled is not None:
+            self.mirror["enabled"] = bool(enabled)
         if frame is not None:
             self.mirror["frame"] = int(frame)
         if normal in ("x", "y", "z"):
@@ -864,7 +893,9 @@ class StudioApp:
         self.emit("mirror", mirror=self.mirror)
 
     def run_checks(self) -> dict:
-        self.report = self.worker.request({"op": "inspect", "mirror": self.mirror or None})["report"]
+        mirror = {k: v for k, v in self.mirror.items() if k != "enabled"} if self.mirror.get("enabled") else None
+        self.report = self.worker.request({"op": "inspect", "mirror": mirror, "gravity": self.sim["g"],
+                                           "efforts": self.efforts})["report"]
         self.report["links"] = {int(k): v for k, v in self.report["links"].items()}
         self.emit("report")
         return self.report

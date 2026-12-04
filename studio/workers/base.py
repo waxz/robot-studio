@@ -43,12 +43,21 @@ class SimWorker(ABC):
         """Change physics settings, e.g. {"gravity": [x, y, z]}."""
         raise NotImplementedError(f"physics settings are not available for {self.simulator} yet")
 
-    def inspect(self, mirror: dict | None = None) -> dict:
+    def inspect(self, mirror: dict | None = None, gravity: float = 9.81, efforts: dict | None = None) -> dict:
         """Physical-property checks of the current scene (studio/workers/inspect.py). mirror: {"frame": body index,
-        "normal": "x" | "y" | "z", "tolerance": m}."""
+        "normal": "x" | "y" | "z", "tolerance": m}. gravity: m/s² for the static joint torques."""
         from studio.workers.inspect import analyze
 
-        return analyze(*self.inspect_data(), mirror=mirror)
+        joints = self.inspect_joints()
+        for j in joints:  # limits from the robot file where the simulator has none
+            if not j.get("effort"):
+                j["effort"] = (efforts or {}).get(j["element"], {}).get(j["name"])
+        return analyze(*self.inspect_data(), mirror=mirror, joints=joints, gravity=gravity)
+
+    def inspect_joints(self) -> list[dict]:
+        """Hinge and slide joints of the robots at the current pose, for the static torques: [{"element", "name",
+        "type", "body" (child body index), "anchor" (world), "axis" (world), "effort" (limit or None), "mimic"}]."""
+        return []
 
     def inspect_data(self) -> tuple[list[dict], list[dict], dict]:
         raise NotImplementedError
@@ -71,7 +80,8 @@ class SimWorker(ABC):
         if op == "body_mesh":
             return {"ok": True, **self.body_mesh(int(msg["body"]))}
         if op == "inspect":
-            return {"ok": True, "report": self.inspect(msg.get("mirror"))}
+            return {"ok": True, "report": self.inspect(msg.get("mirror"), float(msg.get("gravity") or 9.81),
+                                                       msg.get("efforts"))}
         if op == "step":
             return {"ok": True, **self.step(int(msg.get("n", 1)), msg.get("hold"), msg.get("targets"))}
         if op == "physics":

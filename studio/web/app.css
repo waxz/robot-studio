@@ -216,3 +216,21 @@ table.t td.mono { font-family: var(--mono); font-size: 11px; }
 .form-actions { display: flex; gap: 6px; margin-top: 10px; }
 .form-actions .danger:hover { border-color: var(--err); color: var(--err); }
 .busy { opacity: .6; pointer-events: none; }
+
+/* ---- checks: steps ---- */
+.step-head { display: flex; align-items: center; gap: 8px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 2px solid var(--line); }
+.step-head .step-title { font-weight: 700; font-size: 14px; }
+.step-head .hint { margin-left: auto; text-align: right; }
+.step-n { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--brand); color: #fff;
+  font-size: 11px; font-weight: 700; align-items: center; justify-content: center; flex: none; }
+.step-card { margin-top: 18px; }
+.step-title { display: flex; align-items: center; gap: 8px; }
+.cat-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 6px; }
+.cat-chips .chip.active { background: var(--brand); color: #fff; }
+.issue .cat { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); min-width: 46px; }
+.load { position: relative; min-width: 110px; height: 14px; background: #eef0f3; border-radius: 3px; overflow: hidden; }
+.load i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+.load span { position: relative; font-family: var(--mono); font-size: 11px; padding-left: 4px; line-height: 14px; }
+.load.good i { background: #b9dfc0; } .load.mid i { background: #f3d08f; } .load.bad i { background: #f2a8a8; }
+.note { color: var(--muted); font-size: 11px; margin: 4px 0 6px; line-height: 1.4; }
+.mat { color: var(--muted); font-size: 11px; }

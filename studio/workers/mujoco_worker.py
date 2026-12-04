@@ -434,6 +434,22 @@ class MujocoWorker(SimWorker, ContactLimits):
             roots[b] = t  # every body can be the mirror frame
         return bodies, shapes, roots
 
+    def inspect_joints(self) -> list[dict]:
+        m, d = self._require()
+        mujoco.mj_kinematics(m, d)
+        out = []
+        for j in range(m.njnt):
+            kind = JOINT_TYPES[int(m.jnt_type[j])]
+            b = int(m.jnt_bodyid[j])
+            element = self._element_of(m.body(b).name)
+            if kind not in ("hinge", "slide") or element not in self.robot_ids:
+                continue
+            effort = float(m.jnt_actfrcrange[j][1]) if m.jnt_actfrclimited[j] else None
+            out.append({"element": element, "name": m.joint(j).name.split("/", 1)[-1], "type": kind, "body": b,
+                        "anchor": d.xanchor[j].tolist(), "axis": d.xaxis[j].tolist(), "effort": effort,
+                        "mimic": False})
+        return out
+
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (every body welded to it), in the body's frame: what moves with it.
         Visual geometry when the part has some, else collision geometry."""

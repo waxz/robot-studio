@@ -127,7 +127,12 @@ def test_mirror_frame_and_checks(studio):
     state = studio.get("/api/state")
     base = _index(state, "base")
     studio.post("/api/reset", {})
-    assert studio.post("/api/mirror", {"frame": base, "normal": "y", "tolerance": 0.025})["mirror"]["frame"] == base
+    studio.post("/api/checks", {})  # mirror is optional: off unless switched on
+    report = studio.get("/api/state")["report"]
+    assert report["mirror"] is None and len(report["torques"]) == 12
+    assert all(t["effort"] == 80 for t in report["torques"])  # ANYmal's URDF limits
+    assert studio.post("/api/mirror", {"frame": base, "normal": "y", "tolerance": 0.025,
+                                       "enabled": True})["mirror"]["frame"] == base
     studio.post("/api/checks", {})
     report = studio.get("/api/state")["report"]
     assert len(report["mirror"]["pairs"]) == 15 and report["mirror"]["frame"] == base

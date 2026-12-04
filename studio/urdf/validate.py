@@ -14,6 +14,7 @@ What is checked:
   no collision geometry;
 - self-contact at the initial pose between links that are not parent and child (FCL, meshes as convex hulls):
   simulators with self-collision on push such links apart at the start;
+- static joint torques at the initial pose (base held, gravity only, no friction) against the effort limits;
 - mirror symmetry, when asked for (a frame link and a normal axis).
 """
 
@@ -152,8 +153,7 @@ def validate(source: Path | str, args: dict | None = None, packages: list | None
     rep = w.inspect(mirror_req)
     for i in rep["issues"]:
         link = w.body_names[i["body"]].split("/", 1)[1] if i.get("body") else None
-        _issue(issues, i["severity"], "mirror" if "mirror" in i["message"] else "inertia", i["message"],
-               **({"link": link} if link else {}))
+        _issue(issues, i["severity"], i.get("category") or "mass", i["message"], **({"link": link} if link else {}))
 
     order = {"error": 0, "warning": 1, "info": 2}
     issues.sort(key=lambda i: order[i["severity"]])
@@ -171,6 +171,7 @@ def validate(source: Path | str, args: dict | None = None, packages: list | None
                   "visual_parts": len(model.geometry("visual")), "collision_parts": len(col)},
         "summary": {s: sum(1 for i in issues if i["severity"] == s) for s in ("error", "warning", "info")},
         "issues": issues, "contacts": contacts, "links": links_rep, "mirror": rep.get("mirror"),
+        "torques": [{k: v for k, v in t.items() if k not in ("body", "element")} for t in rep.get("torques", [])],
         "seconds": round(time.time() - t0, 2),
     }
 
@@ -194,6 +195,15 @@ def text_report(r: dict) -> str:
     mark = {"error": "✗", "warning": "!", "info": "·"}
     for i in r["issues"]:
         lines.append(f"  {mark[i['severity']]} [{i['category']}] {named(i)}")
+    ts = [t for t in r.get("torques", []) if not t["mimic"]]
+    if ts:
+        peak = max(ts, key=lambda t: abs(t["torque"]))
+        loaded = [t for t in ts if t.get("load") is not None]
+        worst = max(loaded, key=lambda t: t["load"]) if loaded else None
+        lines.append(f"  hold torques at the initial pose (base held, gravity only): peak {abs(peak['torque']):.3g} "
+                     f"{'N' if peak['type'] == 'slide' else 'N·m'} at {peak['name']}"
+                     + (f"; highest load {100 * worst['load']:.0f}% of its limit at {worst['name']}" if worst else
+                        "; no effort limits in the model"))
     adj = [c for c in r["contacts"] if c["adjacent"]]
     if adj:
         lines.append(f"  · {len(adj)} pairs across a joint touch at the initial pose (normal at joints; allowed by "

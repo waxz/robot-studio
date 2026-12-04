@@ -235,7 +235,7 @@ function linkDetails(i) {
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "link"), h("span", { class: "d-title" }, b.short)),
     h("div", { class: "d-actions" }, isolateButton(),
       h("button", { class: "btn small " + (isMirror ? "on" : ""), title: "the mirror check's plane goes through this link's frame",
-        onclick: () => { api("/api/mirror", { frame: i }); toast("info", `Mirror plane frame: ${b.short}`); } }, isMirror ? "✓ Mirror frame" : "⊕ Use as mirror frame")),
+        onclick: () => { api("/api/mirror", { frame: i, enabled: true }); toast("info", `Mirror plane frame: ${b.short} (mirror check on)`); } }, isMirror ? "✓ Mirror frame" : "⊕ Use as mirror frame")),
     kv([["mass", `${fmt(b.mass, 4)} kg`], ["with children", `${fmt(b.subtree_mass, 4)} kg`], ["centre of mass", vec(b.com, 4) + " m"],
       ["inertia", vec(b.inertia, 5) + " kg·m²"], ["world position", vec(b.position, 3) + " m"]]),
     h("div", { class: "h" }, "Structure"),
@@ -338,83 +338,153 @@ const mmPill = (v, lim) => pill(`${(1000 * v).toFixed(1)} mm`, Math.abs(v) > lim
 
 function renderMirror() {
   const m = st().mirror || {};
+  const on = !!m.enabled;
+  $("#mirror-on").checked = on;
+  $("#mirror-body").classList.toggle("hidden", !on);
+  $("#mirror-off").classList.toggle("hidden", on);
   $("#mirror-frame").textContent = m.frame !== undefined && st().bodies ? body(m.frame).short : "–";
   $("#mirror-frame").onclick = () => m.frame !== undefined && select(selLink(m.frame));
   $$("#mirror-normal button").forEach((b) => b.classList.toggle("active", b.dataset.n === m.normal));
   const tol = $("#mirror-tol");
   if (document.activeElement !== tol) tol.value = m.tolerance ? Math.round(m.tolerance * 1000) : 25;
   const plane = { x: "y-z", y: "x-z", z: "x-y" }[m.normal] || "";
-  $("#mirror-text").textContent = m.frame !== undefined ? `The ${plane} plane of ${body(m.frame).short}; links pair when one's centre of mass, mirrored, lands within ${Math.round((m.tolerance || 0.025) * 1000)} mm of the other's.` : "";
+  $("#mirror-text").textContent = m.frame !== undefined ? `The ${plane} plane of ${body(m.frame).short}; links pair when one's centre of mass, mirrored, lands within ${Math.round((m.tolerance || 0.025) * 1000)} mm of the other's. Run the checks again after changing this.` : "";
+}
+
+// materials for scale: a link's density is its mass over its hull volume, so hollow parts read low
+const MATERIALS = [[50, "very light: hollow or mass missing"], [500, "foam, or a hollow shell"], [1600, "plastic"], [3200, "aluminium"],
+  [5500, "titanium / mixed"], [9500, "steel, copper"], [20000, "tungsten"], [Infinity, "impossible"]];
+const material = (d) => MATERIALS.find(([lim]) => d < lim)[1];
+const densityPill = (d) => pill(d >= 1000 ? `${(d / 1000).toFixed(2)} t/m³` : `${d.toFixed(0)} kg/m³`, d > 20000 ? "bad" : d < 50 ? "mid" : "neutral");
+const stepHead = (n, title, hint) => h("div", { class: "step-head" }, h("span", { class: "step-n" }, n), h("span", { class: "step-title" }, title), hint ? h("span", { class: "hint" }, hint) : null);
+const CATS = { mass: "Mass & inertia", torque: "Torques", mirror: "Mirror" };
+
+function sortable(rows, keyOf, cols, rowFn, key) {   // a table whose headers sort it; S.sorts[key] = {col, dir}
+  S.sorts = S.sorts || {};
+  const so = S.sorts[key] || cols.find((c) => c.def) || cols[0];
+  const sorter = keyOf[so.col];
+  const sorted = sorter ? [...rows].sort((a, b) => (sorter(a) > sorter(b) ? 1 : sorter(a) < sorter(b) ? -1 : 0) * (so.dir || -1)) : rows;
+  const th = (c) => h("th", { class: c.cls || "", onclick: c.col && keyOf[c.col] ? () => { const cur = S.sorts[key] || so;
+    S.sorts[key] = { col: c.col, dir: cur.col === c.col ? -(cur.dir || -1) : -1 }; renderReport(); } : null, style: keyOf[c.col] ? "cursor:pointer" : "" },
+    c.label + (so.col === c.col ? ((so.dir || -1) < 0 ? " ▾" : " ▴") : ""));
+  return h("div", { class: "scroll-table" }, h("table", { class: "t" }, h("thead", {}, h("tr", {}, ...cols.map(th))), h("tbody", {}, ...sorted.map(rowFn))));
 }
 
 function renderReport() {
   const box = $("#report");
   const rep = st().report;
-  if (!rep) { box.replaceChildren(h("div", { class: "empty" }, "Run the checks: inertia against each link's geometry, mass without geometry, mirror symmetry.")); return; }
+  $("#checks-hint").textContent = `physical properties at the current pose · gravity ${fmt((st().sim || {}).g || 9.81, 2)} m/s²`;
+  if (!rep) {
+    box.replaceChildren(h("div", { class: "empty" }, "Run the checks: 1 mass and density, 2 inertia, 3 the torque each joint needs to hold the current pose. Mirror symmetry is an optional last step."));
+    $("#mirror-report").replaceChildren();
+    return;
+  }
   const n = (s) => rep.issues.filter((i) => i.severity === s).length;
-  const robots = Object.entries(rep.robots);
+  const torques = rep.torques || [];
+  const loaded = torques.filter((t) => t.load !== undefined);
+  const worst = loaded.reduce((a, t) => (!a || t.load > a.load ? t : a), null);
+  const totalMass = Object.values(rep.robots).reduce((a, r) => a + r.mass, 0);
   const out = [h("div", { class: "tiles" },
+    h("div", { class: "tile" }, h("div", { class: "n" }, totalMass.toFixed(2)), h("div", { class: "t" }, "kg total")),
     h("div", { class: "tile error" }, h("div", { class: "n" }, n("error")), h("div", { class: "t" }, "errors")),
     h("div", { class: "tile warning" }, h("div", { class: "n" }, n("warning")), h("div", { class: "t" }, "warnings")),
-    h("div", { class: "tile info" }, h("div", { class: "n" }, n("info")), h("div", { class: "t" }, "notes")),
-    h("div", { class: "tile" }, h("div", { class: "n" }, robots.length ? robots[0][1].mass.toFixed(2) : "–"), h("div", { class: "t" }, "kg total")))];
+    h("div", { class: "tile " + (worst ? (worst.load > 1 ? "error" : worst.load > 0.8 ? "warning" : "") : "") },
+      h("div", { class: "n" }, worst ? `${Math.round(100 * worst.load)}%` : "–"), h("div", { class: "t" }, worst ? `peak hold load · ${worst.name}` : "no effort limits")))];
 
+  // issues, by category
+  const cats = Object.keys(CATS).filter((c) => rep.issues.some((i) => (i.category || "mass") === c));
+  if (S.issueCat && !cats.includes(S.issueCat)) S.issueCat = null;
+  const shown = rep.issues.filter((i) => !S.issueCat || (i.category || "mass") === S.issueCat);
   out.push(h("div", { class: "section" }, "Issues", h("span", { class: "hint" }, "click to select")));
-  out.push(...(rep.issues.length ? rep.issues.map((i) => {
+  if (cats.length > 1) out.push(h("div", { class: "cat-chips" },
+    h("span", { class: "chip " + (!S.issueCat ? "active" : ""), onclick: () => { S.issueCat = null; renderReport(); } }, `All ${rep.issues.length}`),
+    ...cats.map((c) => h("span", { class: "chip " + (S.issueCat === c ? "active" : ""), onclick: () => { S.issueCat = c; renderReport(); } },
+      `${CATS[c]} ${rep.issues.filter((i) => (i.category || "mass") === c).length}`))));
+  out.push(h("div", { class: "scroll-table", style: "max-height:180px;border:0" }, ...(shown.length ? shown.map((i) => {
     const who = i.body ? body(i.body).short : i.element || "";
-    const named = who && i.message.startsWith(who);   // the message already names the link
+    const named = who && i.message.startsWith(who);
     return h("div", { class: `issue ${i.severity}`, onclick: () => i.body && select(selLink(i.body)) },
-      named ? null : h("b", {}, who), h("span", {}, i.message));
-  }) : [h("div", { class: "alert ok" }, "nothing found")]));
+      h("span", { class: "cat" }, CATS[i.category || "mass"] ? (i.category || "mass") : ""), named ? null : h("b", {}, who), h("span", {}, i.message));
+  }) : [h("div", { class: "alert ok" }, "nothing found")])));
 
-  // links table
+  // 1 mass and density
   const links = Object.entries(rep.links).map(([k, v]) => ({ index: Number(k), ...v })).filter((v) => v.mass > 0.001);
   const top = Math.max(...links.map((v) => v.mass), 1e-9);
-  const keyOf = { link: (v) => body(v.index).short, mass: (v) => v.mass, shapes: (v) => v.shapes,
-    ratio: (v) => (v.inertia_ratio ? Math.max(...v.inertia_ratio.map((r) => Math.abs(Math.log(r)))) : -1) };
-  const k = keyOf[S.sort.col] || keyOf.mass;
-  links.sort((a, b) => (k(a) > k(b) ? 1 : k(a) < k(b) ? -1 : 0) * S.sort.dir);
-  const th = (label, col, cls = "") => h("th", { class: cls, onclick: () => { S.sort = { col, dir: S.sort.col === col ? -S.sort.dir : -1 }; renderReport(); } },
-    label + (S.sort.col === col ? (S.sort.dir < 0 ? " ▾" : " ▴") : ""));
-  out.push(h("div", { class: "section" }, `Links with mass · ${links.length}`, h("span", { class: "hint" }, "inertia: model against a uniform solid of the link's own shape")));
-  out.push(h("div", { class: "scroll-table" }, h("table", { class: "t" },
-    h("thead", {}, h("tr", {}, th("link", "link"), th("mass kg", "mass"), th("shapes", "shapes", "r"), h("th", {}, "I model / estimate kg·m²"), th("ratio", "ratio"), h("th", {}, "CoM"))),
-    h("tbody", {}, ...links.map((v) => h("tr", { onclick: () => select(selLink(v.index)), style: "cursor:pointer" },
+  out.push(stepHead(1, "Mass and density", `${links.length} links with mass`));
+  out.push(h("div", { class: "note" }, "Density = mass / volume of the link's own geometry (convex hulls). Shells and housings are hollow, so real parts read lighter than their material; above any metal (> 20 t/m³) the mass or the geometry is wrong."));
+  out.push(sortable(links, { link: (v) => body(v.index).short, mass: (v) => v.mass, vol: (v) => v.volume || 0, dens: (v) => v.density || 0 },
+    [{ label: "link", col: "link" }, { label: "mass kg", col: "mass", def: true }, { label: "volume L", col: "vol", cls: "r" }, { label: "density", col: "dens" }, { label: "", col: null }, { label: "CoM", col: null }],
+    (v) => h("tr", { onclick: () => select(selLink(v.index)), style: "cursor:pointer" },
       h("td", {}, body(v.index).short),
       h("td", {}, h("div", { class: "bar" }, h("i", { style: `width:${(100 * v.mass / top).toFixed(1)}%` }), h("span", {}, v.mass.toFixed(3)))),
-      h("td", { class: "r" }, v.shapes),
-      h("td", { class: "mono" }, h("div", {}, (v.inertia_model || v.principal).map(sci).join(" ")),
-        h("div", { class: "hint" }, v.inertia_estimate ? v.inertia_estimate.map(sci).join(" ") : "no geometry")),
-      h("td", {}, v.inertia_ratio ? ratioPills(v.inertia_ratio) : ""),
-      h("td", {}, "com_inside" in v ? (v.com_inside ? "✓" : h("b", { style: "color:var(--err)" }, "outside")) : "")))))));
-  out.push(h("div", { class: "chart", id: "chart-inertia" }));
+      h("td", { class: "r mono" }, v.volume ? (v.volume * 1000).toFixed(v.volume < 0.001 ? 3 : 2) : "–"),
+      h("td", {}, v.density ? densityPill(v.density) : h("span", { class: "hint" }, v.shapes ? "–" : "no geometry")),
+      h("td", { class: "mat" }, v.density ? material(v.density) : ""),
+      h("td", {}, "com_inside" in v ? (v.com_inside ? "✓" : h("b", { style: "color:var(--err)" }, "outside")) : "")), "mass"));
   out.push(h("div", { class: "chart", id: "chart-mass" }));
-
   const bare = rep.parts.filter((p) => p.bare && p.bare.length);
   if (bare.length) {
     out.push(h("div", { class: "section" }, "Mass on links without geometry", h("span", { class: "hint" }, "checked with their rigid part")));
-    out.push(h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "part"), h("th", { class: "r" }, "kg"), h("th", {}, "mass on"), h("th", {}, "model / estimate"))),
+    out.push(h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "part"), h("th", { class: "r" }, "kg"), h("th", {}, "mass on"), h("th", {}, "density"), h("th", {}, "inertia ratio"))),
       h("tbody", {}, ...bare.map((p) => h("tr", { onclick: () => select(selLink(p.body)), style: "cursor:pointer" }, h("td", {}, body(p.body).short), h("td", { class: "r" }, p.mass.toFixed(3)),
-        h("td", {}, p.bare.map((x) => x.split("/").pop()).join(", ")), h("td", {}, p.inertia_ratio ? ratioPills(p.inertia_ratio) : "–"))))));
+        h("td", {}, p.bare.map((x) => x.split("/").pop()).join(", ")), h("td", {}, p.density ? densityPill(p.density) : "–"), h("td", {}, p.inertia_ratio ? ratioPills(p.inertia_ratio) : "–"))))));
   }
 
-  const m = rep.mirror;
-  if (m) {
-    const plane = { x: "y-z", y: "x-z", z: "x-y" }[m.normal];
-    out.push(h("div", { class: "section" }, `Mirror symmetry · ${m.pairs.length} pairs`, h("span", { class: "hint" }, `${plane} plane of ${body(m.frame).short}`)));
-    out.push(h("div", { class: "scroll-table" }, h("table", { class: "t" },
-      h("thead", {}, h("tr", {}, h("th", {}, "pair"), h("th", { class: "r" }, "kg"), h("th", {}, "Δ mass"), h("th", {}, "Δ inertia"), h("th", {}, "Δ CoM"))),
-      h("tbody", {}, ...m.pairs.map((p) => h("tr", { onclick: () => select(selLink(p.a_index)), style: "cursor:pointer" },
-        h("td", {}, `${body(p.a_index).short} ↔ ${body(p.b_index).short}`), h("td", { class: "r mono" }, `${p.mass_a.toFixed(3)} / ${p.mass_b.toFixed(3)}`),
-        h("td", {}, pctPill(p.dmass, 0.02)), h("td", {}, pctPill(p.dinertia, 0.05)), h("td", {}, mmPill(p.dcom, 0.005))))))));
-    if (m.on_plane.length) out.push(h("div", { class: "chips", style: "margin-top:6px" }, h("span", { class: "hint" }, "on the plane:"), ...m.on_plane.map((o) => chipFor(selLink(o.index)))));
-    if (m.unmatched.length) out.push(h("div", { class: "chips", style: "margin-top:4px" }, h("span", { class: "hint" }, "no partner:"),
-      ...m.unmatched.map((u) => h("span", { class: "chip link", onclick: () => select(selLink(u.index)) }, `${body(u.index).short} ${(1000 * u.offset).toFixed(0)} mm`))));
-    out.push(h("div", { class: "chart", id: "chart-mirror" }));
+  // 2 inertia
+  const withI = links.filter((v) => v.inertia_ratio);
+  out.push(stepHead(2, "Inertia", "model against a uniform solid of the link's shape and mass"));
+  out.push(h("div", { class: "note" }, "Each principal moment of the model divided by the same moment of the link's hulls filled uniformly with its mass. Green 0.5–2×, amber 0.25–4×, red outside: a factor of 10 usually means a unit error (g·mm², kg·cm²) or a copied value."));
+  out.push(sortable(withI, { link: (v) => body(v.index).short, mass: (v) => v.mass, ratio: (v) => Math.max(...v.inertia_ratio.map((r) => Math.abs(Math.log(r)))) },
+    [{ label: "link", col: "link" }, { label: "kg", col: "mass", cls: "r" }, { label: "model / estimate", col: "ratio", def: true }, { label: "principal kg·m²: model · estimate", col: null }],
+    (v) => h("tr", { onclick: () => select(selLink(v.index)), style: "cursor:pointer" },
+      h("td", {}, body(v.index).short), h("td", { class: "r mono" }, v.mass.toFixed(3)),
+      h("td", {}, ratioPills(v.inertia_ratio)),
+      h("td", { class: "mono" }, h("div", {}, v.inertia_model.map(sci).join(" ")), h("div", { class: "hint" }, v.inertia_estimate.map(sci).join(" ")))), "inertia"));
+  out.push(h("div", { class: "chart", id: "chart-inertia" }));
+
+  // 3 static joint torques
+  out.push(stepHead(3, "Static joint torques", "to hold the current pose"));
+  out.push(h("div", { class: "note" }, `Gravity only (${fmt(rep.gravity, 2)} m/s²), base held in place, no friction, no motion: the torque (N·m; N for a sliding joint) each joint must give to keep this pose. Pose the joints in the explorer, then run again. A standing legged robot is supported at its feet, not its base: there the legs carry the body and need more.`));
+  if (!torques.length) out.push(h("div", { class: "hint" }, "no hinge or slide joints"));
+  else {
+    out.push(sortable(torques, { joint: (t) => t.name, tau: (t) => Math.abs(t.torque), load: (t) => t.load ?? -1, mass: (t) => t.carried_mass },
+      [{ label: "joint", col: "joint" }, { label: "carries kg", col: "mass", cls: "r" }, { label: "lever m", col: null, cls: "r" }, { label: "hold torque", col: "tau", cls: "r" }, { label: "limit", col: null, cls: "r" }, { label: "load", col: "load", def: true }],
+      (t) => {
+        const unitT = t.type === "slide" ? "N" : "N·m";
+        const cls = t.load === undefined ? "" : t.load > 1 ? "bad" : t.load > 0.8 ? "mid" : "good";
+        return h("tr", { onclick: () => select(selJoint(t.element, t.name)), style: "cursor:pointer" },
+          h("td", {}, t.name, t.mimic ? h("span", { class: "hint" }, " mimic") : null), h("td", { class: "r mono" }, t.carried_mass.toFixed(2)),
+          h("td", { class: "r mono" }, t.type === "slide" ? "–" : t.lever.toFixed(3)),
+          h("td", { class: "r mono" }, `${Math.abs(t.torque) < 0.005 ? " " : t.torque > 0 ? "+" : "−"}${Math.abs(t.torque).toFixed(2)} ${unitT}`),
+          h("td", { class: "r mono" }, t.effort ? `${t.effort.toFixed(t.effort < 10 ? 2 : 0)}` : "–"),
+          h("td", {}, t.load === undefined ? h("span", { class: "hint" }, "no limit in the model") :
+            h("div", { class: `load ${cls}` }, h("i", { style: `width:${Math.min(100, 100 * t.load).toFixed(1)}%` }), h("span", {}, `${(100 * t.load).toFixed(t.load < 0.1 ? 1 : 0)}%`))));
+      }, "torque"));
+    out.push(h("div", { class: "chart", id: "chart-torque" }));
   }
   box.replaceChildren(...out);
-  drawCharts(rep, links);
+
+  // 4 mirror (its own card, after the steps)
+  renderMirrorReport(rep);
+  drawCharts(rep, links, torques);
   if (S.tab === "checks") resizeCharts();
+}
+
+function renderMirrorReport(rep) {
+  const m = rep.mirror, box = $("#mirror-report");
+  if (!m) { box.replaceChildren(...(st().mirror && st().mirror.enabled ? [h("div", { class: "hint", style: "margin-top:6px" }, "Run the checks to compare the mirror pairs.")] : [])); return; }
+  const plane = { x: "y-z", y: "x-z", z: "x-y" }[m.normal];
+  const out = [h("div", { class: "section" }, `${m.pairs.length} pairs`, h("span", { class: "hint" }, `${plane} plane of ${body(m.frame).short}`))];
+  out.push(h("div", { class: "scroll-table" }, h("table", { class: "t" },
+    h("thead", {}, h("tr", {}, h("th", {}, "pair"), h("th", { class: "r" }, "kg"), h("th", {}, "Δ mass"), h("th", {}, "Δ inertia"), h("th", {}, "Δ CoM"))),
+    h("tbody", {}, ...m.pairs.map((p) => h("tr", { onclick: () => select(selLink(p.a_index)), style: "cursor:pointer" },
+      h("td", {}, `${body(p.a_index).short} ↔ ${body(p.b_index).short}`), h("td", { class: "r mono" }, `${p.mass_a.toFixed(3)} / ${p.mass_b.toFixed(3)}`),
+      h("td", {}, pctPill(p.dmass, 0.02)), h("td", {}, pctPill(p.dinertia, 0.05)), h("td", {}, mmPill(p.dcom, 0.005))))))));
+  if (m.on_plane.length) out.push(h("div", { class: "chips", style: "margin-top:6px" }, h("span", { class: "hint" }, "on the plane:"), ...m.on_plane.map((o) => chipFor(selLink(o.index)))));
+  if (m.unmatched.length) out.push(h("div", { class: "chips", style: "margin-top:4px" }, h("span", { class: "hint" }, "no partner:"),
+    ...m.unmatched.map((u) => h("span", { class: "chip link", onclick: () => select(selLink(u.index)) }, `${body(u.index).short} ${(1000 * u.offset).toFixed(0)} mm`))));
+  out.push(h("div", { class: "chart", id: "chart-mirror" }));
+  box.replaceChildren(...out);
 }
 
 function resizeCharts() {   // charts drawn while their tab was hidden have no width: size them when shown
@@ -422,11 +492,18 @@ function resizeCharts() {   // charts drawn while their tab was hidden have no w
   requestAnimationFrame(() => document.querySelectorAll(".chart").forEach((c) => { if (c.data) Plotly.Plots.resize(c); }));
 }
 
-function drawCharts(rep, links) {
+function drawCharts(rep, links, torques) {
   if (typeof Plotly === "undefined") return;
   const base = { margin: { l: 50, r: 10, t: 30, b: 40 }, font: { size: 11, family: "system-ui" }, paper_bgcolor: "#fff", plot_bgcolor: "#fff" };
   const cfg = { displayModeBar: false, responsive: true };
-  // inertia: model against estimate, every principal moment
+  const heavy = [...links].sort((a, b) => b.mass - a.mass).slice(0, 25).reverse();
+  if (document.getElementById("chart-mass")) {
+    Plotly.react("chart-mass", [{ type: "bar", orientation: "h", x: heavy.map((v) => v.mass), y: heavy.map((v) => body(v.index).short), customdata: heavy.map((v) => v.index),
+      marker: { color: heavy.map((v) => (v.density > 20000 ? "#c62828" : "#5b8fc9")) },
+      text: heavy.map((v) => (v.density ? `${v.density.toFixed(0)} kg/m³` : "")), hovertemplate: "%{y}: %{x:.3f} kg · %{text}<extra></extra>" }],
+      { ...base, margin: { l: 150, r: 10, t: 30, b: 30 }, title: { text: "Mass per link (kg), heaviest 25", font: { size: 12 } } }, cfg);
+    document.getElementById("chart-mass").on("plotly_click", (ev) => select(selLink(ev.points[0].customdata)));
+  }
   const pts = links.filter((v) => v.inertia_ratio).flatMap((v) => v.inertia_model.map((mdl, k) => ({ x: v.inertia_estimate[k], y: mdl, r: mdl / v.inertia_estimate[k], name: body(v.index).short, k, i: v.index })));
   if (pts.length && document.getElementById("chart-inertia")) {
     const lo = Math.min(...pts.flatMap((p) => [p.x, p.y])) / 2, hi = Math.max(...pts.flatMap((p) => [p.x, p.y])) * 2;
@@ -436,16 +513,29 @@ function drawCharts(rep, links) {
       text: pts.map((p) => `${p.name} · axis ${p.k + 1}<br>model ${sci(p.y)} · estimate ${sci(p.x)} · ×${p.r.toFixed(2)}`),
       hovertemplate: "%{text}<extra></extra>", showlegend: false,
       marker: { size: 7, color: pts.map((p) => (p.r >= 0.5 && p.r <= 2 ? "#2e7d32" : p.r >= 0.25 && p.r <= 4 ? "#b26a00" : "#c62828")), line: { width: 0.5, color: "#fff" } } }],
-      { ...base, title: { text: "Principal inertia: model against estimate from mass and shape (kg·m²)", font: { size: 12 } },
+      { ...base, title: { text: "Principal inertia: model against estimate (kg·m²)", font: { size: 12 } },
         xaxis: { type: "log", title: "estimate (uniform solid)" }, yaxis: { type: "log", title: "model" } }, cfg);
     document.getElementById("chart-inertia").on("plotly_click", (ev) => { const p = ev.points[0]; if (p && p.customdata !== undefined) select(selLink(p.customdata)); });
   }
-  const heavy = [...links].sort((a, b) => b.mass - a.mass).slice(0, 25).reverse();
-  if (document.getElementById("chart-mass")) {
-    Plotly.react("chart-mass", [{ type: "bar", orientation: "h", x: heavy.map((v) => v.mass), y: heavy.map((v) => body(v.index).short), customdata: heavy.map((v) => v.index),
-      marker: { color: "#5b8fc9" }, hovertemplate: "%{y}: %{x:.3f} kg<extra></extra>" }],
-      { ...base, margin: { l: 150, r: 10, t: 30, b: 30 }, title: { text: "Mass per link (kg), heaviest 25", font: { size: 12 } } }, cfg);
-    document.getElementById("chart-mass").on("plotly_click", (ev) => select(selLink(ev.points[0].customdata)));
+  if (torques && torques.length && document.getElementById("chart-torque")) {
+    const ts = [...torques].filter((t) => !t.mimic);
+    const lab = ts.map((t) => t.name);
+    const color = (t) => (t.load === undefined ? "#5b8fc9" : t.load > 1 ? "#c62828" : t.load > 0.8 ? "#e3a43b" : "#2e7d32");
+    const withLimits = ts.some((t) => t.load !== undefined);
+    const trace = withLimits   // the load against each joint's own limit: one scale for every joint
+      ? { type: "bar", x: lab, y: ts.map((t) => (t.load !== undefined ? 100 * t.load : null)), customdata: ts.map((t) => [t.element, t.name]),
+          hovertext: ts.map((t) => `${Math.abs(t.torque).toFixed(2)} of ${t.effort ? t.effort.toFixed(1) : "?"}`), marker: { color: ts.map(color) },
+          textposition: "none", hovertemplate: "%{x}: %{y:.1f}% (%{hovertext})<extra></extra>" }
+      : { type: "bar", x: lab, y: ts.map((t) => Math.abs(t.torque)), customdata: ts.map((t) => [t.element, t.name]), marker: { color: "#5b8fc9" },
+          hovertemplate: "%{x}: %{y:.2f}<extra></extra>" };
+    const peak = Math.max(...ts.map((t) => 100 * (t.load || 0)));
+    const top = Math.max(10, peak * 1.25);   // small loads stay readable; the 80 % and 100 % lines show when near
+    Plotly.react("chart-torque", [trace], { ...base, margin: { l: 50, r: 10, t: 30, b: 90 },
+      title: { text: withLimits ? `Load to hold the pose: |τ| / limit (peak ${peak.toFixed(peak < 10 ? 1 : 0)} %; dotted: 80 %, 100 %)` : "Holding torque |τ| (N·m; N for slides)", font: { size: 12 } },
+      yaxis: withLimits ? { range: [0, top], ticksuffix: "%" } : {},
+      shapes: withLimits ? [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 100, y1: 100, line: { color: "#c62828", dash: "dot", width: 1 } },
+        { type: "line", xref: "paper", x0: 0, x1: 1, y0: 80, y1: 80, line: { color: "#e3a43b", dash: "dot", width: 1 } }] : [] }, cfg);
+    document.getElementById("chart-torque").on("plotly_click", (ev) => { const c = ev.points[0].customdata; if (c) select(selJoint(c[0], c[1])); });
   }
   const m = rep.mirror;
   if (m && m.pairs.length && document.getElementById("chart-mirror")) {
@@ -715,7 +805,7 @@ function onEvent(ev) {
       renderTree();
       break;
     case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); renderProject(); break;
-    case "mirror": s.mirror = ev.mirror; renderMirror(); renderTree(); renderDetails(); break;
+    case "mirror": s.mirror = ev.mirror; renderMirror(); if (s.report) renderMirrorReport(s.report); renderTree(); renderDetails(); break;
     case "report": loadState(); break;
     case "sim": {
       const wasPlaying = s.sim && s.sim.playing;
@@ -750,6 +840,7 @@ function wire() {
     await api("/api/checks", {}); b.disabled = false; b.textContent = "Run checks";
   });
   $$("#mirror-normal button").forEach((b) => b.addEventListener("click", () => api("/api/mirror", { normal: b.dataset.n })));
+  $("#mirror-on").addEventListener("change", (e) => api("/api/mirror", { enabled: e.target.checked }));
   $("#mirror-tol").addEventListener("change", (e) => api("/api/mirror", { tolerance: Number(e.target.value) / 1000 }));
   $$(".switch input[data-flag]").forEach((c) => c.addEventListener("change", () => api("/api/display", { [c.dataset.flag]: c.checked })));
   // physics

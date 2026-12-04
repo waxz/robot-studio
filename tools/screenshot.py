@@ -33,7 +33,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("project", help="project.yaml or its folder")
     ap.add_argument("out", help="PNG to write")
-    ap.add_argument("--simulator", choices=["mujoco", "isaac"], help="override the project's simulator")
+    ap.add_argument("--simulator", choices=["builtin", "mujoco", "isaac"], help="override the project's simulator")
     ap.add_argument("--camera", default="1.6,-1.7,1.1", help="camera position x,y,z")
     ap.add_argument("--look-at", default="0,0,0.4", help="camera target x,y,z")
     ap.add_argument("--size", default="1600x950")
@@ -51,6 +51,7 @@ def main() -> int:
     ap.add_argument("--limp", action="store_true", help="with --play: joints not held")
     ap.add_argument("--edit", action="append", default=[], help="a project edit as JSON (studio/editing.py), in order")
     ap.add_argument("--element", help="element to select (robot, prop, generated shape)")
+    ap.add_argument("--scroll", help="CSS selector to scroll into view in the panel before the screenshot")
     args = ap.parse_args()
 
     path = Path(args.project).expanduser()
@@ -98,7 +99,7 @@ def main() -> int:
                 time.sleep(args.play)
                 app.pause()
             if args.mirror_frame:
-                app.set_mirror(frame=names.index(args.mirror_frame))
+                app.set_mirror(frame=names.index(args.mirror_frame), enabled=True)
             if args.checks:
                 app.run_checks()
             if args.select:
@@ -116,6 +117,9 @@ def main() -> int:
             if args.tab:
                 page.click(f".tab:has-text('{args.tab}')")
             page.wait_for_timeout(1500)
+            if args.scroll:
+                page.eval_on_selector(args.scroll, "e => e.scrollIntoView({block: 'start'})")
+                page.wait_for_timeout(800)
             page.screenshot(path=args.out, timeout=180000)  # software WebGL can take a while
             browser.close()
         for e in errors:

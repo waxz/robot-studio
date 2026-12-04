@@ -1036,6 +1036,20 @@ class IsaacWorker(SimWorker, ContactLimits):
                 roots[k] = t  # every body can be the mirror frame
         return bodies, shapes, roots
 
+    def inspect_joints(self) -> list[dict]:
+        out = []
+        for eid, robot in self.robots.items():
+            world = robot.fk()
+            for j in robot.joints:
+                if j["type"] not in ("hinge", "slide"):
+                    continue
+                t = world[j["child"]] @ j["f1"]  # the joint frame on the child body
+                r = t[:3, :3] / np.cbrt(np.linalg.det(t[:3, :3]))
+                axis = r @ (np.asarray(j["axis"], float) / (np.linalg.norm(j["axis"]) or 1.0))
+                out.append({"element": eid, "name": j["name"], "type": j["type"], "body": robot.offset + j["child"],
+                            "anchor": t[:3, 3].tolist(), "axis": axis.tolist(), "effort": None, "mimic": False})
+        return out
+
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (bodies joined by fixed joints), in the body's frame."""
         eid, i = self.scene_bodies[body]
