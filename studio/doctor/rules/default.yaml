@@ -91,6 +91,9 @@ studio:
       why: "collision check without a simulator (built-in backend)"
       install: "uv pip install --python {python} python-fcl"
   optional:
+    pin:
+      why: "Pinocchio: the Kinematics tab (DoF, Jacobians, singularities, IK)"
+      install: "uv pip install --python {python} pin"
     xacro:
       why: "xacro robot models (ROS description packages), without ROS"
       install: "uv pip install --python {python} xacro"

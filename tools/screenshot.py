@@ -51,6 +51,8 @@ def main() -> int:
     ap.add_argument("--limp", action="store_true", help="with --play: joints not held")
     ap.add_argument("--edit", action="append", default=[], help="a project edit as JSON (studio/editing.py), in order")
     ap.add_argument("--element", help="element to select (robot, prop, generated shape)")
+    ap.add_argument("--ik", help="ELEMENT/FRAME=x,y,z: solve IK to this position (orientation kept) before the screenshot")
+    ap.add_argument("--ik-target", help="ELEMENT/FRAME: show the draggable IK target")
     ap.add_argument("--scroll", help="CSS selector to scroll into view in the panel before the screenshot")
     args = ap.parse_args()
 
@@ -98,6 +100,20 @@ def main() -> int:
                 app.play()
                 time.sleep(args.play)
                 app.pause()
+            if args.ik:
+                import numpy as np
+
+                from studio.kinematics import target_matrix
+
+                key, xyz = args.ik.split("=")
+                element, frame = key.split("/", 1)
+                cur = app._root_world(element) @ app.kin(element).placement(frame, app._values(element))
+                six = len(app.kin(element).chain(frame)) >= 6  # fewer joints: position only
+                r = app.solve_ik(element, frame, target_matrix([float(v) for v in xyz.split(",")], None, cur), six)
+                print(f"IK: converged {r['converged']}, {1000 * r['position_error']:.2f} mm", file=sys.stderr)
+            if args.ik_target:
+                element, frame = args.ik_target.split("/", 1)
+                app.show_ik_target(element, frame)
             if args.mirror_frame:
                 app.set_mirror(frame=names.index(args.mirror_frame), enabled=True)
             if args.checks:

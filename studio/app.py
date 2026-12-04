@@ -171,6 +171,11 @@ class StudioApp:
         self.report: dict | None = None
         self.mirror: dict = {}
         self.efforts: dict = {}
+        self._assets: dict[str, str] = {}
+        self._kin: dict = {}
+        self.ik_target: dict | None = None
+        self._ik_gizmo = None
+        self._ik_busy = False
         self.isolate = False
         self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
                         "joint_axes": False, "move": True}
@@ -267,6 +272,9 @@ class StudioApp:
         self.mirror = {"frame": self.scene["elements"][robots[0]]["root_body"], "normal": "y",
                        "tolerance": 0.025, "enabled": enabled} if robots else {}
         self.efforts = _urdf_efforts(payload)
+        self._assets = {el["id"]: el["asset"] for el in payload["elements"] if el["type"] == "robot"}
+        self._kin = {}
+        self.ik_target = None  # {"element", "frame", "orientation", "check"} while the 3D target is shown
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
         gz = float((self.scene.get("physics") or {}).get("gravity", [0, 0, -self.sim["g"]])[2])
@@ -278,6 +286,7 @@ class StudioApp:
             self._apply_gravity()
         self._draw_joint_axes()
         self._gizmo = None
+        self._ik_gizmo = None  # the scene was cleared
         self.emit("state")
 
     def reload(self) -> None:
@@ -675,6 +684,140 @@ class StudioApp:
                     f"{_node(name)}/contact", mesh["vertices"], mesh["faces"], color=CONTACT, opacity=0.7,
                     scale=1.015, cast_shadow=False, receive_shadow=False))
 
+    # ---- kinematics (Pinocchio, studio/kinematics.py) ---------------------------------------------------------------
+    def kin(self, element: str):
+        """The element's Pinocchio model, built once per scene from the prepared URDF (or MJCF)."""
+        if element not in self._kin:
+            asset = self._assets.get(element)
+            if asset is None:
+                raise KeyError(f"'{element}' is not a robot")
+            if not asset.lower().endswith((".urdf", ".xml")):
+                raise ValueError(f"kinematics needs a URDF or MJCF robot, not {Path(asset).name}")
+            from studio.kinematics import Kinematics
+
+            self._kin[element] = Kinematics.load(asset)
+        return self._kin[element]
+
+    def _root_world(self, element: str) -> np.ndarray:
+        b = self.scene["elements"][element]["root_body"]
+        t = np.eye(4)
+        t[:3, :3] = _quat_mat(self.poses["quat"][b])
+        t[:3, 3] = self.poses["pos"][b]
+        return t
+
+    def _values(self, element: str) -> dict[str, float]:
+        return {n: v for (e, n), v in self.q.items() if e == element}
+
+    def kinematics(self, element: str, frame: str) -> dict:
+        """Degrees of freedom, and at the current pose: the frame's Jacobian, singular values, lost directions, and
+        Pinocchio's gravity torques."""
+        k = self.kin(element)
+        values = self._values(element)
+        out = k.analyze(frame, values, self._root_world(element))
+        out["dof"] = k.dof()
+        out["element"] = element
+        out["gravity"] = k.gravity(values, self.sim["g"])
+        out["limits"] = {j["name"]: [j["lower"], j["upper"]] for j in k.joints}
+        out["tips"] = self._tips(element)
+        return out
+
+    def _tips(self, element: str) -> list[str]:
+        """Links at the end of a moving chain (end effectors, feet): candidates for the frame."""
+        sc = self.scene
+        bodies = [i for i, b in enumerate(sc["bodies"]) if b["element"] == element]
+        parents = {sc["bodies"][i]["parent"] for i in bodies}
+        moving = {j["body"] for j in sc["elements"][element].get("joints", [])}
+        tips = []
+        for i in bodies:
+            if i in parents:
+                continue
+            k, behind = i, False
+            while k and sc["bodies"][k]["element"] == element:
+                if k in moving:
+                    behind = True
+                    break
+                k = sc["bodies"][k]["parent"]
+            if behind:
+                tips.append(sc["bodies"][i]["name"].split("/", 1)[1])
+        # likely end effectors first: tool / tcp / hand / foot / gripper / ee names
+        words = ("tcp", "tool", "ee", "end_effector", "hand", "gripper", "foot", "flange", "wrist")
+        return sorted(tips, key=lambda n: next((k for k, w in enumerate(words) if w in n.lower()), len(words)))
+
+    def set_joint_values(self, element: str, values: dict[str, float], check: bool | None = None) -> dict:
+        """Several joints at once (IK results). With the collision check, the move stops at the first new contact."""
+        check = (self.display["check"] and self.can_collide) if check is None else (check and self.can_collide)
+        if self.sim["playing"]:
+            self._targets.setdefault(element, {}).update({n: float(v) for n, v in values.items()})
+            return {"values": values, "limited": {}}
+        with self._move_lock:
+            reply = self.worker.request({"op": "set_joints", "element": element,
+                                         "joints": {n: float(v) for n, v in values.items()}, "check": check})
+        self.set_poses(reply["poses"])
+        self.free = {}
+        for n, v in reply.get("values", {}).items():
+            self.q[(element, n)] = float(v)
+        lim = next(iter(reply.get("limited", {}).values()), None)
+        joint = next(iter(reply.get("limited", {})), None)
+        self.last_limit = ({"element": element, "joint": joint, "reached": self.q[(element, joint)],
+                            "requested": lim["requested"], "contacts": lim["contacts"]} if lim else None)
+        self._show_contacts(lim["contacts"] if lim else [])
+        self.emit("joints", values=[{"element": element, "name": n, "value": self.q[(element, n)]} for n in values],
+                  limit=self.last_limit)
+        return reply
+
+    def solve_ik(self, element: str, frame: str, target: np.ndarray, orientation: bool = True,
+                 check: bool | None = None, restarts: int = 12, apply: bool = True) -> dict:
+        """IK to a world pose; the result is applied to the robot (with the collision check when on)."""
+        k = self.kin(element)
+        r = k.ik(frame, target, self._values(element), self._root_world(element), orientation=orientation,
+                 restarts=restarts)
+        if apply:
+            reply = self.set_joint_values(element, r["values"], check)
+            r["limited"] = bool(reply.get("limited"))
+            if r["limited"]:
+                r["converged"] = False
+        r["element"], r["frame"] = element, frame
+        self.emit("ik", result={kk: v for kk, v in r.items() if kk != "values"})
+        return r
+
+    def show_ik_target(self, element: str | None, frame: str | None = None, orientation: bool = True,
+                       check: bool = False) -> None:
+        """A draggable IK target in the 3D view at the frame's pose: dragging solves continuously (no restarts,
+        so the arm moves smoothly), releasing solves once more (with restarts and, if asked, the collision check)."""
+        if self._ik_gizmo is not None:
+            self._ik_gizmo.remove()
+            self._ik_gizmo = None
+        self.ik_target = None
+        if not element or not frame:
+            self.emit("ik_target", target=None)
+            return
+        k = self.kin(element)
+        t = self._root_world(element) @ k.placement(frame, self._values(element))
+        self.ik_target = {"element": element, "frame": frame, "orientation": orientation, "check": check}
+        g = self.server.scene.add_transform_controls("/ik_target", scale=0.25, position=tuple(t[:3, 3]),
+                                                     wxyz=tuple(_mat_quat(t[:3, :3])), depth_test=False,
+                                                     line_width=3.0, disable_rotations=not orientation)
+
+        @g.on_update
+        def _(ev):
+            if self._ik_gizmo is not g:
+                return
+            m = np.eye(4)
+            m[:3, :3], m[:3, 3] = _quat_mat(g.wxyz), np.asarray(g.position, float)
+            if getattr(ev, "phase", None) == "end":
+                self.solve_ik(element, frame, m, orientation, check, restarts=12)
+                return
+            if self._ik_busy:
+                return  # the next update brings a newer pose
+            self._ik_busy = True
+            try:
+                self.solve_ik(element, frame, m, orientation, False, restarts=0)
+            finally:
+                self._ik_busy = False
+
+        self._ik_gizmo = g
+        self.emit("ik_target", target=self.ik_target)
+
     # ---- joints ----------------------------------------------------------------------------------------------------
     def move_joint(self, element: str, joint: str, value: float) -> dict:
         """Move one joint (worker units); with the collision check it may stop early: the contacts are drawn red and
@@ -936,7 +1079,7 @@ class StudioApp:
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
-            "physics": sc.get("physics"),
+            "physics": sc.get("physics"), "ik_target": self.ik_target,
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})
 

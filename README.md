@@ -51,6 +51,13 @@ collision check, checks, no physics), `mujoco` or `isaac` (started with the inte
 The panel shows the compiled mass of each robot against its file, warnings, joints and the body tree. "Reload"
 re-reads the file after you edit it. Worker logs: `~/.cache/robot_studio/workers/<backend>.log`.
 
+## Kinematics (Pinocchio)
+
+The Kinematics tab: degrees of freedom, the Jacobian of a chosen link (heatmap, singular values, rank,
+manipulability, condition number, singularities and the directions they lose), inverse kinematics to a typed target
+or to a handle dragged in the 3D view (position only or with orientation, within the joint limits, optionally with the
+collision check), and Pinocchio's gravity torques. Needs `pin` (installed with the studio).
+
 ## Edit a project (M2)
 
 The Project tab edits the project file: add boxes, spheres, cylinders, capsules, stairs, ramps, walls, robots and a

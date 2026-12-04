@@ -28,6 +28,9 @@ URL, so /viser/ works without changes to viser.
     POST /api/undo, /api/redo    step through the edits
     POST /api/save               {"path"?}: the project file (another path = save as)
     POST /api/open               {"path"}: another project file (or its folder)
+    POST /api/kinematics         {"element", "frame"}: DoF, Jacobian, singular values at the current pose (Pinocchio)
+    POST /api/ik                 {"element", "frame", "pos", "rpy_deg"?, "orientation"?, "check"?}: solve, apply
+    POST /api/ik_target          {"element", "frame", "orientation"?, "check"?} | {"element": null}: the 3D target
 """
 
 from __future__ import annotations
@@ -271,6 +274,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/save":
                 return self._json({"ok": True, "path": str(app.save(data.get("path") or None))})
+            if path == "/api/kinematics":
+                return self._json({"ok": True, "result": app.kinematics(data["element"], data["frame"])})
+            if path == "/api/ik":
+                from studio.kinematics import target_matrix
+
+                current = app._root_world(data["element"]) @ app.kin(data["element"]).placement(
+                    data["frame"], app._values(data["element"]))
+                target = target_matrix(data["pos"], data.get("rpy_deg"), current)
+                r = app.solve_ik(data["element"], data["frame"], target, bool(data.get("orientation", True)),
+                                 data.get("check"))
+                return self._json({"ok": True, "result": r})
+            if path == "/api/ik_target":
+                app.show_ik_target(data.get("element"), data.get("frame"), bool(data.get("orientation", True)),
+                                   bool(data.get("check", False)))
+                return self._json({"ok": True})
             if path == "/api/open":
                 app.open(data["path"])
                 return self._json({"ok": True})

@@ -453,6 +453,39 @@ large in both the built-in backend and the MuJoCo worker. Both apply the unit no
 `package://example-robot-data/...` while its package.xml says `example_robot_descriptions`: found by the folder-name
 fallback.
 
+### 3.12 Kinematics with Pinocchio: DoF, Jacobians, singularities, IK
+
+`studio/kinematics.py`, in the studio process (not a worker): Pinocchio (`pin`, 4.1) builds the model from the same
+prepared URDF (or MJCF), mimic joints as Pinocchio mimic joints (not variables). The robot's root link is held where
+the scene has it (its world pose comes from the current scene, so it also works after the physics moved a floating
+base). Joint values are the studio's; continuous joints are converted to Pinocchio's (cos, sin).
+
+- **DoF:** joint variables, nq, nv, joint types, mimic joints; the chain of joints from the root to a chosen frame.
+- **Jacobian** of a frame's origin at the current pose, world axes (`LOCAL_WORLD_ALIGNED`), only the columns of the
+  joints that move it; shown as a heatmap. Its singular values give: the rank (also split into translation and
+  rotation), redundancy (joints beyond 6), the manipulability (product of the first min(6, n) singular values,
+  Yoshikawa's measure generalised), and the condition number. **Singular** = fewer independent directions than the
+  joints normally give (min(6, n)); the lost directions (velocity and rotation) are the left singular vectors of the
+  vanishing singular values. A frame moved by fewer than 6 joints (a 3-joint leg) is under-actuated, not singular:
+  said separately, and the IK form switches to position-only targets. UR5e at its zero pose: rank 5 of 6, rotation
+  about x lost (two wrist axes aligned); a bent pose: rank 6.
+- **IK:** damped least squares (damping grows with the error), steps capped at 0.5 rad, joint limits enforced every
+  iteration, position only or position and orientation. When the current pose does not lead to the target, up to
+  12 more starts from seeded random values within the limits; among converged results the one nearest the current
+  pose wins. Reachable random targets (forward kinematics of random values, solved from 0): UR5e 40/40, FR3 (7 DoF)
+  40/40, ANYmal D foot (position) 40/40, median error under 0.05 mm, 20-70 ms each. The result is applied to the
+  robot as one move (optionally with the collision check: it stops at the first new contact). In the 3D view, a
+  draggable target solves while dragging (no restarts: the robot follows smoothly) and once more on release.
+- **Gravity torques** from Pinocchio's RNEA, at the same pose: an independent computation of Checks step 3. They
+  agree to 1e-14 N·m on ANYmal D, UR5e and FR3. Note: Pinocchio's `computeTotalMass` leaves out the links welded to
+  the fixed root (ANYmal D: 25.2 of 64.5 kg), so the studio's own mass totals stay.
+- Kinematics tab: robot and frame (a list with the chain ends first: tools, TCPs, hands, feet), DoF card, Jacobian
+  card (metrics, singularity verdict, heatmap, singular values), IK card (target position and roll-pitch-yaw, "from
+  current pose", "solve and move", drag in 3D, collision check, the result: reached, errors, iterations, starts,
+  joints at a limit), gravity card. API: `/api/kinematics`, `/api/ik`, `/api/ik_target`. Tested
+  (`tests/test_kinematics.py`: a planar two-link arm with its analytic Jacobian, workspace and gravity; the app on
+  the built-in backend; UR5e from GitHub).
+
 ## 4. Configuration
 
 | File | Where | Content |

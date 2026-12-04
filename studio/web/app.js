@@ -758,6 +758,158 @@ async function fileGo() {
   if (r.ok) { $("#file-path-row").classList.add("hidden"); toast("info", S.fileMode === "open" ? `Opened ${path}` : `Saved ${r.path}`); }
 }
 
+// ---------- kinematics tab (Pinocchio) ----------
+const K = { element: null, frame: null, result: null, orientation: true, target: null, timer: null, ik: null };
+const robotsOf = () => (st().elements || []).filter((e) => e.type === "robot");
+const deg = (r) => (r * 180) / Math.PI;
+
+function kinRefreshSoon(ms = 150) {      // joint values change often: one request per burst
+  if (S.tab !== "kin") return;
+  clearTimeout(K.timer);
+  K.timer = setTimeout(kinRefresh, ms);
+}
+
+async function kinRefresh() {
+  const robots = robotsOf();
+  if (!robots.length) { K.result = null; renderKin(); return; }
+  if (!K.element || !robots.find((r) => r.id === K.element)) { K.element = robots[0].id; K.frame = null; }
+  if (!K.frame) {   // first call: ask with the root link to learn the tips, then pick the first tip
+    const root = body(robots.find((r) => r.id === K.element).root_body).name.split("/").slice(1).join("/");
+    const r0 = await api("/api/kinematics", { element: K.element, frame: root });
+    if (!r0.ok) { K.result = { error: r0.error }; renderKin(); return; }
+    K.frame = (r0.result.tips && r0.result.tips[0]) || root;
+  }
+  const r = await api("/api/kinematics", { element: K.element, frame: K.frame });
+  K.result = r.ok ? r.result : { error: r.error };
+  if (r.ok && !K.target) {   // a new frame: the target starts at its pose; fewer than 6 joints cannot also turn it
+    K.target = { pos: r.result.position, rpy: r.result.rpy.map(deg) };
+    K.orientation = r.result.frame_dof >= 6;
+  }
+  renderKin();
+}
+
+function renderKin() {
+  const robots = robotsOf();
+  $("#kin-robots").replaceChildren(...robots.map((e) => h("span", { class: "chip robot " + (K.element === e.id ? "active" : ""),
+    onclick: () => { if (K.element !== e.id) { K.element = e.id; K.frame = null; K.target = null; kinRefresh(); } } }, e.id)));
+  const res = K.result;
+  const sel = $("#kin-frame");
+  if (res && !res.error) {
+    const links = st().bodies.filter((b) => b.element === K.element && b.index).map((b) => b.name.split("/").slice(1).join("/"));
+    const tips = res.tips || [];
+    sel.replaceChildren(h("optgroup", { label: "chain ends (end effectors, feet)" }, ...tips.map((n) => h("option", { value: n, selected: n === K.frame }, n))),
+      h("optgroup", { label: "all links" }, ...links.filter((n) => !tips.includes(n)).map((n) => h("option", { value: n, selected: n === K.frame }, n))));
+  }
+  if (!res) { $("#kin-dof").replaceChildren(h("div", { class: "hint" }, robots.length ? "…" : "No robot in the scene.")); $("#kin-jac").replaceChildren(); $("#kin-grav").replaceChildren(); return; }
+  if (res.error) { $("#kin-dof").replaceChildren(h("div", { class: "alert error" }, res.error)); $("#kin-jac").replaceChildren(); $("#kin-grav").replaceChildren(); return; }
+
+  // degrees of freedom
+  const d = res.dof;
+  const kinds = Object.entries(d.kinds).map(([k, n]) => `${n} ${k}`).join(", ");
+  $("#kin-dof").replaceChildren(...[h("div", { class: "card-title" }, "Degrees of freedom"),
+    h("div", { class: "metrics" }, metric(d.joints, "joint variables"), metric(d.nq, "nq (configuration)"), metric(d.nv, "nv (velocity)"), metric(res.frame_dof, `joints move ${res.frame}`)),
+    h("div", { class: "note" }, `${kinds || "no moving joints"}${d.mimic.length ? ` · ${d.mimic.length} mimic (${d.mimic.join(", ")}): follow their leader, not variables` : ""}. ` +
+      `Continuous joints use 2 configuration numbers (cos, sin), so nq can exceed nv. The root link is held: a floating base's 6 DoF are not counted here.`),
+    h("div", { class: "h" }, `Chain root → ${res.frame}`),
+    h("div", { class: "chainrow" }, ...(res.chain.length ? res.chain.flatMap((n, i) => [i ? h("span", { class: "arrow" }, "→") : null,
+      h("span", { class: "chip joint", onclick: () => select(selJoint(K.element, n)) }, n)]) : [h("span", { class: "hint" }, "no joint: this link does not move")])),
+    res.unused_in_chain.length ? h("div", { class: "alert warning" }, `In the chain but not moving the frame at this pose: ${res.unused_in_chain.join(", ")}`) : null].filter(Boolean));
+
+  // Jacobian
+  const s = res.singular_values, smax = Math.max(...s, 1e-9);
+  const cond = res.singular ? null : res.condition;   // singular: infinite
+  const near = s.length && s[Math.min(s.length, 6) - 1] < 0.05 * smax;
+  $("#kin-jac").replaceChildren(...[h("div", { class: "card-title" }, "Jacobian at the current pose", h("span", { class: "hint" }, " of the frame's origin, world axes; columns: the joints that move it")),
+    h("div", { class: "metrics" },
+      metric(`${res.rank} / ${Math.min(6, res.frame_dof)}`, `rank (${res.rank_translation} translation, ${res.rank_rotation} rotation)`, res.rank < Math.min(6, res.frame_dof) ? "bad" : ""),
+      metric(Math.max(0, res.frame_dof - 6), "redundant DoF (null space)"),
+      metric(res.manipulability !== null ? sci(res.manipulability) : "–", "manipulability (product of σ)", near ? "mid" : ""),
+      metric(cond ? (cond > 1e4 ? "∞" : cond.toFixed(1)) : "∞", "condition number σmax/σmin", !cond || cond > 50 ? "bad" : cond > 10 ? "mid" : "")),
+    ...(res.singular ? [h("div", { class: "alert error" }, h("b", {}, "Singular here. "), `${res.capacity - res.rank} of the ${res.capacity} directions these joints normally control are lost at this pose: `,
+      ...res.lost.map((l, i) => h("span", {}, i ? "; " : "", "velocity ", h("code", {}, vec(l.direction, 2)), " with rotation ", h("code", {}, vec(l.rotation, 2)), ` (σ ${sci(l.sigma)})`)),
+      ". Typical: an arm stretched straight, two wrist axes aligned. Move a joint away from this pose.")] :
+      near ? [h("div", { class: "alert warning" }, "Close to a singularity: the smallest singular value is under 5 % of the largest; small target moves need large joint motion.")] : []),
+    res.frame_dof < 6 ? h("div", { class: "note" }, `${res.frame_dof} joints move this frame: they control ${res.capacity} of its 6 directions (${res.rank_translation} of translation), so it cannot follow every position and orientation; use position-only targets.`) : null,
+    res.frame_dof > 6 ? h("div", { class: "note" }, `${res.frame_dof} joints for 6 directions: ${res.frame_dof - 6} redundant DoF; the IK picks the solution nearest the current pose.`) : null,
+    h("div", { class: "heat", id: "kin-heat" }),
+    h("div", { class: "h" }, "Singular values"),
+    ...s.map((v) => h("div", { class: "sv" }, h("span", { style: "width:60px;text-align:right" }, sci(v)), h("div", { class: "b " + (v < 1e-3 ? "low" : ""), style: `width:${Math.max(2, 220 * v / smax)}px` })))].filter(Boolean));
+  drawHeat(res);
+
+  // IK form
+  const t = K.target || { pos: res.position, rpy: res.rpy.map(deg) };
+  K.target = t;
+  $$("#kin-mode button").forEach((b) => b.classList.toggle("active", (b.dataset.o === "1") === K.orientation));
+  const xyzIn = (vals, labels, step, digits, key) => labels.flatMap((l, i) => [h("span", { class: "ax" }, l),
+    h("input", { type: "number", class: "num", step, value: Number(vals[i]).toFixed(digits), onchange: (ev) => { K.target[key][i] = Number(ev.target.value); } })]);
+  $("#kin-pos").replaceChildren(...xyzIn(t.pos, ["x", "y", "z"], 0.01, 3, "pos"));
+  $("#kin-rpy").replaceChildren(...xyzIn(t.rpy, ["r", "p", "y"], 5, 1, "rpy"));
+  $$("#kin-rpy input").forEach((i) => { i.disabled = !K.orientation; });
+  $("#kin-drag").checked = !!(st().ik_target || K.drag);
+  renderIkResult();
+
+  // gravity
+  const g = res.gravity, lim = res.limits;
+  const rows = Object.entries(g).filter(([n]) => res.joints.includes(n));
+  $("#kin-grav").replaceChildren(h("div", { class: "card-title" }, "Gravity torques", h("span", { class: "hint" }, ` Pinocchio RNEA at this pose, ${fmt(st().sim.g, 2)} m/s², root held: the same quantity as Checks → 3, computed independently`)),
+    h("div", { class: "scroll-table", style: "max-height:220px" }, h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "joint"), h("th", { class: "r" }, "τ to hold"), h("th", { class: "r" }, "position"))),
+      h("tbody", {}, ...rows.map(([n, v]) => h("tr", { onclick: () => select(selJoint(K.element, n)), style: "cursor:pointer" }, h("td", {}, n), h("td", { class: "r mono" }, `${v.toFixed(3)}`),
+        h("td", { class: "r mono" }, (() => { const j = jointOf(K.element, n); return j ? fmtJ(j.value, j) : ""; })())))))));
+}
+
+const metric = (v, t, cls = "") => h("div", { class: "metric " + cls }, h("div", { class: "v" }, String(v)), h("div", { class: "t" }, t));
+
+function drawHeat(res) {
+  if (typeof Plotly === "undefined" || !document.getElementById("kin-heat")) return;
+  const cols = res.active.length ? res.active : res.joints;
+  const idx = cols.map((n) => res.joints.indexOf(n));
+  const z = res.jacobian.map((row) => idx.map((k) => row[k]));
+  const m = Math.max(1e-9, ...z.flat().map(Math.abs));
+  Plotly.react("kin-heat", [{ type: "heatmap", z, x: cols, y: res.rows, zmid: 0, zmin: -m, zmax: m, colorscale: "RdBu", reversescale: true,
+    text: z.map((r) => r.map((v) => v.toFixed(3))), texttemplate: "%{text}", textfont: { size: 10 }, hovertemplate: "%{y} / %{x}: %{z:.4f}<extra></extra>", showscale: false }],
+    { margin: { l: 34, r: 6, t: 6, b: 70 }, font: { size: 11, family: "system-ui" }, yaxis: { autorange: "reversed" }, paper_bgcolor: "#fff" }, { displayModeBar: false, responsive: true });
+}
+
+function renderIkResult() {
+  const r = K.ik, box = $("#kin-ik-result");
+  if (!r) { box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Set a target, or switch on “drag in 3D” and move the handle: the robot follows.")); return; }
+  const cls = r.converged ? "ok" : "warning";
+  box.replaceChildren(h("div", { class: `alert ${cls}`, style: "margin-top:8px" },
+    h("b", {}, r.converged ? "Reached. " : r.limited ? "Stopped by a collision. " : "Not reached. "),
+    `position error ${(1000 * r.position_error).toFixed(2)} mm` + (r.orientation ? `, rotation error ${deg(r.rotation_error).toFixed(2)}°` : "") +
+    ` · ${r.iterations} iterations${r.starts > 1 ? `, ${r.starts} starts` : ""}` +
+    (r.at_limit && r.at_limit.length ? ` · at a limit: ${r.at_limit.join(", ")}` : "") + (!r.converged && !r.limited ? " · out of reach, or blocked by the joint limits" : "")));
+}
+
+async function kinSolve() {
+  if (!K.element || !K.frame) return;
+  const b = $("#kin-solve"); b.disabled = true;
+  const r = await api("/api/ik", { element: K.element, frame: K.frame, pos: K.target.pos, rpy_deg: K.orientation ? K.target.rpy : null,
+    orientation: K.orientation, check: $("#kin-check").checked });
+  b.disabled = false;
+  if (r.ok) { K.ik = r.result; renderIkResult(); kinRefreshSoon(0); }
+}
+
+function kinDrag(on) {
+  K.drag = on;
+  api("/api/ik_target", on ? { element: K.element, frame: K.frame, orientation: K.orientation, check: $("#kin-check").checked } : { element: null });
+}
+
+function wireKin() {
+  $("#kin-frame").addEventListener("change", (e) => { K.frame = e.target.value; K.target = null; K.ik = null; kinRefresh(); if (K.drag) kinDrag(true); });
+  $("#kin-use-sel").addEventListener("click", () => {
+    const sel = st().selection;
+    const b = sel && sel.kind === "link" ? body(sel.body) : sel && sel.kind === "joint" ? body(jointOf(sel.element, sel.name).body) : null;
+    if (!b || !robotsOf().find((r) => r.id === b.element)) { toast("info", "Select a link of a robot first"); return; }
+    K.element = b.element; K.frame = b.name.split("/").slice(1).join("/"); K.target = null; K.ik = null; kinRefresh(); if (K.drag) kinDrag(true);
+  });
+  $$("#kin-mode button").forEach((b) => b.addEventListener("click", () => { K.orientation = b.dataset.o === "1"; renderKin(); if (K.drag) kinDrag(true); }));
+  $("#kin-from-current").addEventListener("click", () => { if (K.result && !K.result.error) { K.target = { pos: [...K.result.position], rpy: K.result.rpy.map(deg) }; renderKin(); } });
+  $("#kin-solve").addEventListener("click", kinSolve);
+  $("#kin-drag").addEventListener("change", (e) => kinDrag(e.target.checked));
+  $("#kin-check").addEventListener("change", () => { if (K.drag) kinDrag(true); });
+}
+
 // ---------- toasts ----------
 function toast(kind, text, onclick) {
   const t = h("div", { class: `toast ${kind}`, onclick: () => { if (onclick) onclick(); t.remove(); } }, text);
@@ -780,7 +932,12 @@ function renderAll() {
   renderAllExplore(); renderMirror(); renderReport(); renderScene(); renderSim();
 }
 
-async function loadState() { S.state = await api("/api/state"); renderAll(); }
+async function loadState() {
+  S.state = await api("/api/state");
+  if (K.drag && !S.state.ik_target) K.drag = false;   // a rebuild removes the 3D target
+  renderAll();
+  if (S.tab === "kin") kinRefresh();
+}
 
 function onEvent(ev) {
   if (!S.state) return;
@@ -803,6 +960,7 @@ function onEvent(ev) {
       }
       if (!(ev.values.length === 1 && updateJointInPlace(ev.values[0].element, ev.values[0].name))) renderDetails();
       renderTree();
+      kinRefreshSoon();
       break;
     case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); renderProject(); break;
     case "mirror": s.mirror = ev.mirror; renderMirror(); if (s.report) renderMirrorReport(s.report); renderTree(); renderDetails(); break;
@@ -816,10 +974,12 @@ function onEvent(ev) {
       const sel = s.selection;
       if (wasPlaying !== s.sim.playing) renderDetails();   // the joint controls change meaning (target vs. value)
       else if (sel && sel.kind === "joint") updateJointInPlace(sel.element, sel.name);
-      if ((ev.values || []).length) updateTreeValues();
+      if ((ev.values || []).length) { updateTreeValues(); kinRefreshSoon(400); }
       break;
     }
     case "toast": toast(ev.kind || "info", ev.text); break;
+    case "ik": K.ik = ev.result; renderIkResult(); kinRefreshSoon(); break;
+    case "ik_target": s.ik_target = ev.target; break;
   }
 }
 
@@ -830,6 +990,7 @@ function wire() {
     $$(".tabpane").forEach((p) => p.classList.toggle("active", p.id === "tab-" + t.dataset.tab));
     S.tab = t.dataset.tab;
     if (S.tab === "checks") resizeCharts();
+    if (S.tab === "kin") kinRefresh();
   }));
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderTree(); });
@@ -850,6 +1011,7 @@ function wire() {
   $("#sim-hold").addEventListener("change", (e) => api("/api/sim", { hold: e.target.checked }));
   for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
     $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
+  wireKin();
   // project tab
   $("#btn-undo").addEventListener("click", () => api("/api/undo", {}));
   $("#btn-redo").addEventListener("click", () => api("/api/redo", {}));
