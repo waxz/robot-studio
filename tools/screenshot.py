@@ -9,6 +9,7 @@ Software WebGL (SwiftShader) works without a display; the 3D view shows a "softw
 from __future__ import annotations
 
 import argparse
+import json
 import socket
 import sys
 import time
@@ -48,6 +49,8 @@ def main() -> int:
     ap.add_argument("--wait", type=float, default=6.0, help="seconds for the 3D view to load")
     ap.add_argument("--play", type=float, default=0.0, help="run the physics this many seconds first")
     ap.add_argument("--limp", action="store_true", help="with --play: joints not held")
+    ap.add_argument("--edit", action="append", default=[], help="a project edit as JSON (studio/editing.py), in order")
+    ap.add_argument("--element", help="element to select (robot, prop, generated shape)")
     args = ap.parse_args()
 
     path = Path(args.project).expanduser()
@@ -70,7 +73,7 @@ def main() -> int:
             page = browser.new_page(viewport={"width": width, "height": height})
             errors: list[str] = []
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("pageerror", lambda e: errors.append(f"{e}\n{getattr(e, 'stack', '')}"))
             page.goto(web.url)
             t0 = time.time()
             while not app.server.get_clients():
@@ -81,6 +84,10 @@ def main() -> int:
             client = next(iter(app.server.get_clients().values()))
             client.camera.position = tuple(float(v) for v in args.camera.split(","))
             client.camera.look_at = tuple(float(v) for v in args.look_at.split(","))
+            for e in args.edit:
+                app.edit(json.loads(e))
+            if args.element:
+                app.select(("robot", args.element))
             for move in args.move:
                 target, value = move.split("=")
                 element, joint = target.split("/", 1)

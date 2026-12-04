@@ -32,6 +32,8 @@ SCENE:
     planes: list of {"element": id, "pos": [3], "quat": [4]}                        infinite ground planes
     poses: POSES
     elements: {id: {"type", "mass", "source_mass", "root_body", "joints": [JOINT], "nq", "nv", "nu", ...}}
+              props and generators: {"type": "prop"|"generator", "mass" (dynamic bodies only), "bodies": [int],
+              "root_body", "dynamic", "joints": []}; each primitive is a body of its own
     total_mass: float
     warnings: list of {"element": id or None, "message": str}
     capabilities: {"collision": bool, "physics": bool, "note": str}

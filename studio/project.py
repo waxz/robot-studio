@@ -1,7 +1,6 @@
-"""Project file (`project.yaml`, docs/design.md section 5). M1 subset: robots and a ground plane.
-
-Props, generators, constraints and the per-simulator physics panels arrive in M2/M3; the fields are already here so
-files written now stay valid.
+"""Project file (`project.yaml`, docs/design.md section 5): robots, a ground plane, props (primitive shapes, static
+or dynamic), generated shapes (stairs, ramp, wall), and physics settings per simulator. Constraints arrive with M3;
+the field is already here so files written now stay valid.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from studio.config import SimulatorName
+from studio.workers.shapes import GENERATOR_DEFAULTS  # numpy only: shared with the workers
 
 SCHEMA_VERSION = 1
 Vec3 = tuple[float, float, float]
@@ -42,7 +42,53 @@ class GroundElement(_Strict):
     shape: Literal["plane"] = "plane"
 
 
-Element = Annotated[Union[RobotElement, GroundElement], Field(discriminator="type")]
+class PropElement(_Strict):
+    """A primitive shape. size: box = full extents (x, y, z); sphere = (radius, -, -); cylinder and capsule =
+    (radius, length, -), along z. Static props are fixed in place; dynamic ones fall and collide."""
+    id: str
+    type: Literal["prop"] = "prop"
+    shape: Literal["box", "sphere", "cylinder", "capsule"] = "box"
+    size: Vec3 = (0.3, 0.3, 0.3)
+    pose: Pose = Field(default_factory=Pose)
+    dynamic: bool = False
+    mass: float = Field(1.0, gt=0)
+    color: Vec3 = (0.62, 0.64, 0.68)
+    friction: float = Field(0.8, ge=0)
+
+
+class GeneratorElement(_Strict):
+    """A shape made of boxes from a few numbers (GENERATOR_DEFAULTS); always static. The origin is at the start of the
+    shape, on the ground: stairs climb along +x, a ramp rises along +x, a wall runs along +x."""
+    id: str
+    type: Literal["generator"] = "generator"
+    kind: Literal["stairs", "ramp", "wall"] = "stairs"
+    params: dict[str, float] = Field(default_factory=dict)
+    pose: Pose = Field(default_factory=Pose)
+    color: Vec3 = (0.72, 0.70, 0.66)
+    friction: float = Field(0.8, ge=0)
+
+    def resolved(self) -> dict[str, float]:
+        return {**GENERATOR_DEFAULTS[self.kind], **self.params}
+
+
+Element = Annotated[Union[RobotElement, GroundElement, PropElement, GeneratorElement], Field(discriminator="type")]
+
+
+class MujocoPhysics(_Strict):
+    timestep: float = Field(0.002, gt=0, le=0.05)
+    integrator: Literal["Euler", "RK4", "implicit", "implicitfast"] = "implicitfast"
+    gravity: Vec3 = (0.0, 0.0, -9.81)
+
+
+class IsaacPhysics(_Strict):
+    dt: float = Field(0.005, gt=0, le=0.05)
+    gravity: Vec3 = (0.0, 0.0, -9.81)
+
+
+class Physics(_Strict):
+    """Physics settings per simulator, in its own terms; only the active simulator's are used (design D5)."""
+    mujoco: MujocoPhysics = Field(default_factory=MujocoPhysics)
+    isaac: IsaacPhysics = Field(default_factory=IsaacPhysics)
 
 
 class Light(_Strict):
@@ -61,7 +107,7 @@ class Project(_Strict):
     name: str
     simulator: SimulatorName = "mujoco"
     visual: Visual = Field(default_factory=Visual)
-    physics: dict[SimulatorName, dict[str, Any]] = Field(default_factory=dict)  # per simulator, native terms (M2)
+    physics: Physics = Field(default_factory=Physics)
     elements: list[Element] = Field(default_factory=list)
     constraints: list[dict[str, Any]] = Field(default_factory=list)  # M3
 

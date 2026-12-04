@@ -30,6 +30,7 @@ import mujoco  # noqa: E402
 import numpy as np  # noqa: E402
 
 from studio.workers.base import ContactLimits, SimWorker, serve  # noqa: E402
+from studio.workers.shapes import expand  # noqa: E402
 
 JOINT_TYPES = {int(mujoco.mjtJoint.mjJNT_FREE): "free", int(mujoco.mjtJoint.mjJNT_BALL): "ball",
                int(mujoco.mjtJoint.mjJNT_SLIDE): "slide", int(mujoco.mjtJoint.mjJNT_HINGE): "hinge"}
@@ -120,6 +121,20 @@ def _glb_key(m: mujoco.MjModel, geom_ids: list[int]) -> bytes:
     return h.digest()
 
 
+GEOM_TYPES = {"box": mujoco.mjtGeom.mjGEOM_BOX, "sphere": mujoco.mjtGeom.mjGEOM_SPHERE,
+              "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER, "capsule": mujoco.mjtGeom.mjGEOM_CAPSULE}
+
+
+def _mj_size(shape: dict) -> list[float]:
+    """Project sizes (box full extents; radius, length) to MuJoCo's (half extents; radius, half length)."""
+    s = shape["size"]
+    if shape["type"] == "box":
+        return [s[0] / 2, s[1] / 2, s[2] / 2]
+    if shape["type"] == "sphere":
+        return [s[0], 0, 0]
+    return [s[0], s[1] / 2, 0]
+
+
 def _mesh_glb(m: mujoco.MjModel, geom_ids: list[int]) -> bytes:
     """GLB of geoms merged in their body frame (all share one texture, see group_geoms_by_visual_compat)."""
     key = _glb_key(m, geom_ids)
@@ -161,10 +176,15 @@ class MujocoWorker(SimWorker, ContactLimits):
             world.option.timestep = float(opts["timestep"])
         if "gravity" in opts:
             world.option.gravity = opts["gravity"]
+        if "integrator" in opts:
+            world.option.integrator = {"Euler": mujoco.mjtIntegrator.mjINT_EULER, "RK4": mujoco.mjtIntegrator.mjINT_RK4,
+                                       "implicit": mujoco.mjtIntegrator.mjINT_IMPLICIT,
+                                       "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST}[opts["integrator"]]
 
         warnings: list[dict] = []
         sources: dict[str, float] = {}  # element id -> reference mass
         robots = [e for e in project["elements"] if e["type"] == "robot"]
+        self.robot_ids = {e["id"] for e in robots}
         for el in project["elements"]:
             if el["type"] == "ground":
                 world.worldbody.add_geom(name=el["id"], type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
@@ -176,6 +196,14 @@ class MujocoWorker(SimWorker, ContactLimits):
                 frame = world.worldbody.add_frame(pos=pose.get("pos", [0, 0, 0]),
                                                   quat=rpy_deg_to_quat(pose.get("rpy_deg", [0, 0, 0])))
                 world.attach(spec, prefix=f"{el['id']}/", frame=frame)
+            elif el["type"] in ("prop", "generator"):
+                for shape in expand(el):  # static: a body without joints (selectable); dynamic: a free body
+                    body = world.worldbody.add_body(name=shape["name"], pos=shape["pos"], quat=shape["quat"])
+                    if shape["dynamic"]:
+                        body.add_freejoint()
+                    mass = {"mass": shape["mass"]} if shape["dynamic"] else {"density": 0.0}  # static: no mass
+                    body.add_geom(type=GEOM_TYPES[shape["type"]], size=_mj_size(shape), rgba=shape["rgba"],
+                                  friction=[shape["friction"], 0.005, 0.0001], **mass)
             else:
                 warnings.append({"element": el["id"], "message": f"type '{el['type']}' is not supported yet"})
 
@@ -235,6 +263,13 @@ class MujocoWorker(SimWorker, ContactLimits):
         for el in project["elements"]:
             if el["type"] == "ground":
                 elements[el["id"]] = {"type": "ground"}
+                continue
+            if el["type"] in ("prop", "generator"):
+                mine = [b for b in range(1, m.nbody) if bodies[b]["element"] == el["id"]]
+                moving = [b for b in mine if m.body_jntnum[b]]  # static shapes are fixed: their mass means nothing
+                elements[el["id"]] = {"type": el["type"], "mass": float(sum(m.body_mass[b] for b in moving)),
+                                      "bodies": mine, "root_body": mine[0] if mine else 0,
+                                      "dynamic": bool(el.get("dynamic")), "joints": []}
                 continue
             if el["type"] != "robot":
                 continue
@@ -381,7 +416,7 @@ class MujocoWorker(SimWorker, ContactLimits):
         bodies, shapes, roots = [], [], {}
         for b in range(1, m.nbody):
             element = self._element_of(m.body(b).name)
-            if element is None:
+            if element is None or element not in self.robot_ids:  # robots only: props are not checked
                 continue
             r = d.ximat[b].reshape(3, 3)
             bodies.append({"index": b, "name": m.body(b).name, "element": element, "group": int(m.body_weldid[b]),

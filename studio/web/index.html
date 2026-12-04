@@ -37,6 +37,7 @@
     </div>
     <nav class="tabs">
       <button data-tab="explore" class="tab active">Explore</button>
+      <button data-tab="project" class="tab">Project <span id="tab-dirty" class="count"></span></button>
       <button data-tab="checks" class="tab">Checks <span id="tab-issues" class="count"></span></button>
       <button data-tab="scene" class="tab">Scene</button>
     </nav>
@@ -55,6 +56,44 @@
       </div>
       <div id="tree" class="tree"></div>
       <div id="details" class="details"></div>
+    </section>
+
+    <section id="tab-project" class="tabpane">
+      <div class="card">
+        <div class="card-title">File <span id="file-state" class="hint"></span></div>
+        <div class="file-row">
+          <button id="btn-undo" class="btn small" title="undo the last edit (Ctrl+Z)">↶ Undo</button>
+          <button id="btn-redo" class="btn small" title="redo (Ctrl+Shift+Z)">↷ Redo</button>
+          <span style="flex:1"></span>
+          <button id="btn-save" class="btn small primary" title="write the project file (Ctrl+S)">Save</button>
+          <button id="btn-saveas" class="btn small" title="save to another file">Save as…</button>
+          <button id="btn-open" class="btn small" title="open another project file">Open…</button>
+        </div>
+        <div id="file-path-row" class="file-row hidden">
+          <input id="file-path" class="text" type="text" placeholder="path to project.yaml or its folder" spellcheck="false">
+          <button id="file-go" class="btn small primary">OK</button>
+          <button id="file-cancel" class="btn small ghost">Cancel</button>
+        </div>
+        <div class="form">
+          <label>name</label><input id="proj-name" class="text" type="text">
+          <label>simulator</label><span id="proj-sim" class="seg small"><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Add</div>
+        <div id="add-grid" class="add-grid"></div>
+        <div id="add-robot-row" class="file-row hidden">
+          <input id="robot-asset" class="text" type="text" placeholder="URDF, MJCF or USD path (relative to the project folder)" spellcheck="false">
+          <button id="robot-go" class="btn small primary">Add</button>
+          <button id="robot-cancel" class="btn small ghost">Cancel</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Elements <span class="hint">click to edit · select in the 3D view to move</span></div>
+        <div id="el-list" class="el-list"></div>
+      </div>
+      <div id="el-form" class="card"></div>
+      <div id="physics-form" class="card"></div>
     </section>
 
     <section id="tab-checks" class="tabpane">
@@ -89,6 +128,7 @@
         <label class="switch"><input type="checkbox" data-flag="joint_axes"><span></span>Joint axes (all joints: axis and positive direction)</label>
         <label class="switch"><input type="checkbox" data-flag="ring"><span></span>Drag ring on the selected joint</label>
         <label class="switch"><input type="checkbox" data-flag="check"><span></span>Collision check on joint moves</label>
+        <label class="switch"><input type="checkbox" data-flag="move"><span></span>Move handle on the selected element</label>
         <div id="capability-note" class="hint"></div>
       </div>
       <div class="card">

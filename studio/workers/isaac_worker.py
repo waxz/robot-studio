@@ -42,6 +42,7 @@ import numpy as np  # noqa: E402
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
 
 from studio.workers.base import ContactLimits, SimWorker, serve  # noqa: E402
+from studio.workers.shapes import expand  # noqa: E402
 from studio.workers.urdf_packages import referenced_packages, resolve_uri  # noqa: E402
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser() / "robot_studio" / "isaac"
@@ -288,6 +289,22 @@ def _glb(mesh, look: Look) -> bytes:
     return buf.getvalue()
 
 
+def shape_mesh(shape: dict):
+    """A primitive as a trimesh mesh in its own frame (sizes as in studio.workers.shapes)."""
+    import trimesh
+
+    kind, size = shape["type"], shape["size"]
+    if kind == "box":
+        return trimesh.creation.box(extents=size)
+    if kind == "sphere":
+        return trimesh.creation.icosphere(subdivisions=3, radius=size[0])
+    if kind == "cylinder":
+        return trimesh.creation.cylinder(radius=size[0], height=size[1], sections=48)
+    if kind == "capsule":
+        return trimesh.creation.capsule(height=size[1], radius=size[0], count=[48, 24])
+    raise ValueError(f"unknown shape type '{kind}'")
+
+
 class Robot:
     """One robot element: its USD bodies, joints and geometry; forward kinematics from the joint frames."""
 
@@ -440,6 +457,42 @@ class Robot:
         return out
 
 
+def add_shape_prim(stage, path: str, shape: dict, t: np.ndarray, body: str | None) -> Usd.Prim:
+    """A prop or generated shape as a USD gprim with a collider and a friction material. body: None (a static
+    collider), "kinematic" or "dynamic" (a rigid body with the shape's mass)."""
+    from pxr import PhysxSchema
+
+    size = shape["size"]
+    kind = shape["type"]
+    if kind == "box":
+        g = UsdGeom.Cube.Define(stage, path)
+        g.CreateSizeAttr(1.0)
+    elif kind == "sphere":
+        g = UsdGeom.Sphere.Define(stage, path)
+        g.CreateRadiusAttr(float(size[0]))
+    else:
+        g = UsdGeom.Cylinder.Define(stage, path) if kind == "cylinder" else UsdGeom.Capsule.Define(stage, path)
+        g.CreateRadiusAttr(float(size[0]))
+        g.CreateHeightAttr(float(size[1]))
+        g.CreateAxisAttr("Z")
+    g.AddTransformOp().Set(Gf.Matrix4d(t.T.tolist()))
+    if kind == "box":
+        g.AddScaleOp().Set(Gf.Vec3f(*[float(x) for x in size]))
+    prim = g.GetPrim()
+    UsdPhysics.CollisionAPI.Apply(prim)
+    mat = UsdShade.Material.Define(stage, path + "_material")
+    pm = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+    pm.CreateStaticFrictionAttr(float(shape["friction"]))
+    pm.CreateDynamicFrictionAttr(float(shape["friction"]))
+    UsdShade.MaterialBindingAPI.Apply(prim).Bind(mat, UsdShade.Tokens.weakerThanDescendants, "physics")
+    if body is not None:
+        UsdPhysics.RigidBodyAPI.Apply(prim).CreateKinematicEnabledAttr(body == "kinematic")
+        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(float(shape["mass"]))
+        PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr(0.0)
+        PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateSleepThresholdAttr(0.0)
+    return prim
+
+
 class PhysxContacts:
     """A PhysX copy of the scene for contact queries: every robot link is a kinematic body (joints off), moved by
     kinematic targets; the floor is a static plane. Contact reports come per pair of collision shapes and only as
@@ -447,7 +500,7 @@ class PhysxContacts:
     Learned on ANYmal D: teleporting kinematic bodies (set_transforms) stops producing contact events after the first
     move, kinematic targets do not; a target is reached during the step, so each query runs two steps."""
 
-    def __init__(self, robots: dict, scene_index: dict, ground: bool):
+    def __init__(self, robots: dict, scene_index: dict, ground: bool, shapes: list | None = None):
         import omni.physics.tensors as tensors
         import omni.physx
         import omni.usd
@@ -490,6 +543,12 @@ class PhysxContacts:
                 if p.IsA(UsdPhysics.Joint):
                     p.SetActive(False)
             patterns.append(f"{root}/**")
+        for sh in shapes or []:  # props and generated shapes: static colliders; dynamic props move kinematically here
+            path = f"/World/shapes/s{sh['index']}"
+            add_shape_prim(stage, path, sh["shape"], sh["T"], "kinematic" if sh["shape"]["dynamic"] else None)
+            self.path_index[path] = sh["index"]
+            if sh["shape"]["dynamic"]:
+                patterns.append(path)
         if ground:
             plane = UsdGeom.Plane.Define(stage, "/World/ground")
             plane.CreateAxisAttr("Z")
@@ -549,7 +608,7 @@ class PhysxDynamics:
     step the link poses are not read one by one: the joint values and the root pose are, and the studio's forward
     kinematics (the same USD joint frames) gives the rest."""
 
-    def __init__(self, robots: dict, ground: bool, gravity: float, dt: float):
+    def __init__(self, robots: dict, ground: bool, gravity: float, dt: float, shapes: list | None = None):
         import omni.physics.tensors as tensors
         import omni.physx
         import omni.usd
@@ -606,6 +665,10 @@ class PhysxDynamics:
             if articulation is None:
                 raise RuntimeError(f"{eid}: no articulation root in {robot.entry}")
             self.items.append((eid, robot, articulation))
+        self.shapes = [sh for sh in shapes or []]
+        for sh in self.shapes:
+            add_shape_prim(stage, f"/World/shapes/s{sh['index']}", sh["shape"], sh["T"],
+                           "dynamic" if sh["shape"]["dynamic"] else None)
         if ground:
             plane = UsdGeom.Plane.Define(stage, "/World/ground")
             plane.CreateAxisAttr("Z")
@@ -616,6 +679,12 @@ class PhysxDynamics:
         self.physx.update_simulation(dt, 0.0)  # PhysX parses the stage on the first update; views need it
         self.t = 0.0
         self.view = tensors.create_simulation_view("numpy", ctx.get_stage_id())
+        self.moving = [sh for sh in self.shapes if sh["shape"]["dynamic"]]
+        self.shape_view = (self.view.create_rigid_body_view([f"/World/shapes/s{sh['index']}" for sh in self.moving])
+                           if self.moving else None)
+        if self.shape_view is not None:  # the view's order, by path
+            order = {p: k for k, p in enumerate(self.shape_view.prim_paths)}
+            self.moving.sort(key=lambda sh: order[f"/World/shapes/s{sh['index']}"])
         self.arts = []
         for eid, robot, path in self.items:
             av = self.view.create_articulation_view(path)
@@ -668,6 +737,13 @@ class PhysxDynamics:
                                                 for k in range(h.num_contact_data)]
         self.contacts = [p for pts in self._contact_state.values() for p in pts][:200]
         ok = True
+        if self.shape_view is not None:  # dynamic props: their poses
+            tf = np.asarray(self.shape_view.get_transforms())
+            if not np.all(np.isfinite(tf)):
+                ok = False
+            else:
+                for sh, row in zip(self.moving, tf):
+                    sh["T"] = _tf(row[:3], (row[6], row[3], row[4], row[5]))
         for a in self.arts:  # back into the robot: joint values and root pose; forward kinematics does the rest
             q = np.asarray(a["view"].get_dof_positions())[0]
             lt = np.asarray(a["view"].get_link_transforms())[0]
@@ -699,6 +775,7 @@ class IsaacWorker(SimWorker, ContactLimits):
         self.robots: dict[str, Robot] = {}
         self.scene_bodies: list[tuple[str | None, int]] = []  # scene body index -> (element, robot body index)
         self.highlight: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self.shapes: list[dict] = []  # props and generated shapes: {"index": scene body, "shape", "T", "T0"}
 
     def version(self) -> str:
         try:
@@ -709,17 +786,47 @@ class IsaacWorker(SimWorker, ContactLimits):
 
     def build(self, project: dict) -> dict:
         warnings: list[dict] = []
+        ph = (project.get("physics") or {}).get("isaac") or {}
+        self.DT = float(ph.get("dt", IsaacWorker.DT))
+        self.gravity = -float((ph.get("gravity") or [0.0, 0.0, -9.81])[2])  # PhysX scene: magnitude along -z
         self.robots.clear()
         self.highlight.clear()
         bodies = [{"name": "world", "element": None, "parent": 0, "mass": 0.0, "subtree_mass": 0.0, "joints": [],
                    "com": [0, 0, 0], "inertia": [0, 0, 0]}]
         self.scene_bodies = [(None, -1)]
+        self.shapes = []
         meshes, planes, elements = [], [], {}
         for el in project["elements"]:
             eid = el["id"]
             if el["type"] == "ground":
                 planes.append({"element": eid, "pos": [0, 0, 0], "quat": [1, 0, 0, 0]})
                 elements[eid] = {"type": "ground"}
+                continue
+            if el["type"] in ("prop", "generator"):
+                mine = []
+                for shape in expand(el):  # each primitive is a scene body of its own, parented to the world
+                    k = len(bodies)
+                    mesh = shape_mesh(shape)
+                    dyn = shape["dynamic"]
+                    inertia = [0.0, 0.0, 0.0]
+                    if dyn:
+                        solid = mesh.copy()
+                        solid.density = shape["mass"] / solid.volume
+                        inertia = np.linalg.eigvalsh(solid.moment_inertia).tolist()
+                    bodies.append({"name": shape["name"], "element": eid, "parent": 0,
+                                   "mass": shape["mass"] if dyn else 0.0, "subtree_mass": 0.0, "com": [0, 0, 0],
+                                   "inertia": inertia, "group": k, "joints": []})
+                    self.scene_bodies.append((eid, -1))
+                    t = _tf(shape["pos"], shape["quat"])
+                    self.shapes.append({"index": k, "shape": shape, "T": t, "T0": t.copy()})
+                    look = Look(rgba=shape["rgba"])
+                    meshes.append({"body": k, "kind": "collision", "glb": _glb(mesh, look)})
+                    meshes.append({"body": k, "kind": "visual", "glb": _glb(mesh, look)})
+                    self.highlight[k] = (np.asarray(mesh.vertices), np.asarray(mesh.faces))
+                    mine.append(k)
+                elements[eid] = {"type": el["type"], "bodies": mine, "root_body": mine[0] if mine else 0,
+                                 "mass": float(sum(bodies[k]["mass"] for k in mine)),
+                                 "dynamic": bool(el.get("dynamic")), "joints": []}
                 continue
             if el["type"] != "robot":
                 warnings.append({"element": eid, "message": f"type '{el['type']}' is not supported yet"})
@@ -790,9 +897,9 @@ class IsaacWorker(SimWorker, ContactLimits):
         self.body_names = [b["name"] for b in bodies]
         self.physx, self.dyn, self.allowed = None, None, {}
         self._ground = bool(planes)
-        self._index = {sb: k for k, sb in enumerate(self.scene_bodies) if sb[0] is not None}
+        self._index = {sb: k for k, sb in enumerate(self.scene_bodies) if sb[0] in self.robots}
         if APP is not None:
-            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground)
+            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground, shapes=self.shapes)
             self.allowed = self._initial_overlaps()
             note = "PhysX: contacts (a kinematic copy of the scene) and physics (the articulations)"
         else:
@@ -809,13 +916,18 @@ class IsaacWorker(SimWorker, ContactLimits):
         """The contact checks need the kinematic copy: rebuild it if the dynamic scene replaced it."""
         if self.dyn is not None:
             self.dyn = None
-            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground)
+            self.physx = PhysxContacts(self.robots, self._index, ground=self._ground, shapes=self.shapes)
 
     def _contacts(self) -> dict[tuple[int, int], float]:
         self._kinematic_scene()
+        return self.physx.query(self._world())
+
+    def _world(self) -> dict[int, np.ndarray]:
+        """Scene body index -> 4x4 world pose, for robots and shapes."""
         world = {eid: r.fk() for eid, r in self.robots.items()}
-        poses = {k: world[eid][i] for k, (eid, i) in enumerate(self.scene_bodies) if eid is not None}
-        return self.physx.query(poses)
+        poses = {k: world[eid][i] for k, (eid, i) in enumerate(self.scene_bodies) if eid in world}
+        poses.update({sh["index"]: sh["T"] for sh in self.shapes})
+        return poses
 
     def _joint(self, element: str, name: str) -> dict:
         return next(j for j in self.robots[element].joints if j["name"] == name)
@@ -837,14 +949,11 @@ class IsaacWorker(SimWorker, ContactLimits):
         return self.scene_bodies[b][0]
 
     def _poses(self) -> dict:
-        world = {eid: r.fk() for eid, r in self.robots.items()}
+        world = self._world()
         pos = np.zeros((len(self.scene_bodies), 3), np.float32)
         quat = np.zeros((len(self.scene_bodies), 4), np.float32)
         quat[:, 0] = 1
-        for k, (eid, i) in enumerate(self.scene_bodies):
-            if eid is None:
-                continue
-            t = world[eid][i]
+        for k, t in world.items():
             pos[k] = t[:3, 3]
             quat[k] = _mat_quat(t[:3, :3] / np.cbrt(np.linalg.det(t[:3, :3])))
         return {"pos": pos, "quat": quat}
@@ -866,6 +975,8 @@ class IsaacWorker(SimWorker, ContactLimits):
             for j in r.joints:
                 j["value"] = r.q0[j["name"]]
             r.place = r.place0.copy()
+        for sh in self.shapes:
+            sh["T"] = sh["T0"].copy()
         if self.dyn is not None:
             self._kinematic_scene()
         return self._poses()
@@ -884,7 +995,7 @@ class IsaacWorker(SimWorker, ContactLimits):
         if APP is None:
             raise NotImplementedError("physics needs Isaac Sim: set accept_eula = true under [simulators.isaac]")
         if self.dyn is None:  # from the current pose, at rest
-            self.dyn = PhysxDynamics(self.robots, self._ground, self.gravity, self.DT)
+            self.dyn = PhysxDynamics(self.robots, self._ground, self.gravity, self.DT, shapes=self.shapes)
         self.dyn.set_targets(targets)
         ok = self.dyn.step(n, hold)
         if not ok:
@@ -928,6 +1039,9 @@ class IsaacWorker(SimWorker, ContactLimits):
     def body_mesh(self, body: int) -> dict:
         """The rigid part the body belongs to (bodies joined by fixed joints), in the body's frame."""
         eid, i = self.scene_bodies[body]
+        if eid is not None and eid not in self.robots:  # a shape: its own mesh
+            v, f = self.highlight.get(body, (np.zeros((0, 3)), np.zeros((0, 3), int)))
+            return {"vertices": np.asarray(v, np.float32), "faces": np.asarray(f, np.int32)}
         if eid is None:
             return {"vertices": np.zeros((0, 3), np.float32), "faces": np.zeros((0, 3), np.int32)}
         robot = self.robots[eid]

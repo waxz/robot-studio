@@ -35,5 +35,12 @@ worker with the interpreter set in `studio.toml`. The panel shows the compiled m
 warnings, joint sliders (kinematics only) and the body tree. "Reload project" re-reads the file after you edit it.
 Worker log: `~/.cache/robot_studio/workers/mujoco.log`.
 
+## Edit a project (M2)
+
+The Project tab edits the project file: add boxes, spheres, cylinders, capsules, stairs, ramps, walls, robots and a
+ground; change an element's pose, size, mass, colour and friction, or a generator's numbers; set the physics for the
+active simulator; switch simulator. Drag the handle on a selected element in the 3D view to move it. Undo and redo
+(Ctrl+Z, Ctrl+Shift+Z), Save (Ctrl+S), Save as, Open. Every edit rebuilds the scene; the file changes only on save.
+
 Screenshot without a display (needs the `visual` extra and `python -m playwright install chromium`):
 `~/.venv-studio/bin/python tools/screenshot.py examples/anymal_d /tmp/anymal.png`

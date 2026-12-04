@@ -19,7 +19,9 @@ import numpy as np
 import viser
 
 from studio.config import AppConfig
-from studio.project import Project, load_project, worker_payload
+from studio.editing import apply_edit, quat_to_rpy_deg
+from studio.project import Project, load_project, save_project, worker_payload
+from studio.workers.shapes import GENERATOR_DEFAULTS, rpy_quat
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
@@ -147,7 +149,12 @@ class StudioApp:
         self.mirror: dict = {}
         self.isolate = False
         self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
-                        "joint_axes": False}
+                        "joint_axes": False, "move": True}
+        # editing: the project is the truth; every edit makes a new Project and rebuilds the scene
+        self.undo_stack: list[Project] = []
+        self.redo_stack: list[Project] = []
+        self.dirty = False
+        self._gizmo = None
         # physics: gravity on/off and magnitude; hold = PD on the joints towards their targets
         self.sim = {"playing": False, "time": 0.0, "gravity": True, "g": 9.81, "hold": True, "kp": 300.0,
                     "kd": 8.0, "realtime": 1.0}
@@ -236,11 +243,15 @@ class StudioApp:
                        "tolerance": 0.025} if robots else {}
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
+        gz = float((self.scene.get("physics") or {}).get("gravity", [0, 0, -self.sim["g"]])[2])
+        if gz:
+            self.sim["g"] = abs(gz)
         self._targets = {}
         self._draw(self.scene)
         if self.can_simulate:
             self._apply_gravity()
         self._draw_joint_axes()
+        self._gizmo = None
         self.emit("state")
 
     def reload(self) -> None:
@@ -252,6 +263,136 @@ class StudioApp:
                 self.emit("state")
                 return
         self.load()
+
+    # ---- editing -------------------------------------------------------------------------------------------------
+    def edit(self, edit: dict) -> None:
+        """One edit (studio/editing.py): validated, put on the undo stack, then the scene is rebuilt."""
+        new = apply_edit(self.project, edit)
+        focus = edit.get("id")
+        if edit.get("action") == "add":
+            focus = new.elements[-1].id
+        elif edit.get("action") == "update" and "id" in (edit.get("changes") or {}):
+            focus = edit["changes"]["id"]
+        elif edit.get("action") == "duplicate":
+            old = {e.id for e in self.project.elements}
+            focus = next((e.id for e in new.elements if e.id not in old), None)
+        elif edit.get("action") == "remove":
+            focus = None
+        self._commit(new, focus)
+
+    def _commit(self, new: Project, focus: str | None = None) -> None:
+        self.undo_stack.append(self.project)
+        del self.undo_stack[:-100]
+        self.redo_stack.clear()
+        self._switch(new, focus)
+
+    def _switch(self, new: Project, focus: str | None) -> None:
+        self.project = new
+        self.dirty = True
+        self.load()
+        if focus and self.scene and focus in self.scene["elements"] and self.scene["elements"][focus]["type"] != "ground":
+            self.select(("robot", focus))
+
+    def undo(self) -> None:
+        if self.undo_stack:
+            self.redo_stack.append(self.project)
+            self._switch(self.undo_stack.pop(), self.sel[1] if self.sel and self.sel[0] == "robot" else None)
+
+    def redo(self) -> None:
+        if self.redo_stack:
+            self.undo_stack.append(self.project)
+            self._switch(self.redo_stack.pop(), self.sel[1] if self.sel and self.sel[0] == "robot" else None)
+
+    def save(self, path: str | None = None) -> Path:
+        """Write the project file; to another path, robot assets given relative to the old folder are rewritten
+        relative to the new one."""
+        target = Path(path).expanduser().resolve() if path else self.project_path
+        if target is None:
+            raise ValueError("no file yet: give a path to save to")
+        if target.is_dir() or target.suffix.lower() not in (".yaml", ".yml"):
+            target = target / "project.yaml"
+        project = self.project
+        old_dir, new_dir = self._project_dir() or Path.cwd(), target.parent
+        if new_dir != old_dir:
+            import os
+
+            els = []
+            for e in project.elements:
+                if e.type == "robot" and not Path(e.asset).expanduser().is_absolute():
+                    absolute = (old_dir / Path(e.asset).expanduser()).resolve()
+                    e = e.model_copy(update={"asset": os.path.relpath(absolute, new_dir)})
+                els.append(e)
+            project = project.model_copy(update={"elements": els})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        save_project(project, target)
+        self.project, self.project_path, self.dirty = project, target, False
+        self.emit("state")
+        return target
+
+    def open(self, path: str) -> None:
+        p = Path(path).expanduser().resolve()
+        p = p / "project.yaml" if p.is_dir() else p
+        project = load_project(p)  # raises: a file that does not read leaves the current project as it is
+        self.project, self.project_path, self.dirty = project, p, False
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.load()
+
+    def element_bodies(self, eid: str) -> list[int]:
+        return [k for k, b in enumerate(self.scene["bodies"]) if b["element"] == eid] if self.scene else []
+
+    def _element_pose(self, eid: str):
+        el = next((e for e in self.project.elements if e.id == eid), None)
+        pose = getattr(el, "pose", None)
+        if pose is None:
+            return None
+        return np.asarray(pose.pos, float), np.asarray(rpy_quat(pose.rpy_deg), float)
+
+    def _place_gizmo(self) -> None:
+        """A move handle on the selected element (robot base, prop, generated shape); its pose goes into the project
+        when released. While dragging, the element's parts follow it (drawn only; the scene rebuilds on release)."""
+        if self._gizmo is not None:
+            self._gizmo.remove()
+            self._gizmo = None
+        if (not self.display.get("move") or self.sim["playing"] or not self.scene or not self.sel
+                or self.sel[0] != "robot"):
+            return
+        eid = self.sel[1]
+        start = self._element_pose(eid)
+        if start is None:
+            return
+        p0, q0 = start
+        t0 = np.eye(4)
+        t0[:3, :3], t0[:3, 3] = _quat_mat(q0), p0
+        bodies = self.element_bodies(eid)
+        b0 = {}
+        for i in bodies:
+            t = np.eye(4)
+            t[:3, :3], t[:3, 3] = _quat_mat(self.poses["quat"][i]), self.poses["pos"][i]
+            b0[i] = t
+        g = self.server.scene.add_transform_controls("/gizmo", scale=0.5, position=tuple(p0), wxyz=tuple(q0),
+                                                     depth_test=False, line_width=3.0)
+
+        @g.on_update
+        def _(ev):  # threadpool callbacks may come out of order: nothing after the release, nothing for an old handle
+            if self._gizmo is not g:
+                return
+            if getattr(ev, "phase", None) == "end":  # released: the pose goes into the project
+                self._gizmo = None
+                pos = [round(float(v), 4) for v in g.position]
+                self.edit({"action": "update", "id": eid,
+                           "changes": {"pose": {"pos": pos, "rpy_deg": quat_to_rpy_deg(g.wxyz)}}})
+                return
+            t = np.eye(4)
+            t[:3, :3], t[:3, 3] = _quat_mat(g.wxyz), np.asarray(g.position, float)
+            delta = t @ np.linalg.inv(t0)
+            with self.server.atomic():
+                for i, tb in b0.items():
+                    w = delta @ tb
+                    self.frames[i].position = tuple(w[:3, 3])
+                    self.frames[i].wxyz = tuple(_mat_quat(w[:3, :3]))
+
+        self._gizmo = g
 
     def _project_dir(self) -> Path | None:
         return self.project_path.parent if self.project_path else None
@@ -349,6 +490,7 @@ class StudioApp:
         self._highlight()
         self._make_ring()
         self._draw_joint_axes()
+        self._place_gizmo()
         self.emit("display", display=self.display, isolate=self.isolate)
 
     def set_isolate(self, on: bool) -> None:
@@ -358,7 +500,12 @@ class StudioApp:
 
     # ---- selection -------------------------------------------------------------------------------------------------
     def select(self, sel: tuple | None) -> None:
+        if sel and sel[0] == "link" and self.scene:  # a part of a prop or generated shape: the whole element
+            eid = self.scene["bodies"][sel[1]]["element"]
+            if eid is not None and self.scene["elements"].get(eid, {}).get("type") in ("prop", "generator"):
+                sel = ("robot", eid)
         self.sel = sel
+        self._place_gizmo()
         if self.isolate:
             self._apply_visibility()
         self._highlight()
@@ -418,6 +565,15 @@ class StudioApp:
         self._highlight_nodes = []
         for f in self.frames.values():
             f.show_axes = self.display["frames"]
+        if self.sel and self.sel[0] == "robot" and self.scene["elements"].get(self.sel[1], {}).get("type") != "robot":
+            for k in self.element_bodies(self.sel[1]):  # a prop or a generated shape: all of it
+                mesh = self._body_mesh(k)
+                if len(mesh["faces"]):
+                    h = self.server.scene.add_mesh_simple(
+                        f"{_node(self.scene['bodies'][k]['name'])}/highlight", mesh["vertices"], mesh["faces"],
+                        color=HIGHLIGHT, opacity=0.55, scale=1.01, cast_shadow=False, receive_shadow=False)
+                    self._highlight_nodes.append(h)
+            return
         body = self.sel_body
         if body is None or (self.sel and self.sel[0] == "robot"):
             return
@@ -673,6 +829,7 @@ class StudioApp:
         self._show_contacts([])
         self.last_limit = None
         self.sim["playing"] = True
+        self._place_gizmo()
         self._sim_thread = threading.Thread(target=self._loop, daemon=True)
         self._sim_thread.start()
         self.emit("sim", sim=self.sim)
@@ -682,6 +839,12 @@ class StudioApp:
         if self._sim_thread is not None and self._sim_thread is not threading.current_thread():
             self._sim_thread.join(timeout=5)
         self._sim_thread = None
+
+    def stop(self) -> None:
+        """Pause from the panel: the move handle comes back, the panel hears about it."""
+        self.pause()
+        self._place_gizmo()
+        self.emit("sim", sim=self.sim)
 
     def step_once(self) -> None:
         if not self.can_simulate:
@@ -710,7 +873,8 @@ class StudioApp:
     def state(self) -> dict:
         if self.scene is None:
             return _jsonable({"project": {"name": self.project.name, "simulator": self.project.simulator,
-                                          "path": str(self.project_path or "")}, "error": self.error})
+                                          "path": str(self.project_path or ""), **self._edit_state()},
+                              "error": self.error})
         sc = self.scene
         bodies = [{"index": i, "name": b["name"], "short": _short(b["name"]), "element": b["element"],
                    "parent": b["parent"], "mass": b["mass"], "subtree_mass": b["subtree_mass"],
@@ -723,18 +887,27 @@ class StudioApp:
                   for (e, n), j in self.joint_info.items()]
         elements = []
         for eid, e in sc["elements"].items():
+            if e["type"] in ("prop", "generator"):
+                elements.append({"id": eid, "type": e["type"], "mass": e["mass"], "root_body": e["root_body"],
+                                 "nbody": len(e["bodies"]), "njoint": 0, "tree": e["bodies"],
+                                 "dynamic": e.get("dynamic", False)})
+                continue
             if e["type"] != "robot":
                 continue
-            elements.append({"id": eid, "mass": e["mass"], "source_mass": e["source_mass"],
+            elements.append({"type": "robot", "id": eid, "mass": e["mass"], "source_mass": e["source_mass"],
                              "root_body": e["root_body"], "nbody": e["nbody"], "njoint": len(e["joints"]),
                              "nq": e["nq"], "nv": e["nv"], "nu": e["nu"], "looks": e.get("looks"),
                              "asset": e["asset"], "tree": [i for i, _ in body_tree(sc, eid)]})
         return _jsonable({
             "project": {"name": self.project.name, "simulator": sc["simulator"], "version": sc["version"],
-                        "path": str(self.project_path or "")},
+                        "path": str(self.project_path or ""), **self._edit_state()},
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
             "physics": sc.get("physics"),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})
+
+    def _edit_state(self) -> dict:
+        return {"dirty": self.dirty, "undo": len(self.undo_stack), "redo": len(self.redo_stack),
+                "doc": self.project.model_dump(mode="json"), "generator_defaults": GENERATOR_DEFAULTS}

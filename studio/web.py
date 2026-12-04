@@ -24,6 +24,10 @@ URL, so /viser/ works without changes to viser.
                                  "realtime"?}
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
+    POST /api/edit               one project edit (studio/editing.py): add, update, remove, duplicate, physics, project
+    POST /api/undo, /api/redo    step through the edits
+    POST /api/save               {"path"?}: the project file (another path = save as)
+    POST /api/open               {"path"}: another project file (or its folder)
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from studio.worker_client import WorkerError
 
@@ -241,8 +247,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if action == "play":
                     app.play()
                 elif action == "pause":
-                    app.pause()
-                    app.emit("sim", sim=app.sim)
+                    app.stop()
                 elif action == "step":
                     app.step_once()
                 settings = {k: v for k, v in data.items() if k != "action"}
@@ -255,8 +260,25 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/reload":
                 app.reload()
                 return self._json({"ok": True})
+            if path == "/api/edit":
+                app.edit(data)
+                return self._json({"ok": True, "error": app.error})
+            if path == "/api/undo":
+                app.undo()
+                return self._json({"ok": True})
+            if path == "/api/redo":
+                app.redo()
+                return self._json({"ok": True})
+            if path == "/api/save":
+                return self._json({"ok": True, "path": str(app.save(data.get("path") or None))})
+            if path == "/api/open":
+                app.open(data["path"])
+                return self._json({"ok": True})
             return self._json({"ok": False, "error": "unknown action"}, 404)
         except WorkerError as e:
             return self._json({"ok": False, "error": str(e), "detail": e.detail}, 500)
+        except ValidationError as e:  # an edit that would make an invalid project: say which field
+            msg = "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors()[:4])
+            return self._json({"ok": False, "error": msg}, 400)
         except Exception as e:  # report, keep serving
             return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)

@@ -108,7 +108,7 @@ function renderFilters() {
   chips.replaceChildren(
     ...(els.length > 1 ? [h("span", { class: "chip " + (S.element === "*" ? "active" : ""), onclick: () => { S.element = "*"; renderAllExplore(); } }, "All")] : []),
     ...els.map((e) => h("span", { class: "chip robot " + (S.element === e.id ? "active" : ""), onclick: () => { S.element = e.id; renderAllExplore(); } },
-      `${e.id} · ${e.mass.toFixed(2)} kg`)));
+      e.type === "robot" || e.dynamic ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · static`)));
   $$("#type-seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === S.type));
 }
 
@@ -119,7 +119,9 @@ function treeRows() {
   const els = (s.elements || []).filter((e) => S.element === "*" || e.id === S.element);
   for (const el of els) {
     const depth = depthMap(el);
-    if (!text && S.type === "all") rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 0, meta: `${el.nbody} links · ${el.njoint} joints` });
+    if (!text && S.type === "all") rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 0, shape: el.type !== "robot",
+      meta: el.type === "robot" ? `${el.nbody} links · ${el.njoint} joints` : `${el.nbody} part${el.nbody === 1 ? "" : "s"}${el.dynamic ? " · dynamic" : ""}` });
+    if (el.type !== "robot") continue;   // a prop's parts are the element itself
     const hidden = new Set();
     for (const i of el.tree) {
       const b = body(i);
@@ -151,7 +153,7 @@ function renderTree() {
     h("span", {}, h("a", { onclick: () => { S.collapsed.clear(); renderTree(); } }, "expand all"),
       h("a", { onclick: () => { for (const b of st().bodies) if (b.index && childrenOf(b.index).length) S.collapsed.add(b.index); for (const e of st().elements) S.collapsed.delete(e.root_body); renderTree(); } }, "collapse")));
   const els = rows.map((r) => {
-    const icon = r.kind === "robot" ? "◆" : r.kind === "joint" ? "⟳" : "▣";
+    const icon = r.shape ? "■" : r.kind === "robot" ? "◆" : r.kind === "joint" ? "⟳" : "▣";
     const row = h("div", { class: `row ${r.kind} ${sameSel(r.sel, sel) ? "selected" : ""}`, style: `padding-left:${10 + 14 * r.depth}px`,
       onclick: () => select(r.sel) },
       h("span", { class: "twisty", onclick: (ev) => { if (r.kind === "link" && r.twisty) { ev.stopPropagation(); S.collapsed.has(r.body) ? S.collapsed.delete(r.body) : S.collapsed.add(r.body); renderTree(); } } }, r.twisty || ""),
@@ -185,7 +187,9 @@ function renderDetails() {
   const s = st();
   const sel = s.selection;
   if (!sel) { box.replaceChildren(h("div", { class: "empty" }, "Select a robot, link or joint in the tree, or click a part in the 3D view.")); return; }
-  const parts = sel.kind === "robot" ? robotDetails(sel.element) : sel.kind === "link" ? linkDetails(sel.body) : jointDetails(sel.element, sel.name);
+  const known = sel.kind === "link" ? !!body(sel.body) : s.elements.some((x) => x.id === sel.element) && (sel.kind !== "joint" || !!jointOf(sel.element, sel.name));
+  if (!known) return;   // selected by an edit whose new state is still on its way: the state event redraws
+  const parts = sel.kind === "robot" ? (st().elements.find((x) => x.id === sel.element) || {}).type !== "robot" ? shapeDetails(sel.element) : robotDetails(sel.element) : sel.kind === "link" ? linkDetails(sel.body) : jointDetails(sel.element, sel.name);
   box.replaceChildren(...parts.filter((x) => x));
 }
 
@@ -201,6 +205,17 @@ function robotDetails(eid) {
       ["asset", e.asset], ...(rep ? [["centre of mass", vec(rep.com) + " m"]] : [])]),
     h("div", { class: "h" }, "Structure"),
     rel([["Root link", [chipFor(selLink(e.root_body))]], ["Joints", st().joints.filter((j) => j.element === eid).map((j) => chipFor(selJoint(eid, j.name)))]])];
+}
+
+function shapeDetails(eid) {     // a prop or a generated shape
+  const e = st().elements.find((x) => x.id === eid);
+  const d = docEl(eid) || {};
+  const what = d.type === "prop" ? d.shape : d.kind;
+  return [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, what || e.type), h("span", { class: "d-title" }, eid)),
+    h("div", { class: "d-actions" }, isolateButton(), h("button", { class: "btn small", onclick: () => { S.editId = eid; $$(".tab").find((t) => t.dataset.tab === "project").click(); } }, "✎ Edit")),
+    kv([["type", e.type === "prop" ? `prop · ${e.dynamic ? "dynamic, " + fmt(e.mass) + " kg" : "static"}` : `generated ${what} · ${e.nbody} boxes · static`],
+      ["position", vec(d.pose && d.pose.pos) + " m"], ["rotation", vec(d.pose && d.pose.rpy_deg, 1) + " °"], ["friction", fmt(d.friction, 2)]]),
+    h("div", { class: "hint" }, "Drag the handle in the 3D view to move it, or edit it in the Project tab.")];
 }
 
 function linkDetails(i) {
@@ -461,9 +476,169 @@ function renderScene() {
   $("#capability-note").textContent = s.capabilities.note || "";
   $("#mass-table").replaceChildren(h("table", { class: "t" },
     h("thead", {}, h("tr", {}, h("th", {}, "element"), h("th", { class: "r" }, "kg in scene"), h("th", { class: "r" }, "kg asset"), h("th", {}, ""))),
-    h("tbody", {}, ...s.elements.map((e) => h("tr", {}, h("td", {}, e.id), h("td", { class: "r mono" }, fmt(e.mass)), h("td", { class: "r mono" }, fmt(e.source_mass)),
+    h("tbody", {}, ...s.elements.filter((e) => e.type === "robot").map((e) => h("tr", {}, h("td", {}, e.id), h("td", { class: "r mono" }, fmt(e.mass)), h("td", { class: "r mono" }, fmt(e.source_mass)),
       h("td", {}, Math.abs(e.mass - e.source_mass) <= 1e-4 * Math.max(1, e.source_mass) ? pill("ok", "good") : pill("differs", "bad")))))));
   $("#warnings").replaceChildren(...(s.warnings.length ? s.warnings.map((w) => h("div", { class: "alert warning" }, (w.element ? w.element + ": " : "") + w.message)) : [h("div", { class: "alert ok" }, "no warnings")]));
+}
+
+// ---------- project tab: file, add, elements, physics ----------
+const doc = () => st().project.doc;
+const docEl = (id) => doc().elements.find((e) => e.id === id);
+const ADD = [
+  ["box", "■", "Box"], ["sphere", "●", "Sphere"], ["cylinder", "▮", "Cylinder"], ["capsule", "⬭", "Capsule"],
+  ["stairs", "▟", "Stairs"], ["ramp", "◢", "Ramp"], ["wall", "▌", "Wall"], ["robot", "◆", "Robot…"],
+];
+const SIZE_LABELS = { box: ["x", "y", "z"], sphere: ["r"], cylinder: ["r", "len"], capsule: ["r", "len"] };
+const PARAM_UNITS = { steps: "", rise: "m", run: "m", width: "m", length: "m", angle_deg: "°", thickness: "m", height: "m" };
+const hex = (c) => "#" + c.map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255).toString(16).padStart(2, "0")).join("");
+const unhex = (s) => [1, 3, 5].map((k) => parseInt(s.slice(k, k + 2), 16) / 255);
+
+async function edit(e) {
+  document.body.classList.add("busy");
+  try { return await api("/api/edit", e); } finally { document.body.classList.remove("busy"); }
+}
+const update = (id, changes) => edit({ action: "update", id, changes });
+
+function editTarget() {        // the element the form edits: the selected element, or the element of a selected link
+  const sel = st().selection;
+  if (S.editId && docEl(S.editId)) return S.editId;
+  if (!sel || !st().bodies) return null;
+  if (sel.kind === "robot" || sel.kind === "joint") return sel.element;
+  return body(sel.body).element;
+}
+
+function numInput(value, onchange, attrs = {}) {
+  return h("input", { type: "number", class: "num", value: value, step: attrs.step || "any", min: attrs.min, title: attrs.title,
+    onchange: (ev) => { const v = Number(ev.target.value); if (Number.isFinite(v)) onchange(v); } });
+}
+
+function xyzInput(values, labels, onchange, attrs = {}) {
+  const vals = [...values];
+  return h("span", { class: "xyz" }, ...labels.flatMap((l, k) => [h("span", { class: "ax" }, l),
+    numInput(Number(vals[k]).toFixed(attrs.digits ?? 3), (v) => { vals[k] = v; onchange([...vals]); }, attrs)]));
+}
+
+function seg(options, current, onpick) {
+  return h("span", { class: "seg small" }, ...options.map(([v, label]) =>
+    h("button", { class: v === current ? "active" : "", onclick: () => v !== current && onpick(v) }, label)));
+}
+
+function renderProject() {
+  const s = st(), p = s.project;
+  if (!p.doc) return;
+  $("#tab-dirty").textContent = p.dirty ? "●" : "";
+  $("#tab-dirty").className = "count " + (p.dirty ? "warn" : "");
+  $("#file-state").replaceChildren(p.dirty ? h("span", { class: "dirty" }, "unsaved changes") : "saved",
+    p.path ? ` · ${p.path}` : " · no file yet");
+  $("#btn-undo").disabled = !p.undo; $("#btn-redo").disabled = !p.redo;
+  $("#btn-undo").title = `undo the last edit (Ctrl+Z) · ${p.undo} step${p.undo === 1 ? "" : "s"}`;
+  const name = $("#proj-name");
+  if (document.activeElement !== name) name.value = p.doc.name;
+  $$("#proj-sim button").forEach((b) => b.classList.toggle("active", b.dataset.sim === p.doc.simulator));
+
+  $("#add-grid").replaceChildren(...ADD.map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : `add a ${kind}`,
+    onclick: () => { if (kind === "robot") { $("#add-robot-row").classList.remove("hidden"); $("#robot-asset").focus(); } else edit({ action: "add", kind }); } },
+    h("span", { class: "glyph" }, glyph), label)),
+    ...(p.doc.elements.some((e) => e.type === "ground") ? [] : [h("button", { class: "add-btn", onclick: () => edit({ action: "add", kind: "ground" }) }, h("span", { class: "glyph" }, "▁"), "Ground")]));
+
+  const target = editTarget();
+  $("#el-list").replaceChildren(...p.doc.elements.map((e) => {
+    const icon = e.type === "robot" ? "◆" : e.type === "ground" ? "▁" : e.type === "generator" ? { stairs: "▟", ramp: "◢", wall: "▌" }[e.kind] : ADD.find((a) => a[0] === e.shape)[1];
+    const what = e.type === "prop" ? e.shape : e.type === "generator" ? e.kind : e.type === "robot" ? e.asset.split("/").pop() : "plane";
+    const sc = s.elements && s.elements.find((x) => x.id === e.id);
+    return h("div", { class: "el-row " + (e.id === target ? "selected" : ""), onclick: () => { S.editId = e.id; if (e.type !== "ground" && s.bodies) select(selRobot(e.id)); renderProject(); } },
+      h("span", { class: "icon" }, icon),
+      e.color ? h("span", { class: "swatch", style: `background:${hex(e.color)}` }) : null,
+      h("span", { class: "name" }, e.id), h("span", { class: "hint" }, what),
+      e.dynamic ? h("span", { class: "tag dyn" }, "dynamic") : null,
+      h("span", { class: "meta" }, sc && sc.mass ? `${sc.mass.toFixed(2)} kg` : ""));
+  }));
+  renderElementForm(target);
+  renderPhysicsForm();
+}
+
+function renderElementForm(id) {
+  const box = $("#el-form");
+  const e = id && docEl(id);
+  if (!e) { box.replaceChildren(h("div", { class: "card-title" }, "Element"), h("div", { class: "hint" }, "Pick an element in the list above or click one in the 3D view.")); return; }
+  const rows = [];
+  const row = (label, input) => rows.push(h("label", {}, label), input);
+  row("id", h("input", { class: "text", type: "text", value: e.id, spellcheck: "false", onchange: (ev) => { const v = ev.target.value.trim(); if (v && v !== e.id) { S.editId = v; update(e.id, { id: v }); } } }));
+  if (e.pose) {
+    row("position", xyzInput(e.pose.pos, ["x", "y", "z"], (v) => update(e.id, { pose: { pos: v } }), { step: 0.05 }));
+    row("rotation °", xyzInput(e.pose.rpy_deg, ["r", "p", "y"], (v) => update(e.id, { pose: { rpy_deg: v } }), { step: 5, digits: 1 }));
+  }
+  if (e.type === "prop") {
+    row("shape", seg(SHAPE_OPTS, e.shape, (v) => update(e.id, { shape: v })));
+    const labels = SIZE_LABELS[e.shape];
+    row("size m", xyzInput(e.size.slice(0, labels.length), labels, (v) => update(e.id, { size: [...v, ...e.size.slice(v.length)] }), { step: 0.05, min: 0.001 }));
+    row("dynamic", h("span", { class: "xyz" }, h("label", { class: "switch mini" }, h("input", { type: "checkbox", checked: e.dynamic, onchange: (ev) => update(e.id, { dynamic: ev.target.checked }) }), h("span")),
+      h("i", { class: "hint" }, e.dynamic ? "falls and collides" : "fixed in place")));
+    if (e.dynamic) row("mass kg", numInput(e.mass, (v) => update(e.id, { mass: v }), { step: 0.1, min: 0.001 }));
+  }
+  if (e.type === "generator") {
+    row("kind", seg([["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"]], e.kind, (v) => update(e.id, { kind: v })));
+    const defs = st().project.generator_defaults[e.kind];
+    for (const [k, d] of Object.entries(defs)) {
+      const v = e.params[k] ?? d;
+      row(`${k.replace("_deg", "")} ${PARAM_UNITS[k] || ""}`, h("span", { class: "xyz" }, numInput(v, (x) => update(e.id, { params: { ...e.params, [k]: k === "steps" ? Math.max(1, Math.round(x)) : x } }), { step: k === "steps" ? 1 : 0.05, min: 0 }),
+        e.params[k] !== undefined ? h("a", { class: "hint", style: "cursor:pointer", title: `default ${d}`, onclick: () => { const q = { ...e.params }; delete q[k]; update(e.id, { params: q }); } }, "default") : null));
+    }
+  }
+  if (e.type === "prop" || e.type === "generator") {
+    row("colour", h("input", { type: "color", value: hex(e.color), onchange: (ev) => update(e.id, { color: unhex(ev.target.value) }) }));
+    row("friction", numInput(e.friction, (v) => update(e.id, { friction: v }), { step: 0.05, min: 0 }));
+  }
+  if (e.type === "robot") {
+    row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
+    row("base", seg([["floating", "floating"], ["fixed", "fixed"]], e.base, (v) => update(e.id, { base: v })));
+    const n = Object.keys(e.initial_joints || {}).length;
+    row("initial joints", h("span", { class: "hint" }, n ? `${n} set in the file` : "from the model"));
+  }
+  const actions = h("div", { class: "form-actions" },
+    e.type !== "ground" && st().bodies ? h("button", { class: "btn small", onclick: () => { select(selRobot(e.id)); $$(".tab").find((t) => t.dataset.tab === "explore").click(); } }, "Show in explorer") : null,
+    h("span", { style: "flex:1" }),
+    e.type !== "ground" ? h("button", { class: "btn small", onclick: () => edit({ action: "duplicate", id: e.id }) }, "⧉ Duplicate") : null,
+    h("button", { class: "btn small danger", onclick: () => { S.editId = null; edit({ action: "remove", id: e.id }); } }, "✕ Remove"));
+  const kind = e.type === "prop" ? `${e.shape}` : e.type === "generator" ? e.kind : e.type;
+  box.replaceChildren(h("div", { class: "d-head" }, h("span", { class: "d-kind" }, kind), h("span", { class: "d-title" }, e.id)),
+    h("div", { class: "form" }, ...rows), actions,
+    e.pose && st().display && st().display.move ? h("div", { class: "hint", style: "margin-top:6px" }, "Drag the handle in the 3D view to move it; the pose is written when you let go.") : null);
+}
+const SHAPE_OPTS = [["box", "box"], ["sphere", "sphere"], ["cylinder", "cylinder"], ["capsule", "capsule"]];
+
+function renderPhysicsForm() {
+  const d = doc(), sim = d.simulator, ph = d.physics[sim];
+  const rows = [];
+  const row = (label, input) => rows.push(h("label", {}, label), input);
+  const set = (changes) => edit({ action: "physics", simulator: sim, changes });
+  if (sim === "mujoco") {
+    row("timestep s", numInput(ph.timestep, (v) => set({ timestep: v }), { step: 0.0005, min: 0.0001 }));
+    row("integrator", h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
+      ...["implicitfast", "implicit", "RK4", "Euler"].map((x) => h("option", { value: x, selected: x === ph.integrator }, x))));
+  } else {
+    row("dt s", numInput(ph.dt, (v) => set({ dt: v }), { step: 0.001, min: 0.0001 }));
+  }
+  row("gravity m/s²", xyzInput(ph.gravity, ["x", "y", "z"], (v) => set({ gravity: v }), { step: 0.1, digits: 2 }));
+  $("#physics-form").replaceChildren(h("div", { class: "card-title" }, `Physics · ${sim === "mujoco" ? "MuJoCo" : "Isaac"}`,
+    h("span", { class: "hint" }, " (saved in the project; the bar above changes gravity for this session only)")), h("div", { class: "form" }, ...rows),
+    sim === "isaac" ? h("div", { class: "hint", style: "margin-top:6px" }, "Isaac uses the magnitude of gravity along −z.") : null);
+}
+
+function filePrompt(mode) {      // "saveas" | "open": the path row under the file buttons
+  S.fileMode = mode;
+  const row = $("#file-path-row"), inp = $("#file-path");
+  row.classList.remove("hidden");
+  inp.placeholder = mode === "open" ? "project.yaml to open (or its folder)" : "save as: project.yaml path (or a folder)";
+  inp.value = mode === "saveas" ? st().project.path || "" : "";
+  inp.focus();
+}
+
+async function fileGo() {
+  const path = $("#file-path").value.trim();
+  if (!path) return;
+  const r = S.fileMode === "open" ? await api("/api/open", { path }) : await api("/api/save", { path });
+  if (r.ok) { $("#file-path-row").classList.add("hidden"); toast("info", S.fileMode === "open" ? `Opened ${path}` : `Saved ${r.path}`); }
 }
 
 // ---------- toasts ----------
@@ -478,6 +653,7 @@ function renderAllExplore() { renderFilters(); renderTree(); renderDetails(); }
 function renderAll() {
   const s = st();
   renderHeader();
+  renderProject();
   if (s.error || !s.bodies) {
     $("#tree").replaceChildren(h("div", { class: "alert error", style: "margin:12px" }, h("b", {}, "Error: "), s.error ? s.error.message : "no scene",
       s.error && s.error.detail ? h("pre", { style: "white-space:pre-wrap;font-size:11px" }, s.error.detail.slice(-3000)) : null));
@@ -494,7 +670,13 @@ function onEvent(ev) {
   const s = st();
   switch (ev.type) {
     case "state": loadState(); break;
-    case "selection": s.selection = ev.selection; renderTree(); renderDetails(); break;
+    case "selection": {
+      s.selection = ev.selection; S.editId = null;
+      const sel = ev.selection;      // the explorer's element filter follows the selection
+      const eid = !sel ? null : sel.kind === "link" ? (body(sel.body) || {}).element : sel.element;
+      if (eid && S.element !== "*" && S.element !== eid && (s.elements || []).some((x) => x.id === eid)) { S.element = eid; renderFilters(); }
+      renderTree(); renderDetails(); renderProject(); break;
+    }
     case "joints":
       for (const v of ev.values) { const j = jointOf(v.element, v.name); if (j) j.value = v.value; }
       s.limit = ev.limit; s.free = [];
@@ -505,7 +687,7 @@ function onEvent(ev) {
       if (!(ev.values.length === 1 && updateJointInPlace(ev.values[0].element, ev.values[0].name))) renderDetails();
       renderTree();
       break;
-    case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); break;
+    case "display": s.display = ev.display; if (ev.isolate !== undefined) s.isolate = ev.isolate; renderScene(); renderDetails(); renderProject(); break;
     case "mirror": s.mirror = ev.mirror; renderMirror(); renderTree(); renderDetails(); break;
     case "report": loadState(); break;
     case "sim": {
@@ -550,6 +732,33 @@ function wire() {
   $("#sim-hold").addEventListener("change", (e) => api("/api/sim", { hold: e.target.checked }));
   for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
     $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
+  // project tab
+  $("#btn-undo").addEventListener("click", () => api("/api/undo", {}));
+  $("#btn-redo").addEventListener("click", () => api("/api/redo", {}));
+  $("#btn-save").addEventListener("click", async () => {
+    if (!st().project.path) return filePrompt("saveas");
+    const r = await api("/api/save", {}); if (r.ok) toast("info", `Saved ${r.path}`);
+  });
+  $("#btn-saveas").addEventListener("click", () => filePrompt("saveas"));
+  $("#btn-open").addEventListener("click", () => filePrompt("open"));
+  $("#file-go").addEventListener("click", fileGo);
+  $("#file-path").addEventListener("keydown", (e) => { if (e.key === "Enter") fileGo(); if (e.key === "Escape") $("#file-path-row").classList.add("hidden"); });
+  $("#file-cancel").addEventListener("click", () => $("#file-path-row").classList.add("hidden"));
+  $("#proj-name").addEventListener("change", (e) => { const v = e.target.value.trim(); if (v) edit({ action: "project", changes: { name: v } }); });
+  $$("#proj-sim button").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.sim !== doc().simulator) { toast("info", `Starting ${b.textContent}…`); edit({ action: "project", changes: { simulator: b.dataset.sim } }); }
+  }));
+  const addRobot = async () => { const a = $("#robot-asset").value.trim(); if (!a) return; const r = await edit({ action: "add", kind: "robot", asset: a }); if (r.ok) { $("#add-robot-row").classList.add("hidden"); $("#robot-asset").value = ""; } };
+  $("#robot-go").addEventListener("click", addRobot);
+  $("#robot-asset").addEventListener("keydown", (e) => { if (e.key === "Enter") addRobot(); if (e.key === "Escape") $("#add-robot-row").classList.add("hidden"); });
+  $("#robot-cancel").addEventListener("click", () => $("#add-robot-row").classList.add("hidden"));
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+    const k = e.key.toLowerCase();
+    if (k === "z") { e.preventDefault(); api(e.shiftKey ? "/api/redo" : "/api/undo", {}); }
+    else if (k === "y") { e.preventDefault(); api("/api/redo", {}); }
+    else if (k === "s") { e.preventDefault(); $("#btn-save").click(); }
+  });
   // splitter
   const sp = $("#splitter"), panel = $("#panel"), frame = $("#viser");
   sp.addEventListener("pointerdown", (e) => {

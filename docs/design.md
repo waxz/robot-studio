@@ -4,7 +4,8 @@ Robot Studio is a local web application for building robot simulation scenes. Py
 simulator (MuJoCo or Isaac Sim) per project. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03. Next step: M2.
+Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03, M2 on 2026-12-04. Next step: M3
+(constraints).
 
 ## 1. Decisions
 
@@ -348,6 +349,33 @@ own control panel is minimized. Everything else is the studio's own page (`studi
   sliding joint), and for the selected joint its frame (x along the axis). Scene option "Joint axes" shows the
   markers of all joints at once.
 
+### 3.10 Project editing, props and generated shapes (M2)
+
+- Edits are pure functions (`studio/editing.py`): `apply_edit(project, edit)` returns a new, validated `Project` or
+  raises; the old one is untouched, so undo and redo are two stacks of Projects (100 steps). Every edit rebuilds the
+  scene from the project (D7: the project is the truth). Actions: add (box, sphere, cylinder, capsule, stairs, ramp,
+  wall, robot, ground), update (deep merge; `id` renames; changing a generator's kind drops its params), remove,
+  duplicate, physics (one simulator's section), project (name, simulator: switching restarts the worker).
+- New elements get defaults that do not start inside the floor (a box rests on it). Ids stay unique (`box`, `box1`).
+- Save writes `project.yaml`; "save as" into another folder rewrites relative robot asset paths for the new folder.
+  Open reads another file and clears the undo history; a file that does not read leaves the current project.
+- The panel's Project tab: file actions (undo, redo, save, save as, open; Ctrl+Z, Ctrl+Shift+Z, Ctrl+S), name and
+  simulator, an "Add" button matrix, the element list, a form for the selected element (pose, shape and size,
+  dynamic and mass, generator numbers with their defaults, colour, friction; a robot's asset and base), and the
+  active simulator's physics settings (MuJoCo: timestep, integrator, gravity; Isaac: dt, gravity magnitude).
+- Move handle: selecting an element (robot, prop, generated shape) shows a viser transform handle at its pose; while
+  dragging, the element's parts follow it (drawing only); on release the pose goes into the project (one undo step)
+  and the scene rebuilds. Hidden while the physics plays. A click on one step of the stairs selects the whole stairs.
+- Shapes (`studio/workers/shapes.py`, numpy only, shared by both workers): `expand(element)` turns a prop or a
+  generator into primitives with world poses. Stairs climb +x from the origin, a ramp rises along +x, a wall runs
+  along +x. Generators are always static.
+- MuJoCo: one body per primitive (a free joint when dynamic); static shapes have no mass (density 0), so the total
+  mass is the robots' and dynamic props' only. Isaac: one scene body per primitive. The kinematic contact scene has
+  them as static colliders (dynamic props as kinematic bodies); the physics scene as static colliders or dynamic
+  rigid bodies with mass, read back after each step through a rigid-body view. Checks (inspect) stay robots only.
+- Tested in both: a 2 kg box dropped above the first step of the stairs rests on it at z = 0.25 m (rise 0.15 + half
+  of 0.2); reset puts it back.
+
 ## 4. Configuration
 
 | File | Where | Content |
@@ -383,18 +411,15 @@ simulator: mujoco                   # global: mujoco | isaac
 
 visual:                             # shared, drawn by viser
   lights: [{type: directional, dir: [-1, -1, -2], intensity: 1.0}]
-  sky: gradient
 
 physics:                            # one section per simulator; only the active one is used
   mujoco:
     timestep: 0.002
     gravity: [0, 0, -9.81]
-    integrator: implicitfast
-    default_contact: {condim: 3, friction: [0.8, 0.005, 0.0001]}
+    integrator: implicitfast        # Euler | RK4 | implicit | implicitfast
   isaac:
     dt: 0.005
-    gravity: [0, 0, -9.81]
-    default_material: {static_friction: 0.8, dynamic_friction: 0.6, restitution: 0.0, combine: average}
+    gravity: [0, 0, -9.81]          # PhysX scene: the magnitude along -z
 
 elements:
   - {id: ground, type: ground, shape: plane}
@@ -414,7 +439,9 @@ elements:
     size: [0.3, 0.3, 0.3]
     dynamic: true
     mass: 2.0
-    pose: {pos: [1, 1, 0.15]}
+    color: [0.2, 0.5, 0.9]
+    friction: 0.8
+    pose: {pos: [1, 1, 0.15], rpy_deg: [0, 0, 30]}
   - id: anymal
     type: robot
     asset: assets/anymal_d.urdf
@@ -422,7 +449,7 @@ elements:
     pose: {pos: [0, 0, 0.8]}
     initial_joints: {LF_HFE: 0.6}
 
-constraints:
+constraints:                        # M3: not built yet
   - id: harness
     type: tether
     a: {element: world, point: [0, 0, 1.6]}
@@ -438,9 +465,9 @@ Element types:
 | Type | Purpose |
 |---|---|
 | `robot` | URDF/MJCF/USD asset, pose, fixed or floating base, initial joint angles |
-| `prop` | primitive or mesh; static or dynamic; mass; contact material for the active simulator |
-| `generator` | shape described by a few numbers (stairs, ramp, wall, gap, steps, random terrain). The numbers stay in the file; the shape is generated when the scene is built. New generators are plugins. |
-| `ground` | plane or heightfield |
+| `prop` | primitive (box: full extents; sphere: radius; cylinder, capsule: radius and length along z); static or dynamic; mass; colour; friction. Meshes later |
+| `generator` | shape described by a few numbers: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness). The numbers stay in the file; the boxes are generated when the scene is built. Later: gap, terrain, plugins |
+| `ground` | plane (heightfield later) |
 
 Constraints and how each simulator does them:
 
@@ -514,7 +541,7 @@ robot_studio/
 |---|---|---|
 | M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
 | M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi). **Done**: 64.495 kg compiled vs 64.492 kg in the URDF's `<mass>` values (the file's `boundmass` gives 27 massless frame links 0.1 g each) |
-| M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene |
+| M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene. **Done** (3.10): edits with undo/redo, save, save as, open; props and stairs, ramp, wall in MuJoCo and Isaac; physics settings per simulator; move handle |
 | M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release). **Started**: physics with gravity, joint hold and targets (MuJoCo) | the robot hangs in the harness, is released at 1 s and lands |
 | M4 | Isaac worker with PhysX (SimulationApp): collision check, physics; Isaac physics panel. **Started**: the USD reader (3.5) loads URDF and USD, draws and poses them | the same project runs after switching `simulator` |
 | Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
