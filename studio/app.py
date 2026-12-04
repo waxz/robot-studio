@@ -1060,48 +1060,41 @@ class StudioApp:
                 out.append({"element": eid, "error": f"{type(ex).__name__}: {ex}"})
         return out
 
-    def envelope(self, element: str, frame: str, n: int = 81, collision: bool = False, show: bool = False) -> dict:
-        """The operating-space diagram (arm_design.envelope); with `collision`, configurations where the robot hits
-        itself are dropped (the worker checks them all in one request, with the collision rules of joint moves)."""
+    def envelope(self, element: str, frame: str, n: int = 8000, collision: bool = True, floor: bool = False,
+                 point: str = "j5", show: bool = False) -> dict:
+        """The robot's operating space (arm_design.workspace): every joint over its limits (n samples plus the
+        plane's boundary), without self-collision (and without touching the floor, if asked: the worker checks the
+        configurations in batches, with the collision rules of joint moves)."""
         d = self.design(element, frame)
-        names, grid = d.envelope_grid(n)
+        names, values = d.workspace_samples(n)
         free = None
-        if collision and self.can_collide:
+        if (collision or floor) and self.can_collide:
             free = []
-            for k in range(0, len(grid), 2000):
+            for k in range(0, len(values), 2000):
                 free += self.worker.request({"op": "contact_free", "element": element, "joints": names,
-                                             "values": grid[k:k + 2000].tolist()}, timeout=600)["free"]
-        e = d.envelope(n, free)
-        e["collision"] = free is not None
-        self.show_envelope(element, d, e if show else None)
+                                             "values": values[k:k + 2000].tolist(), "world": floor},
+                                            timeout=900)["free"]
+        e = d.workspace(values, free, point)
+        e["collision"], e["floor"] = free is not None, bool(floor and free is not None)
+        self.show_envelope(element, e if show else None)
+        e.pop("points")
         return e
 
-    def show_envelope(self, element: str, design=None, e: dict | None = None) -> None:
-        """The side region as points in the 3D view, in the arm's plane at its current J1."""
-        for n in getattr(self, "_envelope_nodes", []):
-            n.remove()
+    def show_envelope(self, element: str, e: dict | None = None) -> None:
+        """The operating space as points in the 3D view, coloured by height."""
+        for nd in getattr(self, "_envelope_nodes", []):
+            nd.remove()
         self._envelope_nodes = []
-        if e is None or not e["r"]:
+        if e is None or not e.get("points"):
             return
-        d = design
-        k = d.kin
-        q1 = self._values(element).get(d.joints[0], 0.0)
         root = self._root_world(element)
-        h1, p1 = d.H[0], d.P[0]
-        pin = k.pin
-        data = k.model.createData()
-        pin.forwardKinematics(k.model, data, k.q_of({}))
-        c0 = data.oMi[k.model.getJointId(d.joints[min(4, len(d.joints) - 1)])].translation - p1
-        fwd0 = c0 - (c0 @ h1) * h1
-        fwd0 = fwd0 / (np.linalg.norm(fwd0) or 1.0)
-        c, s_ = np.cos(q1), np.sin(q1)
-        fwd = fwd0 * c + np.cross(h1, fwd0) * s_ + h1 * (h1 @ fwd0) * (1 - c)  # turned by J1
-        r, z = np.asarray(e["r"]), np.asarray(e["z"])
-        local = p1 - (p1 @ h1) * h1 + np.outer(r, fwd) + np.outer(z, h1)
-        world = (root[:3, :3] @ local.T).T + root[:3, 3]
+        pts = np.asarray(e["points"], float)
+        world = (root[:3, :3] @ pts.T).T + root[:3, 3]
+        z = world[:, 2]
+        t = (z - z.min()) / max(z.max() - z.min(), 1e-9)
+        colors = np.column_stack([40 + 180 * t, 110 + 60 * (1 - t), 220 - 150 * t]).astype(np.uint8)
         self._envelope_nodes.append(self.server.scene.add_point_cloud(
-            "/design/envelope", world.astype(np.float32), colors=(40, 120, 220), point_size=0.012,
-            point_shape="circle"))
+            "/design/envelope", world.astype(np.float32), colors=colors, point_size=0.01, point_shape="circle"))
 
     def show_axis_lines(self, element: str | None, frame: str | None = None, length: float = 0.6) -> None:
         """The chain's joint axes as long lines in the 3D view at the current pose (parallel and intersecting axes

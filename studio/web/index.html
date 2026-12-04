@@ -157,13 +157,16 @@
       <div id="kin-dof" class="card"></div>
       <div id="kin-design" class="card"></div>
       <div id="kin-env" class="card">
-        <div class="card-title">Operating space <span class="hint">動作領域: where the J5 axis centre can be, as in the makers' catalogues</span></div>
-        <div class="form-actions" style="margin-top:0;flex-wrap:wrap">
-          <label class="switch mini" title="drop the configurations where the robot hits itself (slower)"><input type="checkbox" id="env-col"><span></span></label><i class="hint">without self-collision</i>
-          <label class="switch mini" style="margin-left:8px" title="the region as points in the 3D view, in the arm's plane at its current J1"><input type="checkbox" id="env-show"><span></span></label><i class="hint">show in 3D</i>
-          <span style="flex:1"></span>
-          <button id="env-run" class="btn small primary">Compute</button>
+        <div class="card-title">Operating space <span class="hint">every joint over its limits, collision-free: where the arm can reach</span></div>
+        <div class="form">
+          <label>point</label><span id="env-point" class="seg small"><button data-p="j5" class="active" title="the J5 axis centre (the wrist centre of a spherical wrist): what makers' catalogues draw">J5 axis centre</button><button data-p="frame" title="the origin of the analysed link (the tool)">selected link</button></span>
+          <label>samples</label><span id="env-n" class="seg small"><button data-n="4000">4000</button><button data-n="8000" class="active">8000</button><button data-n="16000">16000</button></span>
+          <label>collisions</label><span class="xyz">
+            <label class="switch mini" title="drop configurations where the robot hits itself"><input type="checkbox" id="env-col" checked><span></span></label><i class="hint">no self-collision</i>
+            <label class="switch mini" style="margin-left:8px" title="also drop configurations where the robot touches the floor"><input type="checkbox" id="env-floor"><span></span></label><i class="hint">not through the floor</i>
+            <label class="switch mini" style="margin-left:8px" title="the reachable points in the 3D view, coloured by height"><input type="checkbox" id="env-show"><span></span></label><i class="hint">show in 3D</i></span>
         </div>
+        <div class="form-actions"><span style="flex:1"></span><button id="env-run" class="btn small primary">Compute</button></div>
         <div id="env-out"></div>
       </div>
       <div id="kin-jac" class="card"></div>

@@ -336,58 +336,88 @@ class ArmDesign:
             v[n] = float(rng.uniform(lo, hi))
         return v
 
-    def envelope_grid(self, n: int = 121) -> tuple[list[str], np.ndarray]:
-        """The J2 x J3 grid of an operating-space diagram: (the two joint names, an (m, 2) array of values) within
-        their limits; every other joint at 0."""
-        if len(self.joints) < 3:
-            raise ValueError("an operating space needs at least 3 axes")
-        names = self.joints[1:3]
-        axes = []
+    def workspace_samples(self, n: int = 8000, grid: int = 61, seed: int = 0) -> tuple[list[str], np.ndarray]:
+        """Configurations for the operating space: every joint of the chain over its limits. n quasi-random
+        (scrambled Sobol) samples fill the space evenly; a J2 x J3 grid (joint 1 and the rest random) adds the
+        boundary of the arm's plane, where the reach is (a 61 x 61 grid by default: the reach figures are within a millimetre)."""
+        from scipy.stats import qmc
+
+        names = list(self.joints)
+        lo, hi = [], []
         for nm in names:
             j = self.kin.by_name[nm]
-            lo, hi = (j["lower"], j["upper"]) if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else (-np.pi, np.pi)
-            axes.append(np.linspace(lo, hi, n))
-        g2, g3 = np.meshgrid(*axes, indexing="ij")
-        return names, np.column_stack([g2.ravel(), g3.ravel()])
+            a, b = (j["lower"], j["upper"]) if np.isfinite(j["lower"]) and j["upper"] > j["lower"] else (-np.pi, np.pi)
+            lo.append(a)
+            hi.append(b)
+        lo, hi = np.array(lo), np.array(hi)
+        m = 2 ** int(np.ceil(np.log2(max(n, 2))))
+        sob = qmc.Sobol(len(names), scramble=True, seed=seed).random(m)[:n]
+        values = lo + sob * (hi - lo)
+        if len(names) >= 3 and grid:
+            rng = np.random.default_rng(seed)
+            g2, g3 = np.meshgrid(np.linspace(lo[1], hi[1], grid), np.linspace(lo[2], hi[2], grid), indexing="ij")
+            plane = lo + rng.random((grid * grid, len(names))) * (hi - lo)
+            plane[:, 1], plane[:, 2] = g2.ravel(), g3.ravel()
+            values = np.vstack([values, plane])
+        return names, values
 
-    def envelope(self, n: int = 121, free: list[bool] | None = None) -> dict:
-        """FANUC's operating-space diagram (動作領域): where the J5 axis centre (the wrist centre of a spherical
-        wrist) can be, from the model. Side view: J1 at 0, J2 x J3 over their limits (n x n), J4 and J6 at 0; the
-        point in the arm's plane as (r, z): r along the arm's forward direction (negative: behind axis 1), z height
-        in the root frame. `free`: per configuration, whether it is free of self-collision (others are dropped).
-        Top view: the side region's radii swept over J1's range."""
-        names, grid = self.envelope_grid(n)
+    def workspace(self, values: np.ndarray, free: list[bool] | None = None, point: str = "j5") -> dict:
+        """The operating space of a point over these configurations (workspace_samples): the J5 axis centre
+        (`j5`, the makers' convention: the wrist centre of a spherical wrist) or the analysed link's origin
+        (`frame`, the tool). `free`: per configuration, whether it is collision-free (the others are dropped).
+        Root frame. Side view: each point in its own arm plane (r: forward from axis 1 along the arm, negative
+        behind it; z: height), top view (x, y); dimensions; volume (the side region swept about axis 1)."""
         k, pin = self.kin, self.kin.pin
         model, data = k.model, k.model.createData()
-        j5 = model.getJointId(self.joints[4]) if len(self.joints) >= 5 else model.getJointId(self.joints[-1])
+        j5 = model.getJointId(self.joints[4] if len(self.joints) >= 5 else self.joints[-1])
+        fid = k.frame_id(self.frame)
         h1, p1 = self.H[0], self.P[0]
-        # the arm's forward direction at J1 = 0: from axis 1 toward the J5 centre at the zero pose, normal to axis 1
         pin.forwardKinematics(model, data, k.q_of({}))
-        c0 = data.oMi[j5].translation - p1
-        fwd = c0 - (c0 @ h1) * h1
-        fwd = fwd / (np.linalg.norm(fwd) or 1.0) if np.linalg.norm(fwd) > 1e-9 else np.cross(h1, [0, 1.0, 0])
-        pts = np.zeros((len(grid), 3))
-        for i, (a, b) in enumerate(grid):
-            pin.forwardKinematics(model, data, k.q_of({names[0]: a, names[1]: b}))
-            pts[i] = data.oMi[j5].translation
+        c0 = data.oMi[j5].translation - p1  # the arm's forward direction at joint 1 = 0
+        fwd0 = c0 - (c0 @ h1) * h1
+        fwd0 = fwd0 / np.linalg.norm(fwd0) if np.linalg.norm(fwd0) > 1e-9 else np.cross(h1, [0, 1.0, 0])
+        side0 = np.cross(h1, fwd0)
+        keep = np.ones(len(values), bool) if free is None else np.asarray(free, bool)
+        vals = np.asarray(values, float)[keep]
+        pts = np.zeros((len(vals), 3))
+        for i, q in enumerate(vals):
+            qd = dict(zip(self.joints, q))
+            if point == "frame":
+                pts[i] = k.placement(self.frame, qd)[:3, 3]
+            else:
+                pin.forwardKinematics(model, data, k.q_of(qd))
+                pts[i] = data.oMi[j5].translation
         rel = pts - p1
-        r = rel @ fwd
-        z = pts @ h1  # height along axis 1 (root frame)
-        side = (rel - np.outer(rel @ h1, h1) - np.outer(r, fwd))  # off the arm's plane (shoulder offsets)
-        keep = np.ones(len(grid), bool) if free is None else np.asarray(free, bool)
-        r, z, grid_k = r[keep], z[keep], grid[keep]
+        z = pts @ h1
+        # the arm plane of each sample: forward turned by its joint 1
+        c, s_ = np.cos(vals[:, 0]), np.sin(vals[:, 0])
+        fwd = np.outer(c, fwd0) + np.outer(s_, side0)
+        r = np.einsum("ij,ij->i", rel, fwd)
+        radial = np.linalg.norm(rel - np.outer(rel @ h1, h1), axis=1)
+        x, y = rel @ fwd0, rel @ side0
         j1 = self.kin.by_name[self.joints[0]]
         lo1, hi1 = (j1["lower"], j1["upper"]) if np.isfinite(j1["lower"]) and j1["upper"] > j1["lower"] else (-np.pi, np.pi)
+        # volume: the side region swept about axis 1 (Pappus): each occupied 20 mm cell of the (r, z) plane times its
+        # distance from the axis times the angle joint 1 covers; a cell reached in front and behind covers twice
+        # that angle, at most a full turn. Approximate (sampled cells; exact for a point on the arm's plane).
+        cell, span = 0.02, min(hi1 - lo1, 2 * np.pi)
+        cells: dict = {}
+        keys = np.stack([np.floor(np.abs(r) / cell).astype(int), np.floor(z / cell).astype(int), (r >= 0).astype(int)], 1)
+        for a_, b_, f_ in np.unique(keys, axis=0) if len(keys) else []:
+            cells.setdefault((a_, b_), set()).add(f_)
+        volume = float(sum(min(len(sides) * span, 2 * np.pi) * (a_ + 0.5) * cell * cell * cell
+                           for (a_, b_), sides in cells.items()))
         front, back = r[r > 0], -r[r < 0]
-        return {"point": f"{self.joints[4] if len(self.joints) >= 5 else self.joints[-1]} axis centre",
-                "joints": names, "n": n, "count": int(len(grid)), "kept": int(keep.sum()),
-                "r": r.round(5).tolist(), "z": z.round(5).tolist(),
-                "values": np.degrees(grid_k).round(2).tolist(),
-                "lateral": float(np.max(np.abs(side @ np.cross(h1, fwd)))) if len(side) else 0.0,
-                "dims": {"max_front": float(front.max()) if len(front) else None,  # reach in front of axis 1
-                         "max_back": float(back.max()) if len(back) else None,  # reach behind it
-                         "min_radius": float(np.abs(r).min()) if len(r) else None,  # closest to axis 1
-                         "top": float(z.max()) if len(z) else None,  # heights above the base (root frame)
+        return {"point": f"{self.joints[4] if len(self.joints) >= 5 else self.joints[-1]} axis centre"
+                if point != "frame" else f"{self.frame} origin",
+                "joints": list(self.joints), "count": int(len(values)), "kept": int(len(vals)),
+                "r": r.round(4).tolist(), "z": z.round(4).tolist(), "x": x.round(4).tolist(), "y": y.round(4).tolist(),
+                "points": pts.round(4).tolist(), "volume": float(volume),
+                "dims": {"max_front": float(front.max()) if len(front) else None,
+                         "max_back": float(back.max()) if len(back) else None,
+                         "max_radius": float(radial.max()) if len(radial) else None,
+                         "min_radius": float(radial.min()) if len(radial) else None,
+                         "top": float(z.max()) if len(z) else None,
                          "bottom": float(z.min()) if len(z) else None,
                          "j1_range_deg": [float(np.degrees(lo1)), float(np.degrees(hi1))],
                          "axis2_height": float(self.P[1] @ h1)}}

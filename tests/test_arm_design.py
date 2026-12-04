@@ -298,7 +298,10 @@ def test_lrmate_catalogue():
     from studio.project import Project, RobotElement, worker_payload
     from studio.workers.builtin_worker import BuiltinWorker
 
-    p = Project(name="t", elements=[RobotElement(id="r", asset="lib://fanuc_lrmate200id", base="fixed")])
+    from studio.project import GroundElement
+
+    p = Project(name="t", elements=[GroundElement(id="ground"),
+                                    RobotElement(id="r", asset="lib://fanuc_lrmate200id", base="fixed")])
     payload = worker_payload(p, WORLD, library=library_dirs([WORLD.parent]))
     w = BuiltinWorker()
     scene = w.build(payload)
@@ -307,14 +310,25 @@ def test_lrmate_catalogue():
     assert (names.index("r/link_2"), names.index("r/link_3")) in w.ignored
     r = w.free_range("r", "joint_3")
     assert r["lo"] == pytest.approx(np.radians(-70)) and r["hi"] == pytest.approx(np.radians(205))
-    d = ArmDesign(Kinematics.load(payload["elements"][0]["asset"]), "tool0")
-    e = d.envelope(121)
-    mm = {k: round(1000 * v) for k, v in e["dims"].items() if isinstance(v, float)}
-    assert (mm["max_front"], mm["max_back"], mm["top"], mm["bottom"], mm["axis2_height"]) == (717, 617, 997, -277, 330)
-    n, grid = d.envelope_grid(21)
-    free = w.contact_free("r", n, grid.tolist())
-    assert len(free) == len(grid) and 0 < sum(free) <= len(free)
-    assert d.envelope(21, free)["kept"] == sum(free)
+    robot = next(e for e in payload["elements"] if e["type"] == "robot")
+    d = ArmDesign(Kinematics.load(robot["asset"]), "tool0")
+    names, values = d.workspace_samples(2000)  # every joint over its limits, plus the arm plane's boundary
+    assert names == d.joints and values.shape == (2000 + 61 * 61, 6)
+    lo = np.array([d.kin.by_name[n]["lower"] for n in names])
+    hi = np.array([d.kin.by_name[n]["upper"] for n in names])
+    assert np.all(values >= lo - 1e-9) and np.all(values <= hi + 1e-9)
+    free = w.contact_free("r", names, values.tolist())
+    assert len(free) == len(values) and 0.8 * len(free) < sum(free) < len(free)  # some fold into themselves
+    e = d.workspace(values, free, "j5")
+    mm = [1000 * e["dims"][k] for k in ("max_front", "max_back", "top", "bottom", "axis2_height")]
+    assert mm == pytest.approx([717, 617, 997, -277, 330], abs=1.0)  # the catalogue's figures, to a millimetre
+    assert e["kept"] == sum(free) and 1.2 < e["volume"] < 1.6
+    assert e["dims"]["bottom"] < 0  # self-collision only: the wrist goes below the base plane
+    tool = d.workspace(values, free, "frame")
+    assert tool["dims"]["max_front"] > e["dims"]["max_front"]  # the tool reaches past the wrist
+    floor = w.contact_free("r", names, values.tolist(), world=True)
+    assert sum(floor) < sum(free)  # the floor removes more
+    assert d.workspace(values, floor, "j5")["dims"]["bottom"] > -0.05  # nothing far below the floor
 
 
 def test_joint_limit_report():

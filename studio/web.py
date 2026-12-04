@@ -41,7 +41,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/ik_new_solver      {"name"}: a new solver file from the example, in the workspace
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
-    POST /api/envelope           {"element", "frame", "n"?, "collision"?, "show"?}: the operating-space diagram
+    POST /api/envelope           {"element", "frame", "n"?, "collision"?, "floor"?, "point"?: j5|frame, "show"?}:
+                                 the operating space (every joint over its limits, collision-free)
     POST /api/axis_lines         {"element", "frame"} | {"element": null}: the joint axes as lines in the 3D view
     POST /api/ik_target          {"element", "frame", "orientation"?, "check"?} | {"element": null}: the 3D target
 """
@@ -344,10 +345,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if not data.get("element"):
                     app.show_envelope("")  # no region: the 3D points go
                     return self._json({"ok": True})
-                return self._json({"ok": True, "result": app.envelope(data["element"], data["frame"],
-                                                                      int(data.get("n", 81)),
-                                                                      bool(data.get("collision")),
-                                                                      bool(data.get("show")))})
+                return self._json({"ok": True, "result": app.envelope(
+                    data["element"], data["frame"], int(data.get("n", 8000)), bool(data.get("collision", True)),
+                    bool(data.get("floor")), data.get("point", "j5"), bool(data.get("show")))})
             if path == "/api/axis_lines":
                 app.show_axis_lines(data.get("element"), data.get("frame"))
                 return self._json({"ok": True})

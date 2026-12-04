@@ -505,20 +505,23 @@ rules now:
 LR Mate free ranges now: J3 -70 to 205 (the URDF limits), J2 up to 77 (the wrist meets the floor), J5 to 121.5 (the
 flange meets the wrist housing). MuJoCo and Isaac get rule 1; their contacts stay their own (hulls).
 
-### 3.11c Operating space (動作領域)
+### 3.11c Operating space
 
-The makers' operating-space diagrams plot where the J5 axis centre can be. `ArmDesign.envelope`: joint 1 at 0,
-joints 2 x 3 over their limits (121 x 121), the wrist at 0; the J5 centre in the arm's plane (r forward from axis 1,
-negative behind it; z height). Optionally without self-collision: the worker checks every configuration in one
-request (`contact_free`, the same rules as joint moves, robot against itself only). Kinematics tab card: reach in
-front and behind, highest and lowest point, joint 1's range, the side view (the region, axis 1, the base, joint 2)
-and the top view (the radii swept over joint 1's range, behind ones turned by 180 degrees), and the region as points
-in the 3D view at the arm's current J1.
+Where the arm can reach: `ArmDesign.workspace_samples` / `workspace`, the Kinematics tab's "Operating space" card.
+Every joint of the chain is sampled over its limits: n scrambled-Sobol configurations (4000, 8000 or 16000; evenly
+spread) plus a J2 x J3 grid with the other joints random (61 x 61: the boundary of the arm's plane, where the reach is, so the
+reach figures are within a millimetre rather than left to sampling). Configurations where the robot hits itself are dropped (the worker's
+`contact_free`, in batches, the collision rules of joint moves), and on request those that touch the floor. The
+point: the J5 axis centre (the makers' convention; the wrist centre of a spherical wrist) or the analysed link's
+origin (the tool). Results: reach in front of and behind axis 1, the highest and lowest point, the closest approach
+to axis 1, the volume (the side region swept about axis 1 over joint 1's range, 20 mm cells: 1.375 / 1.445 / 1.462
+m³ for the LR Mate at 4000 / 8000 / 16000 samples), the side view (each point in its own arm plane: forward from
+axis 1, negative behind; height), the top view, and the points in the 3D view coloured by height.
 
-FANUC LR Mate 200iD against its catalogue diagram: reach 717 mm in front (R717), 617 behind, top 997 mm and bottom
-277 mm below the base, joint 2 axis 330 mm up: all equal (tested). ABB IRB 1200-5/0.9: 901 mm. Not reproduced: the
-catalogue top view's inner radii (R150, R200); the J5 centre reaches axis 1 in the model, with or without
-self-collision, so the catalogue applies a limit the URDF does not carry.
+FANUC LR Mate 200iD, J5 centre, no self-collision, against its catalogue diagram: reach 717 mm in front, 617
+behind, top 997 mm, 277 mm below the base, joint 2 axis 330 mm up: all within a millimetre (tested). 9681 configurations, 9077
+collision-free, 6 s. Tool origin: reach 795 mm. FANUC CRX-10iA tool: 1247-1250 mm (rated 1249). Not reproduced: the
+catalogue top view's inner radii (R150, R200): in the model the J5 centre reaches axis 1.
 
 ### 3.12 Kinematics with Pinocchio: DoF, Jacobians, singularities, IK
 

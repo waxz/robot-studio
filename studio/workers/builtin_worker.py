@@ -259,6 +259,20 @@ class BuiltinWorker(SimWorker, ContactLimits):
     def _contacts(self) -> dict[tuple[int, int], float]:
         return self.collision.query(self._world())
 
+    def _contacts_of(self, element: str, world: bool = False) -> dict[tuple[int, int], float]:
+        """Contacts among one robot's bodies (and the world's, if asked) only: a scene of just those, built once."""
+        cache = self.__dict__.setdefault("_subsets", {})
+        key = (element, world, id(self.collision))
+        if key not in cache:
+            r = self.robots[element]
+            bodies = {r.offset + k for k in range(len(r.model.links))} | ({0} if world else set())
+            if any(k[2] != id(self.collision) for k in cache):  # a rebuild: the old subsets are stale
+                cache.clear()
+            cache[key] = self.collision.subset(bodies)
+        r = self.robots[element]
+        w = {r.offset + k: t for k, t in enumerate(r.world())}
+        return cache[key].query(w)
+
     def _joint_get(self, element: str, name: str) -> float:
         return float(self.robots[element].q[name])
 

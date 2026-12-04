@@ -90,7 +90,8 @@ class SimWorker(ABC):
         if op == "physics":
             return {"ok": True, **self.physics(msg)}
         if op == "contact_free" and isinstance(self, ContactLimits):
-            return {"ok": True, "free": self.contact_free(msg["element"], msg["joints"], msg["values"])}
+            return {"ok": True, "free": self.contact_free(msg["element"], msg["joints"], msg["values"],
+                                                          bool(msg.get("world")))}
         if op == "reset":
             return {"ok": True, "poses": self.reset()}
         raise ValueError(f"unknown op {op!r}")
@@ -202,21 +203,26 @@ class ContactLimits:
         at(done)
         return {n: self._joint_get(element, n) for n in joints}, limited
 
-    def contact_free(self, element: str, joints: list[str], values: list[list[float]]) -> list[bool]:
+    def contact_free(self, element: str, joints: list[str], values: list[list[float]], world: bool = False) -> list[bool]:
         """For each configuration (values of `joints`), whether the element is free of self-collision: no contact
-        between two of its own bodies beyond what is allowed or ignored. Contacts with the world and other
-        elements do not count (an operating-space diagram is the robot alone). The joints are restored."""
+        between two of its own bodies beyond what is allowed or ignored. `world`: contacts with the world (the
+        floor) count too. Other elements never count (an operating space is the robot alone). The joints are
+        restored."""
         start = {n: self._joint_get(element, n) for n in joints}
         out = []
+        contacts = getattr(self, "_contacts_of", None)  # a worker may check one element's bodies only (faster)
+        query = (lambda: contacts(element, world)) if contacts else self._contacts
         try:
             for row in values:
                 for n, v in zip(joints, row):
                     self._joint_set(element, n, float(v))
                 hit = False
-                for (a, b), depth in self._contacts().items():
+                for (a, b), depth in query().items():
                     if (pair := (a, b)) in self.ignored or depth <= self.PENETRATION:
                         continue
-                    if self._element_of_body(a) != element or self._element_of_body(b) != element:
+                    ea, eb = self._element_of_body(a), self._element_of_body(b)
+                    if not ((ea == element and eb == element) or
+                            (world and {ea, eb} == {element, None})):
                         continue
                     if depth > self.allowed.get(pair, 0.0) + (self.DEEPER if pair in self.allowed else 0.0):
                         hit = True

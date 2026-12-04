@@ -97,6 +97,18 @@ class CollisionScene:
         for k, (body, _, _) in enumerate(self.shapes):
             self.by_body.setdefault(body, []).append(k)
 
+    def subset(self, bodies: set[int]) -> "CollisionScene":
+        """A scene with only these bodies' shapes (the same geometry objects): checks that concern one robot do
+        not pay for every other robot in the world."""
+        sub = CollisionScene(self.exact)
+        for k, (body, geom, offset) in enumerate(self.shapes):
+            if body in bodies:
+                if k in self.meshes:
+                    sub.meshes[len(sub.shapes)] = self.meshes[k]
+                sub.shapes.append((body, geom, offset))
+        sub.finish({b: g for b, g in self.groups.items() if b in bodies}, self.static & bodies)
+        return sub
+
     def _place(self, world: dict[int, np.ndarray]) -> None:
         import fcl
 

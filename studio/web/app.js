@@ -1259,57 +1259,61 @@ async function showLibrary() {
   box.replaceChildren(...out);
 }
 
-// ---------- operating space (動作領域) ----------
+// ---------- operating space ----------
+const ENV = { point: "j5", n: 8000 };
+
 async function runEnvelope() {
   if (!K.element || !K.frame) return;
   const b = $("#env-run"); b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Computing…");
-  const r = await api("/api/envelope", { element: K.element, frame: K.frame, n: $("#env-col").checked ? 61 : 121,
-    collision: $("#env-col").checked, show: $("#env-show").checked });
+  const r = await api("/api/envelope", { element: K.element, frame: K.frame, n: ENV.n, point: ENV.point,
+    collision: $("#env-col").checked, floor: $("#env-floor").checked, show: $("#env-show").checked });
   b.disabled = false; b.textContent = "Compute";
-  if (r.ok) { K.env = { ...r.result, element: K.element }; renderEnvelope(); }
+  if (r.ok) { K.env = { ...r.result, element: K.element, frame: K.frame }; renderEnvelope(); }
 }
 
 function renderEnvelope() {
   const e = K.env, box = $("#env-out");
-  if (!e || e.element !== K.element) { box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Sweeps joints 2 and 3 over their limits (joint 1 at 0, the wrist at 0) and plots the J5 axis centre: the side view in the arm's plane, the top view over joint 1's range. Compare with the maker's diagram.")); return; }
+  if (!e || e.element !== K.element) {
+    box.replaceChildren(h("div", { class: "hint", style: "margin-top:6px" }, "Samples every joint of the chain over its limits (spread evenly, plus the arm plane's boundary so the reach is accurate), drops the configurations that collide, and plots where the point can be: the side view in the arm's own plane, the top view, and the region in 3D."));
+    return;
+  }
   const d = e.dims, mm = (v) => (v === null || v === undefined ? "–" : `${Math.round(1000 * v)} mm`);
   box.replaceChildren(
     h("div", { class: "metrics five", style: "margin-top:6px" },
       metric(mm(d.max_front), "reach in front"), metric(mm(d.max_back), "reach behind"),
       metric(mm(d.top), "highest (above the base)"), metric(mm(d.bottom), "lowest"),
-      metric(`${Math.round(d.j1_range_deg[0])}…${Math.round(d.j1_range_deg[1])}°`, "joint 1")),
-    h("div", { class: "note" }, `${e.point} · ${e.joints.join(" × ")} grid ${e.n} × ${e.n}: ${e.kept} of ${e.count} poses` + (e.collision ? " without self-collision" : " (joint limits only)") + `. Joint-2 axis ${mm(d.axis2_height)} above the base.` + (e.lateral > 1e-3 ? ` The region is ${mm(e.lateral)} to the side of the arm's plane (shoulder offset).` : "")),
-    h("div", { class: "chart", id: "env-side", style: "height:340px" }), h("div", { class: "chart", id: "env-top", style: "height:320px" }));
+      metric(`${e.volume.toFixed(2)} m³`, "volume (approx.)")),
+    h("div", { class: "note" }, `${e.point} · ${e.joints.length} joints over their limits · ${e.kept} of ${e.count} configurations kept` +
+      (e.collision ? (e.floor ? " (no self-collision, not through the floor)" : " (no self-collision)") : " (joint limits only)") +
+      ` · joint 1 ${Math.round(d.j1_range_deg[0])}…${Math.round(d.j1_range_deg[1])}° · closest to axis 1 ${mm(d.min_radius)} · joint-2 axis ${mm(d.axis2_height)} above the base.`),
+    h("div", { class: "chart", id: "env-side", style: "height:340px" }), h("div", { class: "chart", id: "env-top", style: "height:340px" }));
   if (typeof Plotly === "undefined") return;
-  const cfg = { displayModeBar: false, responsive: true }, base = { font: { size: 11, family: "system-ui" }, paper_bgcolor: "#fff", plot_bgcolor: "#fff" };
-  const r = e.r.map((v) => 1000 * v), z = e.z.map((v) => 1000 * v);
-  const step = 1000 * Math.max(Math.max(...r) - Math.min(...r), Math.max(...z) - Math.min(...z)) / e.n / 1000;
+  const cfg = { displayModeBar: false, responsive: true };
+  const base = { font: { size: 11, family: "system-ui" }, paper_bgcolor: "#fff", plot_bgcolor: "#fff", showlegend: false };
+  const k1000 = (a) => a.map((v) => 1000 * v);
+  const r = k1000(e.r), z = k1000(e.z), x = k1000(e.x), y = k1000(e.y);
+  const marker = { size: 3, color: z, colorscale: [[0, "#2c6fd1"], [1, "#d9853a"]], opacity: 0.5 };
+  const zmin = Math.min(0, ...z), zmax = Math.max(...z), rmin = Math.min(...r), rmax = Math.max(...r);
   Plotly.react("env-side", [
-    { type: "scattergl", mode: "markers", x: r, y: z, marker: { size: Math.max(3, Math.min(8, 300 / e.n)), color: "#7fa8d9", symbol: "square" },
-      text: e.values.map((v) => `${e.joints[0]} ${v[0]}° · ${e.joints[1]} ${v[1]}°`), hovertemplate: "r %{x:.0f} · z %{y:.0f} mm<br>%{text}<extra></extra>", name: "J5 centre" },
-    { type: "scatter", mode: "lines", x: [0, 0], y: [Math.min(0, ...z) - 50, Math.max(...z) + 50], line: { color: "#9ca3af", dash: "dot", width: 1 }, name: "axis 1", hoverinfo: "skip" },
-    { type: "scatter", mode: "lines", x: [Math.min(...r) - 50, Math.max(...r) + 50], y: [0, 0], line: { color: "#6b7280", width: 1 }, name: "base", hoverinfo: "skip" },
-    { type: "scatter", mode: "markers", x: [0], y: [1000 * d.axis2_height], marker: { size: 9, color: "#c62828" }, name: "joint 2", hovertemplate: "joint 2 axis<extra></extra>" }],
-    { ...base, margin: { l: 50, r: 10, t: 28, b: 40 }, title: { text: "Side view (J1 = 0), mm", font: { size: 12 } }, showlegend: false,
-      xaxis: { title: "forward from axis 1", zeroline: false }, yaxis: { title: "height", scaleanchor: "x", zeroline: false },
-      annotations: [{ x: 1000 * d.max_front, y: 1000 * d.axis2_height, text: `R${Math.round(1000 * d.max_front)}`, showarrow: false, xanchor: "left", font: { color: "#1f4e8c" } }] }, cfg);
-  // top view: front radii over joint 1's range, behind radii over the same range turned by 180 degrees
-  const [a0, a1] = d.j1_range_deg, ring = (rIn, rOut, from, to) => {
-    const t = [], rr = [];
-    for (let k = 0; k <= 60; k++) { t.push(from + (to - from) * k / 60); rr.push(rOut); }
-    for (let k = 60; k >= 0; k--) { t.push(from + (to - from) * k / 60); rr.push(rIn); }
-    return { t, rr };
-  };
-  const front = r.filter((v) => v > 0), back = r.filter((v) => v < 0).map((v) => -v);
-  const traces = [];
-  if (front.length) { const f = ring(Math.min(...front), Math.max(...front), a0, a1); traces.push({ type: "scatterpolar", r: f.rr, theta: f.t, fill: "toself", fillcolor: "rgba(127,168,217,0.55)", line: { color: "#5b8fc9" }, name: "in front", hoverinfo: "skip" }); }
-  if (back.length) { const g = ring(Math.min(...back), Math.max(...back), a0 + 180, a1 + 180); traces.push({ type: "scatterpolar", r: g.rr, theta: g.t, fill: "toself", fillcolor: "rgba(127,168,217,0.3)", line: { color: "#5b8fc9", dash: "dot" }, name: "behind (reached over the top)", hoverinfo: "skip" }); }
-  Plotly.react("env-top", traces, { ...base, margin: { l: 30, r: 30, t: 28, b: 20 }, title: { text: `Top view: joint 1 ${Math.round(a0)}…${Math.round(a1)}°, mm`, font: { size: 12 } },
-    showlegend: true, legend: { orientation: "h", y: -0.05 }, polar: { angularaxis: { rotation: 90, direction: "counterclockwise" }, radialaxis: { range: [0, Math.max(...front, ...back, 1) * 1.05] } } }, cfg);
+    { type: "scattergl", mode: "markers", x: r, y: z, marker, hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: [0, 0], y: [zmin - 50, zmax + 50], line: { color: "#9ca3af", dash: "dot", width: 1 }, hoverinfo: "skip" },
+    { type: "scatter", mode: "lines", x: [rmin - 50, rmax + 50], y: [0, 0], line: { color: "#6b7280", width: 1 }, hoverinfo: "skip" },
+    { type: "scatter", mode: "markers", x: [0], y: [1000 * d.axis2_height], marker: { size: 9, color: "#c62828" }, hovertemplate: "joint 2 axis<extra></extra>" }],
+    { ...base, margin: { l: 50, r: 10, t: 28, b: 40 }, title: { text: "Side view: each point in its own arm plane (mm)", font: { size: 12 } },
+      xaxis: { title: "forward from axis 1 (negative: behind)", zeroline: false }, yaxis: { title: "height", scaleanchor: "x", zeroline: false },
+      annotations: [{ x: 1000 * d.max_front, y: 1000 * d.axis2_height, text: `${Math.round(1000 * d.max_front)}`, showarrow: false, xanchor: "left", font: { color: "#1f4e8c" } },
+        { x: -1000 * d.max_back, y: 1000 * d.axis2_height, text: `${Math.round(1000 * d.max_back)}`, showarrow: false, xanchor: "right", font: { color: "#1f4e8c" } }] }, cfg);
+  Plotly.react("env-top", [
+    { type: "scattergl", mode: "markers", x, y, marker, hoverinfo: "skip" },
+    { type: "scatter", mode: "markers", x: [0], y: [0], marker: { size: 9, color: "#c62828" }, hovertemplate: "axis 1<extra></extra>" }],
+    { ...base, margin: { l: 50, r: 10, t: 28, b: 40 }, title: { text: `Top view (mm): joint 1 ${Math.round(d.j1_range_deg[0])}…${Math.round(d.j1_range_deg[1])}°`, font: { size: 12 } },
+      xaxis: { title: "forward at joint 1 = 0", zeroline: false }, yaxis: { title: "left", scaleanchor: "x", zeroline: false } }, cfg);
 }
 
 function wireEnvelope() {
   $("#env-run").addEventListener("click", runEnvelope);
+  $$("#env-point button").forEach((b) => b.addEventListener("click", () => { ENV.point = b.dataset.p; $$("#env-point button").forEach((x) => x.classList.toggle("active", x === b)); }));
+  $$("#env-n button").forEach((b) => b.addEventListener("click", () => { ENV.n = Number(b.dataset.n); $$("#env-n button").forEach((x) => x.classList.toggle("active", x === b)); }));
   $("#env-show").addEventListener("change", (e) => { if (K.env && K.env.element === K.element) { if (e.target.checked) runEnvelope(); else api("/api/envelope", { element: null }); } });
 }
 
