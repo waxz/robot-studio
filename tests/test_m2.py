@@ -194,3 +194,30 @@ def test_isaac_props():
         assert np.isfinite(r["poses"]["pos"]).all()
         assert w.request({"op": "reset"})["poses"]["pos"][box][2] == pytest.approx(0.6)
         assert len(w.request({"op": "body_mesh", "body": box})["faces"]) == 12
+
+
+@needs_mujoco
+def test_joint_target_while_playing():
+    """While the physics plays, selecting a joint and moving it sets its target; the hold drives the joint there."""
+    import time
+
+    from studio.app import StudioApp
+
+    cfg = AppConfig(simulators={"mujoco": SimulatorConfig(python=str(MUJOCO_PY)), "isaac": SimulatorConfig()})
+    path = Path(__file__).parents[1] / "examples" / "anymal_d" / "project.yaml"
+    app = StudioApp(cfg, load_project(path).model_copy(update={"simulator": "mujoco"}), path, port=_free_port(),
+                    verbose=False)
+    key = ("anymal", "LF_KFE")
+    try:
+        app.start()
+        app.play()
+        time.sleep(1.5)  # landed and standing
+        app.select(("joint", key))
+        assert app.sel == ("joint", key)
+        q0 = app.q[key]
+        assert app.move_joint(*key, q0 - 0.5).get("target")
+        time.sleep(2.0)
+        assert app.sim["playing"]
+        assert app.q[key] == pytest.approx(q0 - 0.5, abs=0.2)  # a PD under load: it settles near the target
+    finally:
+        app.close()

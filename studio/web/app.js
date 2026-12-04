@@ -132,7 +132,7 @@ function treeRows() {
         if (S.type === "link") continue;
         if (text && !(`${el.id}/${j.name}`.toLowerCase().includes(text))) continue;
         if (!text && S.type === "all" && hidden.has(i)) continue;
-        rows.push({ kind: "joint", sel: selJoint(el.id, j.name), name: j.name, depth: d, meta: fmtJ(j.value, j) });
+        rows.push({ kind: "joint", sel: selJoint(el.id, j.name), name: j.name, depth: d, meta: fmtJ(j.value, j), key: jointKey(el.id, j.name) });
       }
       if (S.type === "joint") continue;
       if (text && !b.name.toLowerCase().includes(text)) continue;
@@ -161,11 +161,21 @@ function renderTree() {
       r.mirror ? h("span", { class: "tag", title: "mirror plane frame" }, "mirror frame") : null,
       r.issue && r.issue !== "info" ? h("span", { class: `dot ${r.issue}`, title: r.issue }) : null,
       h("span", { class: "meta" }, r.meta || ""));
+    if (r.key) row.dataset.joint = r.key;
     return row;
   });
   tree.replaceChildren(tools, ...els);
   const selected = tree.querySelector(".row.selected");
   if (selected) selected.scrollIntoView({ block: "nearest" });
+}
+
+function updateTreeValues() {   // joint values in place: rebuilding the rows while playing swallows clicks on them
+  const byKey = new Map(st().joints.map((j) => [jointKey(j.element, j.name), j]));
+  for (const row of document.querySelectorAll("#tree .row.joint")) {
+    const j = byKey.get(row.dataset.joint);
+    const meta = row.querySelector(".meta");
+    if (j && meta) meta.textContent = fmtJ(j.value, j);
+  }
 }
 
 // ---------- details ----------
@@ -699,7 +709,7 @@ function onEvent(ev) {
       const sel = s.selection;
       if (wasPlaying !== s.sim.playing) renderDetails();   // the joint controls change meaning (target vs. value)
       else if (sel && sel.kind === "joint") updateJointInPlace(sel.element, sel.name);
-      if ((ev.values || []).length) renderTree();
+      if ((ev.values || []).length) updateTreeValues();
       break;
     }
     case "toast": toast(ev.kind || "info", ev.text); break;
