@@ -302,10 +302,24 @@ function jointDetails(e, n) {
     h("div", { class: "d-actions" }, isolateButton(),
       h("button", { class: "btn small", disabled: !s.capabilities.collision, title: "sweep to each limit; stop at the first new contact",
         onclick: async (ev) => { ev.target.disabled = true; await api("/api/free_range", { element: e, name: n }); await loadState(); } }, "↔ Free range")),
+    dragModeRow(),
     kv([["type", j.type], ["axis", vec(j.axis, 3) + " (child link frame)"], ["limits", j.range ? `${fmtJ(j.range[0], j)} … ${fmtJ(j.range[1], j)}` : "none"]]),
     h("div", { class: "h" }, "Structure"),
     rel([["Robot", [chipFor(selRobot(e))]], ["Parent link", body(parent).element === e ? [chipFor(selLink(parent))] : []], ["Child link", [chipFor(selLink(j.body))]]]),
     s.capabilities.collision ? null : h("div", { class: "alert info" }, "No collision check: " + (s.capabilities.note || ""))];
+}
+
+function dragModeRow() {   // the 3D ring: grab it without clicks on links changing the selection
+  const d = st().display;
+  return h("div", { class: "drag-mode" + (d.drag_lock ? " on" : "") },
+    h("label", { class: "switch mini", title: "clicks on parts in the 3D view keep this joint selected, so the ring can be grabbed where it sits inside a link" },
+      h("input", { type: "checkbox", checked: d.drag_lock, disabled: !d.ring, onchange: (ev) => api("/api/display", { drag_lock: ev.target.checked }) }), h("span"), "drag mode"),
+    h("span", { class: "hint" }, d.ring ? (d.drag_lock ? "selection locked · drag the ring (drawn on top)" : "lock the selection to grab the ring") : "the drag ring is off (Scene tab)"),
+    h("span", { style: "flex:1" }),
+    h("span", { class: "hint" }, "ring"),
+    h("input", { type: "range", min: 0.05, max: 1.0, step: 0.05, value: d.ring_size ?? 0.25, style: "width:90px", title: "ring size (m)", disabled: !d.ring,
+      onchange: (ev) => api("/api/display", { ring_size: Number(ev.target.value) }) }),
+    h("span", { class: "hint mono" }, `${(d.ring_size ?? 0.25).toFixed(2)} m`));
 }
 
 const why = (pairs) => (!pairs || !pairs.length ? "limit" : pairs.map((p) => p.map((x) => x.split("/").pop()).join(" ↔ ")).join(", "));
@@ -923,7 +937,7 @@ function renderIkResult() {
   const cls = r.converged ? "ok" : "warning";
   box.replaceChildren(h("div", { class: `alert ${cls}`, style: "margin-top:8px" },
     h("b", {}, r.converged ? "Reached. " : r.limited ? "Stopped by a collision. " : "Not reached. "),
-    `position error ${(1000 * r.position_error).toFixed(2)} mm` + (r.orientation ? `, rotation error ${deg(r.rotation_error).toFixed(2)}°` : "") +
+    (r.position_error === null ? "no solution" : `position error ${(1000 * r.position_error).toFixed(2)} mm` + (r.orientation ? `, rotation error ${deg(r.rotation_error).toFixed(2)}°` : "")) +
     ` · ${r.iterations} iterations${r.starts > 1 ? `, ${r.starts} starts` : ""}` +
     (r.at_limit && r.at_limit.length ? ` · at a limit: ${r.at_limit.join(", ")}` : "") + (!r.converged && !r.limited ? " · out of reach, or blocked by the joint limits" : "")));
 }
@@ -940,7 +954,14 @@ async function kinSolve() {
 
 function kinDrag(on) {
   K.drag = on;
-  api("/api/ik_target", on ? { element: K.element, frame: K.frame, orientation: K.orientation, check: $("#kin-check").checked } : { element: null });
+  api("/api/ik_target", on ? { element: K.element, frame: K.frame, orientation: K.solver === "all" ? true : K.orientation,
+    check: $("#kin-check").checked, solver: K.solver } : { element: null });
+}
+
+function setTargetFields(t) {   // the 3D target moved: the fields follow (not the one being typed in)
+  K.target = { pos: [...t.pos], rpy: [...t.rpy] };
+  const set = (sel, vals, digits) => $$(sel + " input").forEach((inp, i) => { if (document.activeElement !== inp) inp.value = Number(vals[i]).toFixed(digits); });
+  set("#kin-pos", t.pos, 3); set("#kin-rpy", t.rpy, 1);
 }
 
 function wireKin() {
@@ -952,7 +973,9 @@ function wireKin() {
     K.element = b.element; K.frame = b.name.split("/").slice(1).join("/"); K.target = null; K.ik = null; kinRefresh(); if (K.drag) kinDrag(true);
   });
   $$("#kin-mode button").forEach((b) => b.addEventListener("click", () => { K.orientation = b.dataset.o === "1"; renderKin(); if (K.drag) kinDrag(true); }));
-  $("#kin-from-current").addEventListener("click", () => { if (K.result && !K.result.error) { K.target = { pos: [...K.result.position], rpy: K.result.rpy.map(deg) }; renderKin(); } });
+  $("#kin-from-current").addEventListener("click", () => {
+    if (K.result && !K.result.error) { K.target = { pos: [...K.result.position], rpy: K.result.rpy.map(deg) }; renderKin(); if (K.drag) kinDrag(true); }   // the 3D target back on the frame
+  });
   $("#kin-solve").addEventListener("click", kinSolve);
   $("#kin-drag").addEventListener("change", (e) => kinDrag(e.target.checked));
   $("#kin-check").addEventListener("change", () => { if (K.drag) kinDrag(true); });
@@ -1024,11 +1047,15 @@ function renderSolutions(box) {
   if (!sols.length) { box.replaceChildren(h("div", { class: "alert warning", style: "margin-top:8px" }, K.design && !K.design.solver ? "No closed form and no 1-D search for this arm: use the numerical solver." : "No solution: the target is out of reach.")); return; }
   const exact = sols.filter((s) => s.exact), ok = exact.filter((s) => s.within_limits);
   const shown = sols.length > 40 ? ok.slice(0, 40) : sols;
-  box.replaceChildren(h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
+  const r = K.drag && K.ik && K.ik.position_error !== undefined ? K.ik : null;
+  box.replaceChildren(...[
+    r ? h("div", { class: `alert ${r.converged ? "ok" : "warning"}`, style: "margin-top:8px" }, h("b", {}, r.converged ? "Following the handle. " : r.limited ? "Stopped by a collision. " : "Not reachable. "),
+      r.position_error !== null ? `solution 1 applied: position error ${(1e9 * r.position_error).toFixed(1)} nm, rotation ${(deg(r.rotation_error) * 3600).toFixed(2)}″` : "no exact solution within the limits for this pose") : null,
+    h("div", { class: "note", style: "margin-top:8px" }, `${exact.length} exact solutions, ${ok.length} within the joint limits` + (sols.length > 40 ? ` (showing the first ${shown.length} usable)` : "") + ". Click one to move the arm there; the first is nearest the current pose."),
     h("div", { class: "scroll-table", style: "max-height:260px" }, ...shown.map((s, i) => h("div", { class: "sol " + (s.within_limits && s.exact ? "" : "out"), title: Object.entries(s.values).map(([n, v]) => `${n} ${deg(v).toFixed(1)}°`).join("\n") },
       h("b", {}, i + 1), h("span", {}, s.label || "", h("div", { class: "mono" }, Object.values(s.values).map((v) => deg(v).toFixed(0)).join(" · ") + " °")),
       h("span", { class: "badge " + (s.exact ? (s.within_limits ? "good" : "mid") : "neutral") }, !s.exact ? "approx." : s.within_limits ? `${(s.position_error * 1e9).toFixed(1)} nm` : "outside limits"),
-      h("button", { class: "btn small", disabled: !s.within_limits, onclick: () => api("/api/joints", { element: K.element, values: s.values, check: $("#kin-check").checked }) }, "apply")))));
+      h("button", { class: "btn small", disabled: !s.within_limits, onclick: () => api("/api/joints", { element: K.element, values: s.values, check: $("#kin-check").checked }) }, "apply"))))].filter(Boolean));
 }
 
 async function runCompare() {
@@ -1057,7 +1084,7 @@ async function runCompare() {
 }
 
 function wireDesign() {
-  $$("#kin-solver button").forEach((b) => b.addEventListener("click", () => { K.solver = b.dataset.s; K.sols = null; renderKin(); }));
+  $$("#kin-solver button").forEach((b) => b.addEventListener("click", () => { K.solver = b.dataset.s; K.sols = null; K.ik = null; renderKin(); if (K.drag) kinDrag(true); }));
   $("#kin-compare-run").addEventListener("click", runCompare);
 }
 
@@ -1233,7 +1260,11 @@ function onEvent(ev) {
       break;
     }
     case "toast": toast(ev.kind || "info", ev.text); break;
-    case "ik": K.ik = ev.result; renderIkResult(); kinRefreshSoon(); break;
+    case "ik":
+      K.ik = ev.result;
+      if (ev.target) setTargetFields(ev.target);          // from the 3D target
+      if (ev.solutions) K.sols = ev.solutions;            // dragging with the analytical solver
+      renderIkResult(); kinRefreshSoon(); break;
     case "ik_target": s.ik_target = ev.target; break;
   }
 }

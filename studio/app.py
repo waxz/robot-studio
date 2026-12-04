@@ -183,7 +183,9 @@ class StudioApp:
         self._axis_nodes: list = []
         self.isolate = False
         self.display = {"visual": True, "collision": False, "frames": False, "check": True, "ring": True,
-                        "joint_axes": False, "move": True}
+                        "joint_axes": False, "move": True,
+                        "drag_lock": False,  # joint drag mode: clicks on parts do not change the selection
+                        "ring_size": 0.25}  # m: the joint drag ring
         # editing: the project is the truth; every edit makes a new Project and rebuilds the scene
         self.undo_stack: list[Project] = []
         self.redo_stack: list[Project] = []
@@ -522,7 +524,7 @@ class StudioApp:
             b = scene["bodies"][m["body"]]
             h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
             if b["element"] is not None:
-                h.on_click(lambda _e, _b=m["body"]: self.select(("link", _b)))
+                h.on_click(lambda _e, _b=m["body"]: self._clicked(_b))
             self.meshes[m["kind"]].append(h)
             self._mesh_body[id(h)] = (m["kind"], m["body"])
 
@@ -572,7 +574,9 @@ class StudioApp:
 
     def set_display(self, **flags) -> None:
         for k, v in flags.items():
-            if k in self.display:
+            if k == "ring_size":
+                self.display[k] = float(min(max(float(v), 0.05), 2.0))
+            elif k in self.display:
                 self.display[k] = bool(v) and (k != "check" or self.can_collide)
         self._apply_visibility()
         self._highlight()
@@ -587,6 +591,12 @@ class StudioApp:
         self.emit("display", display=self.display, isolate=self.isolate)
 
     # ---- selection -------------------------------------------------------------------------------------------------
+    def _clicked(self, body: int) -> None:
+        """A click on a part in the 3D view. In joint drag mode the selection stays (the ring is what to grab)."""
+        if self.display.get("drag_lock") and self.sel_joint is not None:
+            return
+        self.select(("link", body))
+
     def select(self, sel: tuple | None) -> None:
         if sel and sel[0] == "link" and self.scene:  # a part of a prop or generated shape: the whole element
             eid = self.scene["bodies"][sel[1]]["element"]
@@ -671,7 +681,7 @@ class StudioApp:
         if len(mesh["faces"]):
             h = sc.add_mesh_simple(f"{_node(b['name'])}/highlight", mesh["vertices"], mesh["faces"], color=HIGHLIGHT,
                                    opacity=0.55, scale=1.01, cast_shadow=False, receive_shadow=False)
-            h.on_click(lambda _e, _b=body: self.select(("link", _b)))
+            h.on_click(lambda _e, _b=body: self._clicked(_b))
             self._highlight_nodes.append(h)
         self.frames[body].show_axes = True
         if self.sel_joint is not None:
@@ -819,7 +829,8 @@ class StudioApp:
         return reply
 
     def solve_ik(self, element: str, frame: str, target: np.ndarray, orientation: bool = True,
-                 check: bool | None = None, restarts: int = 12, apply: bool = True) -> dict:
+                 check: bool | None = None, restarts: int = 12, apply: bool = True,
+                 target_json: dict | None = None) -> dict:
         """IK to a world pose; the result is applied to the robot (with the collision check when on)."""
         k = self.kin(element)
         r = k.ik(frame, target, self._values(element), self._root_world(element), orientation=orientation,
@@ -830,11 +841,38 @@ class StudioApp:
             if r["limited"]:
                 r["converged"] = False
         r["element"], r["frame"] = element, frame
-        self.emit("ik", result={kk: v for kk, v in r.items() if kk != "values"})
+        self.emit("ik", result={kk: v for kk, v in r.items() if kk != "values"}, target=target_json)
         return r
 
+    def _drag_all(self, element: str, frame: str, m: np.ndarray, check: bool | None, final: bool) -> None:
+        """Dragging with the analytical solver: every solution for the handle's pose; the arm takes the one nearest
+        its current pose (continuity while dragging); the panel gets the table."""
+        sols = self.ik_all(element, frame, m)
+        usable = [x for x in sols if x["exact"] and x["within_limits"]]
+        r = {"element": element, "frame": frame, "orientation": True, "starts": 1, "iterations": 0,
+             "joints": list(usable[0]["values"]) if usable else [], "at_limit": []}
+        if usable:  # solve_all sorts them nearest the current values first
+            reply = self.set_joint_values(element, usable[0]["values"], check if final else False)
+            r.update(converged=not reply.get("limited"), limited=bool(reply.get("limited")),
+                     position_error=usable[0]["position_error"], rotation_error=usable[0]["rotation_error"])
+        else:
+            r.update(converged=False, limited=False, position_error=None, rotation_error=None)  # JSON: no NaN
+        self.emit("ik", result=r, solutions=sols[:40], target=self._target_json(m))
+
+    @staticmethod
+    def _target_json(m: np.ndarray) -> dict:
+        from studio.kinematics import _matrix_rpy
+
+        return {"pos": np.asarray(m[:3, 3], float).tolist(), "rpy": [float(np.degrees(a)) for a in _matrix_rpy(m[:3, :3])]}
+
+    def move_ik_target(self, m: np.ndarray) -> None:
+        """Put the 3D target where the panel's target is (a typed target, a solve): no drift between the two."""
+        if self._ik_gizmo is not None:
+            self._ik_gizmo.position = tuple(np.asarray(m[:3, 3], float))
+            self._ik_gizmo.wxyz = tuple(_mat_quat(m[:3, :3]))
+
     def show_ik_target(self, element: str | None, frame: str | None = None, orientation: bool = True,
-                       check: bool = False) -> None:
+                       check: bool = False, solver: str = "num") -> None:
         """A draggable IK target in the 3D view at the frame's pose: dragging solves continuously (no restarts,
         so the arm moves smoothly), releasing solves once more (with restarts and, if asked, the collision check)."""
         if self._ik_gizmo is not None:
@@ -846,7 +884,8 @@ class StudioApp:
             return
         k = self.kin(element)
         t = self._root_world(element) @ k.placement(frame, self._values(element))
-        self.ik_target = {"element": element, "frame": frame, "orientation": orientation, "check": check}
+        self.ik_target = {"element": element, "frame": frame, "orientation": orientation, "check": check,
+                          "solver": solver}
         g = self.server.scene.add_transform_controls("/ik_target", scale=0.25, position=tuple(t[:3, 3]),
                                                      wxyz=tuple(_mat_quat(t[:3, :3])), depth_test=False,
                                                      line_width=3.0, disable_rotations=not orientation)
@@ -857,14 +896,16 @@ class StudioApp:
                 return
             m = np.eye(4)
             m[:3, :3], m[:3, 3] = _quat_mat(g.wxyz), np.asarray(g.position, float)
-            if getattr(ev, "phase", None) == "end":
-                self.solve_ik(element, frame, m, orientation, check, restarts=12)
-                return
-            if self._ik_busy:
+            final = getattr(ev, "phase", None) == "end"
+            if not final and self._ik_busy:
                 return  # the next update brings a newer pose
             self._ik_busy = True
             try:
-                self.solve_ik(element, frame, m, orientation, False, restarts=0)
+                if solver == "all":
+                    self._drag_all(element, frame, m, check, final)
+                else:
+                    self.solve_ik(element, frame, m, orientation, check if final else False,
+                                  restarts=12 if final else 0, target_json=self._target_json(m))
             finally:
                 self._ik_busy = False
 
@@ -1032,7 +1073,7 @@ class StudioApp:
         p, r = self._joint_world(key)
         hinge = j["type"] == "hinge"
         ring = self.server.scene.add_transform_controls(
-            "/joint_ring", scale=0.25, active_axes=(False, True, True) if hinge else (True, False, False),
+            "/joint_ring", scale=self.display.get("ring_size", 0.25), active_axes=(False, True, True) if hinge else (True, False, False),
             disable_axes=hinge, disable_sliders=True, disable_rotations=not hinge, depth_test=False,
             rotation_limits=((lo - q0, hi - q0), (-1000.0, 1000.0), (-1000.0, 1000.0)),
             translation_limits=((lo - q0, hi - q0), (-1e3, 1e3), (-1e3, 1e3)),

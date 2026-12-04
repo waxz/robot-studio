@@ -181,3 +181,52 @@ def test_crx_offset_wrist():
         assert len(sols) in (4, 8, 12, 16)
         assert all(s["position_error"] < 1e-9 and s["rotation_error"] < 1e-9 for s in sols)
         assert min(max(turn(s["values"][n] - q[n]) for n in d.joints) for s in sols) < 1e-6
+
+
+def test_drag_modes():
+    """Joint drag mode keeps the selection on clicks; the IK target with the analytical solver sends every solution
+    while dragging, the arm follows it exactly, and a typed target moves the handle (no drift)."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.kinematics import target_matrix
+    from studio.project import load_project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    path = WORLD / "project.yaml"
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    q = app.subscribe()
+    try:
+        app.start()
+        app.select(("joint", ("abb_irb1200", "joint_2")))
+        link = next(i for i, b in enumerate(app.scene["bodies"]) if b["name"] == "abb_irb1200/link_4")
+        app.set_display(drag_lock=True, ring_size=0.6)
+        app._clicked(link)
+        assert app.sel == ("joint", ("abb_irb1200", "joint_2")) and app.display["ring_size"] == 0.6
+        app.set_display(drag_lock=False)
+        app._clicked(link)
+        assert app.sel == ("link", link)
+
+        app.show_ik_target("kuka_kr6r900", "tool0", True, False, "all")
+        g = app._ik_gizmo
+        start = np.asarray(g.position, float)
+
+        class Ev:
+            phase = "update"
+
+        for k in range(3):
+            g.position = tuple(start + [0.0, 0.02 * (k + 1), -0.01 * (k + 1)])
+            for cb in g._impl_aux.update_cb:
+                cb(Ev)
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        ik = [e for e in events if e["type"] == "ik"]
+        assert ik and ik[-1]["solutions"] and ik[-1]["result"]["converged"]
+        assert ik[-1]["target"]["pos"] == pytest.approx(list(np.asarray(g.position, float)))
+        tool = app._root_world("kuka_kr6r900") @ app.kin("kuka_kr6r900").placement("tool0", app._values("kuka_kr6r900"))
+        assert tool[:3, 3] == pytest.approx(np.asarray(g.position, float), abs=1e-9)  # the arm is at the handle
+        app.move_ik_target(target_matrix([0.4, 0.1, 0.5], None, tool))
+        assert np.asarray(app._ik_gizmo.position) == pytest.approx([0.4, 0.1, 0.5])
+    finally:
+        app.close()

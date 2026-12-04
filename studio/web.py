@@ -294,12 +294,13 @@ class _Handler(BaseHTTPRequestHandler):
                 current = app._root_world(data["element"]) @ app.kin(data["element"]).placement(
                     data["frame"], app._values(data["element"]))
                 target = target_matrix(data["pos"], data.get("rpy_deg"), current)
+                app.move_ik_target(target)  # the 3D target shows what was solved
                 r = app.solve_ik(data["element"], data["frame"], target, bool(data.get("orientation", True)),
                                  data.get("check"))
                 return self._json({"ok": True, "result": r})
             if path == "/api/ik_target":
                 app.show_ik_target(data.get("element"), data.get("frame"), bool(data.get("orientation", True)),
-                                   bool(data.get("check", False)))
+                                   bool(data.get("check", False)), data.get("solver", "num"))
                 return self._json({"ok": True})
             if path == "/api/design":
                 return self._json({"ok": True, "result": app.design_report(data["element"], data["frame"])})
@@ -309,6 +310,7 @@ class _Handler(BaseHTTPRequestHandler):
                 current = app._root_world(data["element"]) @ app.kin(data["element"]).placement(
                     data["frame"], app._values(data["element"]))
                 target = target_matrix(data["pos"], data.get("rpy_deg"), current)
+                app.move_ik_target(target)
                 return self._json({"ok": True, "solutions": app.ik_all(data["element"], data["frame"], target)})
             if path == "/api/joints":
                 r = app.set_joint_values(data["element"], {k: float(v) for k, v in data["values"].items()},

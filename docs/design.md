@@ -276,6 +276,11 @@ at the foot. A checked move costs 0.1-0.3 s with PhysX, 0.01-0.02 s with MuJoCo.
 - Found with it: in the ANYmal D example, straight legs reach 0.6785 m below the base, so the old height of 0.62 m put
   the feet 5.9 cm into the floor. The example now stands at 0.69 m.
 
+Joint drag mode (Explore, joint details): the drag ring is drawn on top of the robot (no depth test), but a small
+ring inside a link was hard to grab, because a click on the link selected the link. "Drag mode" locks the selection:
+clicks on parts in the 3D view no longer change it, so the ring is what the pointer grabs; the ring's size is set
+next to it (0.05-1 m).
+
 ### 3.7 Checks: physical properties
 
 `studio/workers/inspect.py`, run by every worker on its own data (the built-in model, MuJoCo's compiled model, or the
@@ -482,6 +487,11 @@ base). Joint values are the studio's; continuous joints are converted to Pinocch
   40/40, ANYmal D foot (position) 40/40, median error under 0.05 mm, 20-70 ms each. The result is applied to the
   robot as one move (optionally with the collision check: it stops at the first new contact). In the 3D view, a
   draggable target solves while dragging (no restarts: the robot follows smoothly) and once more on release.
+- **One target, two views.** The 3D handle and the target fields are the same target: dragging updates the fields;
+  "Solve" and "Find all solutions" move the handle to the typed target, so the two never drift apart. Dragging uses
+  the chosen solver: numerical (one solution, no restarts while dragging, with restarts on release) or analytical
+  (every solution at each update, the arm takes the one nearest its current pose, and the panel shows the table and
+  the error, as "Find all solutions" does).
 - **Gravity torques** from Pinocchio's RNEA, at the same pose: an independent computation of Checks step 3. They
   agree to 1e-14 N·m on ANYmal D, UR5e and FR3. Note: Pinocchio's `computeTotalMass` leaves out the links welded to
   the fixed root (ANYmal D: 25.2 of 64.5 kg), so the studio's own mass totals stay.
