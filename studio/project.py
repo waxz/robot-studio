@@ -5,6 +5,7 @@ the field is already here so files written now stay valid.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Union
 
@@ -30,6 +31,7 @@ class Pose(_Strict):
 
 class RobotElement(_Strict):
     id: str
+    note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["robot"] = "robot"
     asset: str  # lib://NAME (the robot library), or a URDF / xacro / MJCF / USD path relative to the project folder
     pose: Pose = Field(default_factory=Pose)
@@ -41,6 +43,7 @@ class RobotElement(_Strict):
 
 class GroundElement(_Strict):
     id: str
+    note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["ground"] = "ground"
     shape: Literal["plane"] = "plane"
 
@@ -49,6 +52,7 @@ class PropElement(_Strict):
     """A primitive shape. size: box = full extents (x, y, z); sphere = (radius, -, -); cylinder and capsule =
     (radius, length, -), along z. Static props are fixed in place; dynamic ones fall and collide."""
     id: str
+    note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["prop"] = "prop"
     shape: Literal["box", "sphere", "cylinder", "capsule"] = "box"
     size: Vec3 = (0.3, 0.3, 0.3)
@@ -64,6 +68,7 @@ class GeneratorElement(_Strict):
     plc_simulator builds it: belt and roller conveyors, a pusher diverter, a wheel sorter, an elevator (lift). The
     origin is at the start of the shape, on the ground: everything runs or climbs along +x."""
     id: str
+    note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["generator"] = "generator"
     kind: Literal["stairs", "ramp", "wall", "curved_wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
                   "elevator", "source", "chute", "ir_sensor", "laser_banner"] = "stairs"
@@ -81,6 +86,7 @@ class LayoutElement(_Strict):
     and static walls for the layers given a height (`walls`: layer -> height m). `origin` "lower_left" puts the
     drawing's lower-left corner at the pose; "drawing" its own 0,0. `color` None: the drawing's layer colours."""
     id: str
+    note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["layout"] = "layout"
     file: str | None = None  # relative to the project folder; none: a sketch drawn in the studio (`lines`)
     lines: list[tuple[float, float, float, float]] = Field(default_factory=list)  # sketch: x0, y0, x1, y1 (m)
@@ -172,6 +178,7 @@ class ControllerRef(_Strict):
 class Project(_Strict):
     schema_version: int = SCHEMA_VERSION
     name: str
+    description: str = ""  # free text about the project (YAML comments are lost when the studio saves: use this)
     simulator: SimulatorName = "builtin"
     visual: Visual = Field(default_factory=Visual)
     physics: Physics = Field(default_factory=Physics)
@@ -217,16 +224,106 @@ class Project(_Strict):
 
 
 def load_project(path: Path | str) -> Project:
-    data = yaml.safe_load(Path(path).expanduser().read_text())
+    text = Path(path).expanduser().read_text()
+    data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: not a project file")
+    _comments_to_fields(text, data)
     if data.get("schema_version", SCHEMA_VERSION) > SCHEMA_VERSION:
         raise ValueError(f"{path}: schema_version {data['schema_version']} is newer than this studio understands")
     return Project.model_validate(data)
 
 
+_ELEMENT_LINE = re.compile(r"^\s*-\s*(?:\{\s*)?id:\s*['\"]?([^,'\"}\s]+)")
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w]*)\s*:")
+
+
+def _trailing_comment(line: str) -> str:
+    """A comment at the end of a YAML line (outside quotes), or ""."""
+    quote = None
+    for k, ch in enumerate(line):
+        if ch in "'\"" and (quote is None or quote == ch):
+            quote = None if quote else ch
+        elif ch == "#" and quote is None and (k == 0 or line[k - 1] in " \t"):
+            return line[k + 1:].strip()
+    return ""
+
+
+def _comments_to_fields(text: str, data: dict) -> None:
+    """A hand-written project keeps its YAML comments when the studio saves it: they become fields the first time it is
+    read. The comment block at the top of the file -> the project's `description`; comments just above an element, or
+    at the end of its lines -> that element's `note`; other comments (in physics, say) -> the description, with their
+    section. Fields already set are left as they are."""
+    if "#" not in text:
+        return
+    lines = text.splitlines()
+    header: list[str] = []
+    k = 0
+    while k < len(lines) and (not lines[k].strip() or lines[k].lstrip().startswith("#")):
+        st = lines[k].strip()
+        if st.startswith("#"):
+            header.append(st[1:][1:] if st[1:2] == " " else st[1:])
+        elif header:
+            header.append("")
+        k += 1
+    notes: dict[str, list[str]] = {}
+    other: list[str] = []
+    block: list[str] = []
+    section, current = None, None
+    for line in lines[k:]:
+        st = line.strip()
+        if st.startswith("#"):
+            block.append(st.lstrip("#").strip())
+            continue
+        if not st:
+            continue
+        top = _TOP_KEY.match(line)
+        m = _ELEMENT_LINE.match(line) if section == "elements" else None
+        if top:
+            section, current = top.group(1), None
+            if block:
+                other += [f"({section}) {b}" for b in block]
+        elif m:
+            current = m.group(1)
+            notes.setdefault(current, []).extend(block)
+        elif block:  # comments inside an element or a section, before more of it
+            (notes.setdefault(current, []) if current else other).extend(block if current else [f"({section}) {b}" for b in block])
+        block = []
+        tail = _trailing_comment(line)
+        if tail:
+            if current and section == "elements":
+                notes.setdefault(current, []).append(tail)
+            else:
+                other.append(f"({section}) {tail}" if section else tail)
+    desc = "\n".join(header).strip()
+    if other:
+        desc = (desc + "\n\n" if desc else "") + "\n".join(other)
+    if desc and not data.get("description"):
+        data["description"] = desc
+    for el in data.get("elements") or []:
+        if isinstance(el, dict) and notes.get(str(el.get("id"))) and not el.get("note"):
+            el["note"] = "\n".join(notes[str(el.get("id"))]).strip()
+
+
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _str(dumper, value: str):  # several lines (a description, a note): a readable block, not a quoted string
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style="|" if "\n" in value else None)
+
+
+_Dumper.add_representer(str, _str)
+
+
 def save_project(project: Project, path: Path | str) -> None:
-    Path(path).expanduser().write_text(yaml.safe_dump(project.model_dump(mode="json"), sort_keys=False))
+    data = project.model_dump(mode="json")
+    if not data.get("description"):  # empty text fields are left out of the file
+        data.pop("description", None)
+    for el in data.get("elements") or []:
+        if not el.get("note"):
+            el.pop("note", None)
+    Path(path).expanduser().write_text(yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True))
 
 
 def quick_project(asset: Path | str, name: str | None = None, simulator: SimulatorName = "builtin",

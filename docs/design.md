@@ -1080,6 +1080,12 @@ Element types:
 | `layout` | a 2D drawing on the floor. Imported (DXF; DWG with the ODA File Converter): file, units (auto from `$INSUNITS`), origin (lower-left corner or the drawing's 0,0), crop (a rectangle of it, 3.17), pose, hidden layers, skipped entity types, walls (layer -> height) and their thickness (3.15). A sketch drawn in the studio: no file, `lines` and `arcs` (3.17) |
 | `ground` | plane (heightfield later) |
 
+Every element has a `note` and the project a `description` (free text, edited in the panel). YAML comments do not
+survive the studio writing the file (it dumps the model), so a hand-written file's comments become those fields the
+first time it is read (`project._comments_to_fields`: the top block -> the description; above an element or at the
+end of its lines -> its note; elsewhere -> the description, with its section); empty ones are left out of the file,
+several lines are written as YAML blocks.
+
 Constraints and how each simulator does them:
 
 | Constraint | MuJoCo | Isaac (PhysX) |

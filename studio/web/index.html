@@ -98,6 +98,8 @@
         </div>
         <div class="form">
           <label>name</label><input id="proj-name" class="text" type="text">
+          <label title="what the project is for, how to run it: kept in project.yaml (YAML comments are lost when the studio saves)">description</label>
+          <textarea id="proj-desc" class="text notes" rows="4" spellcheck="true" placeholder="what this project is, how to run it (kept in the file)"></textarea>
           <label>simulator</label><span id="proj-sim" class="seg small"><button data-sim="builtin" title="plain Python: kinematics, collision check, checks; no physics">Built-in</button><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
         </div>
       </div>

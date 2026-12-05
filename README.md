@@ -30,9 +30,14 @@ while you work in the 3D view.
 
 ### Physics (MuJoCo, Isaac Sim)
 
-Play, pause and step the simulation, with gravity and a PD hold on every joint (kp, kd); moving a joint while it runs
-sets that joint's target. Contacts are drawn and counted. Pick the simulator per project: Built-in (plain Python,
-no physics), MuJoCo or Isaac Sim (PhysX).
+Play, pause and step the simulation, with gravity and, as a controller, a PD hold on every joint (kp, kd); moving a
+joint while it runs sets that joint's target. Contacts are drawn and counted. Pick the simulator per project:
+Built-in (plain Python, no physics), MuJoCo or Isaac Sim (PhysX).
+
+Playing is locked to the wall clock, so a controller running beside it (a PLC) sees simulated seconds as real ones:
+choose the speed (0.1x to 8x, or as fast as it goes) and the bar shows the speed it really runs at, how far the
+simulated time is behind the clock, and the slips (when the computer could not keep up and the schedule restarted).
+A slow frame is made up in the next ones, so 1x stays at 1x on average (0.999x on the 240-parcel long line).
 
 ![ANYmal D after 3 s of MuJoCo, joints held, standing on 4 contacts](docs/images/physics.jpg)
 
@@ -152,8 +157,10 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
 - Where conveyors meet, their side frames are cut back automatically (no frame stands over another conveyor), and
   belts run full length (no seam at a joint).
 
-The Project tab keeps the project's own settings: the file, the simulator, physics, the controllers, the display
-options and the mass table.
+The Project tab keeps the project's own settings: the file, the name and a description, the simulator, physics, the
+controllers, the display options and the mass table. Every element has a note too (its form in the Designer; shown in
+Explore). They are what to write instead of YAML comments, which do not survive the studio saving the file: a
+hand-written project's comments become its description and notes the first time the studio reads it.
 
 Explore lists robots (links and joints) and equipment (filtered by kind). The details card shows how a part hangs
 together: a link's owner robot, parent and children; a joint's parent and child links (and its angle, to set); an
@@ -196,9 +203,9 @@ lines.
 
 ![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)
 
-`examples/long_line` is a 113 m loop at 2 m/s with up to 240 parcels, to measure the flow's speed:
+`examples/long_line` is a 113 m loop at 2 m/s with up to 300 parcels from one source, to measure the flow's speed:
 `tools/bench_flow.py examples/long_line` runs it without a browser and reports the real-time factor and where each
-frame's time goes (1.3 x real time with 240 parcels on w1).
+frame's time goes (the simulation alone: about 1.9x real time with 170 parcels on w1; the app plays it at 1x).
 
 ![A merge line: two inductions zipper-merging, the wheel deck sorting, the controller's log of measured parcels](docs/images/merge_line.jpg)
 

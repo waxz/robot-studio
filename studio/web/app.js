@@ -287,6 +287,8 @@ function renderDetails() {
   const known = sel.kind === "link" ? !!body(sel.body) : s.elements.some((x) => x.id === sel.element) && (sel.kind !== "joint" || !!jointOf(sel.element, sel.name));
   if (!known) return;   // selected by an edit whose new state is still on its way: the state event redraws
   const parts = sel.kind === "robot" ? (st().elements.find((x) => x.id === sel.element) || {}).type !== "robot" ? shapeDetails(sel.element) : robotDetails(sel.element) : sel.kind === "link" ? linkDetails(sel.body) : jointDetails(sel.element, sel.name);
+  const note = sel.kind === "robot" && (docEl(sel.element) || {}).note;
+  if (note) parts.splice(1, 0, h("div", { class: "el-note", title: "its note (Designer: the element's form)" }, note));
   box.replaceChildren(...parts.filter((x) => x));
 }
 
@@ -882,6 +884,8 @@ function renderProject() {
   $("#btn-undo").title = `undo the last edit (Ctrl+Z) · ${p.undo} step${p.undo === 1 ? "" : "s"}`;
   const name = $("#proj-name");
   if (document.activeElement !== name) name.value = p.doc.name;
+  const desc = $("#proj-desc");
+  if (document.activeElement !== desc) desc.value = p.doc.description || "";
   $$("#proj-sim button").forEach((b) => b.classList.toggle("active", b.dataset.sim === p.doc.simulator));
 
   $("#add-grid").replaceChildren(...ADD.filter(([kind]) => kind === "robot").map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : kind === "layout" ? "a 2D CAD drawing (DXF) on the floor, to place robots and equipment by" : `add a ${kind}`,
@@ -923,6 +927,9 @@ function renderElementForm(id) {
   const rows = [];
   const row = (label, input) => rows.push(h("label", {}, label), input);
   row("id", h("input", { class: "text", type: "text", value: e.id, spellcheck: "false", onchange: (ev) => { const v = ev.target.value.trim(); if (v && v !== e.id) { S.editId = v; update(e.id, { id: v }); } } }));
+  row(h("span", { title: "what it is, why it is here: kept in project.yaml (YAML comments are lost when the studio saves)" }, "note"),
+    h("textarea", { class: "text notes", rows: (e.note || "").split("\n").length > 1 ? 3 : 1, spellcheck: "true", placeholder: "a note (kept in the file)",
+      onchange: (ev) => { const v = ev.target.value.replace(/\s+$/, ""); if (v !== (e.note || "")) update(e.id, { note: v }); } }, e.note || ""));
   if (e.pose) {
     row("position", xyzInput(e.pose.pos, ["x", "y", "z"], (v) => update(e.id, { pose: { pos: v } }), { step: 0.05 }));
     row("rotation °", xyzInput(e.pose.rpy_deg, ["r", "p", "y"], (v) => update(e.id, { pose: { rpy_deg: v } }), { step: 5, digits: 1 }));
@@ -2605,6 +2612,7 @@ function wire() {
   $("#file-path").addEventListener("keydown", (e) => { if (e.key === "Enter") fileGo(); if (e.key === "Escape") $("#file-path-row").classList.add("hidden"); });
   $("#file-cancel").addEventListener("click", () => $("#file-path-row").classList.add("hidden"));
   $("#proj-name").addEventListener("change", (e) => { const v = e.target.value.trim(); if (v) edit({ action: "project", changes: { name: v } }); });
+  $("#proj-desc").addEventListener("change", (e) => { if (e.target.value !== (doc().description || "")) edit({ action: "project", changes: { description: e.target.value.replace(/\s+$/, "") } }); });
   $$("#proj-sim button").forEach((b) => b.addEventListener("click", () => {
     if (b.dataset.sim !== doc().simulator) { toast("info", `Starting ${b.textContent}…`); edit({ action: "project", changes: { simulator: b.dataset.sim } }); }
   }));

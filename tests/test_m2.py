@@ -257,3 +257,40 @@ def test_play_is_locked_to_the_wall_clock(tmp_path):
             assert app.sim["slips"] == 0
     finally:
         app.close()
+
+
+def test_comments_become_fields_and_survive_a_save(tmp_path):
+    """YAML comments are lost when the studio writes a project: a hand-written file's comments become fields the first
+    time it is read (the top block: the description; above an element or at the end of its line: its note; elsewhere:
+    the description, with the section), and those fields are saved and read back."""
+    path = tmp_path / "project.yaml"
+    path.write_text("""# A test line.
+# Two lines of it.
+schema_version: 1
+name: notes
+physics:
+  # finer steps
+  mujoco: {timestep: 0.002}
+elements:
+  - {id: ground, type: ground}
+  # the main belt
+  - {id: belt, type: generator, kind: belt, params: {length: 2.0}}  # 2 m
+  - id: box
+    type: prop
+    shape: box
+    pose: {pos: [0, 0, 0.5]}  # dropped from 0.5 m
+""")
+    p = load_project(path)
+    assert p.description == "A test line.\nTwo lines of it.\n\n(physics) finer steps"
+    notes = {e.id: e.note for e in p.elements}
+    assert notes == {"ground": "", "belt": "the main belt\n2 m", "box": "dropped from 0.5 m"}
+    p = apply_edit(p, {"action": "project", "changes": {"description": "Edited.\nIn the panel."}})
+    p = apply_edit(p, {"action": "update", "id": "ground", "changes": {"note": "the floor"}})
+    from studio.project import save_project
+
+    save_project(p, path)
+    text = path.read_text()
+    assert "#" not in text and "description: |-" in text and "note: the floor" in text
+    q = load_project(path)
+    assert q.description == "Edited.\nIn the panel." and {e.id: e.note for e in q.elements}["belt"] == "the main belt\n2 m"
+    assert {e.id: e.note for e in q.elements}["ground"] == "the floor"
