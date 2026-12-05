@@ -27,6 +27,16 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
+// The server takes a POST to /api/ only with this session's token (studio/web.py): every fetch of ours carries it.
+const STUDIO_TOKEN = document.querySelector('meta[name="studio-token"]')?.content || "";
+{
+  const plainFetch = window.fetch.bind(window);
+  window.fetch = (url, opt = {}) => {
+    if (typeof url === "string" && url.startsWith("/api/")) opt = { ...opt, headers: { ...(opt.headers || {}), "X-Studio-Token": STUDIO_TOKEN } };
+    return plainFetch(url, opt);
+  };
+}
+
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const r = await fetch(path, opt);

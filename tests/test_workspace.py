@@ -91,7 +91,7 @@ def test_app_switches_projects(ws):
 
         def call(path, body=None):
             req = urllib.request.Request(web.url + path, data=None if body is None else json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json", "X-Studio-Token": web.token})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     return json.loads(r.read())
@@ -113,6 +113,29 @@ def test_app_switches_projects(ws):
         assert r["ok"] and app.project.name == "Fresh one" and Path(r["path"]).parent.parent == ws.resolve()
         assert app.scene is not None and "ground" in app.scene["elements"]
         assert call("/api/state")["workspaces"] == [str(ws.resolve())]
+
+        # only this machine's own page may use the API (studio/web.py): another site's page, a DNS-rebinding name,
+        # a POST without the token are refused; the page carries the token
+        def status(path, headers, body=b"{}"):
+            req = urllib.request.Request(web.url + path, data=body, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        edit = "/api/edit"
+        good = {"Content-Type": "application/json", "X-Studio-Token": web.token}
+        assert status(edit, {"Content-Type": "text/plain"}) == 403  # a simple cross-site request: no token
+        assert status(edit, {**good, "X-Studio-Token": "guess"}) == 403
+        assert status(edit, {**good, "Origin": "https://evil.example"}) == 403
+        assert status(edit, {**good, "Host": "evil.example:80"}) == 403
+        assert status("/api/state", {"Host": "rebind.evil.example"}, None) == 403
+        assert status(edit, {**good, "Origin": web.url}) != 403  # let through (the empty edit itself is invalid)
+        host = web.url.split("//")[1]
+        assert status(edit, {**good, "Host": "localhost:" + host.split(":")[1]}) != 403
+        with urllib.request.urlopen(web.url + "/", timeout=60) as r:
+            assert f'<meta name="studio-token" content="{web.token}">' in r.read().decode()
     finally:
         web.stop()
         app.close()

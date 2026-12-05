@@ -7,6 +7,12 @@ requests are forwarded with "Connection: close" (so a reused browser connection 
 viser); the websocket upgrade is passed through byte for byte. viser's client connects its websocket to its own page
 URL, so /viser/ works without changes to viser.
 
+Only this machine's own pages may use it. Every request must name the server by an IP address or "localhost" in its
+Host header (a DNS-rebinding page names it by its own domain), and a request from a page must come from this
+server's own origin (Origin header); a POST to /api/ must also carry the session's token (X-Studio-Token), which the
+page gets in a <meta> tag when it loads. A page on another site therefore cannot change the project, start external
+controllers or read the state, even while the studio runs on 127.0.0.1.
+
     GET  /                       the page
     *    /viser/...              the 3D view (viser), proxied
     GET  /static/<file>          studio/web/<file>; /static/plotly.min.js from the plotly package
@@ -75,9 +81,12 @@ URL, so /viser/ works without changes to viser.
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import mimetypes
 import queue
+import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -103,7 +112,8 @@ def _plotly_js() -> Path | None:
 class StudioWeb:
     def __init__(self, app, host: str = "127.0.0.1", port: int = 8090):
         self.app = app
-        handler = type("Handler", (_Handler,), {"app": app})
+        self.token = secrets.token_urlsafe(32)  # the page's key to POST /api/ (see the module's docstring)
+        handler = type("Handler", (_Handler,), {"app": app, "token": self.token})
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -121,9 +131,40 @@ class StudioWeb:
         self.httpd.server_close()
 
 
+def _host_ok(host: str | None) -> bool:
+    """A Host header that names this machine by address or as localhost (not a domain a rebinding page controls)."""
+    if not host:
+        return True  # not a browser (HTTP/1.0 clients); browsers always send it
+    name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+    name = name.strip("[]").lower()
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
 class _Handler(BaseHTTPRequestHandler):
     app = None  # set by StudioWeb
+    token = ""  # set by StudioWeb
     protocol_version = "HTTP/1.1"
+
+    def _guard(self, api_post: bool = False) -> bool:
+        """True when the request may go on; otherwise answered with 403. See the module's docstring."""
+        host = self.headers.get("Host")
+        if not _host_ok(host):
+            self._send(403, b"forbidden: unknown Host", "text/plain")
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower() not in (f"http://{host}".lower(), f"https://{host}".lower()):
+            self._send(403, b"forbidden: cross-origin request", "text/plain")
+            return False
+        if api_post and not hmac.compare_digest(self.headers.get("X-Studio-Token", ""), self.token):
+            self._send(403, b"forbidden: missing or wrong X-Studio-Token", "text/plain")
+            return False
+        return True
 
     def log_message(self, *args):  # quiet
         pass
@@ -196,6 +237,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_GET(self):
+        if not self._guard():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/viser" and self.headers.get("Upgrade", "").lower() == "websocket":
             return self._proxy_viser()  # viser's client opens its websocket at its page URL without the slash
@@ -207,8 +250,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/viser/"):
             return self._proxy_viser()
-        if path in ("/", "/index.html"):
-            return self._file(STATIC / "index.html")
+        if path in ("/", "/index.html"):  # the page, with this session's token for the API
+            page = (STATIC / "index.html").read_bytes().replace(
+                b'<meta charset="utf-8">', b'<meta charset="utf-8">\n  <meta name="studio-token" content="'
+                + self.token.encode() + b'">', 1)
+            return self._send(200, page, "text/html; charset=utf-8")
         if path == "/static/plotly.min.js":
             p = _plotly_js()
             return self._file(p) if p else self._send(404, b"plotly not installed", "text/plain")
@@ -267,6 +313,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         app = self.app
         path = self.path.split("?", 1)[0]
+        if not self._guard(api_post=path.startswith("/api/")):
+            self.close_connection = True  # its body is not read
+            return
         if path.startswith("/viser/"):
             return self._proxy_viser()
         try:

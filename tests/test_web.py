@@ -54,7 +54,7 @@ class Studio:
 
     def post(self, path: str, data: dict):
         req = urllib.request.Request(self.web.url + path, json.dumps(data).encode(),
-                                     {"Content-Type": "application/json"})
+                                     {"Content-Type": "application/json", "X-Studio-Token": self.web.token})
         with urllib.request.urlopen(req) as r:
             return json.loads(r.read())
 
