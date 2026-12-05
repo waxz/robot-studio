@@ -44,7 +44,6 @@
       <label class="switch mini" title="gravity on/off"><input type="checkbox" id="sim-gravity"><span></span>gravity</label>
       <input id="sim-g" class="num tiny" type="number" step="0.01" min="0" title="m/s²"><span class="hint">m/s²</span>
       <span id="sim-contacts" class="hint"></span>
-      <span id="sim-flow" class="hint"></span>
     </div>
     <nav class="tabs">
       <button data-tab="explore" class="tab active">Explore</button>
@@ -56,6 +55,7 @@
     <div id="robot-bar" class="chips robot-bar" title="the robot the tabs show; or click a robot in the 3D view"></div>
 
     <section id="tab-explore" class="tabpane active">
+      <div id="parcels-card" class="parcels-card hidden"></div>
       <div class="filters">
 
         <div class="filter-row">

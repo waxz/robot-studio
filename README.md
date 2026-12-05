@@ -170,8 +170,10 @@ steer motor per row and a motor per wheel, an elevator's deck), the diverter's p
 move, IR photo-eyes and laser banners see the parcels, and chutes count them (removing them, or keeping them until
 full). Parcels ride the conveyors the way plc_simulator's kinematic traction does: they take the surface's speed,
 turn with a curve and stay upright, while falling, stacking and pushing are MuJoCo's physics. Select any of it in
-Explore to see its motors and counts live and to command it (speed, run and stop, push, go to a level, steer a row);
-the simulation bar clears all parcels and switches the sources. Chutes can have a slide from the conveyor's height,
+Explore to see its motors and counts live and to command it (speed, run and stop, push, go to a level, steer a row,
+and how it carries: its traction model, the time a parcel takes to reach its speed, its grip); a card at the top of
+Explore shows the parcels out and delivered and clears them or switches the sources. Rollers and belts carry the
+same way (rollers are only drawn differently). Chutes count their parcels per minute and per hour. Chutes can have a slide from the conveyor's height,
 and a diverter's discharge side (or a wheel sorter's, or any belt's, or gaps in it where conveyors merge) has no frame
 in the way. A laser banner mounted on top, over the gap between two conveyors, measures each parcel's length and width.
 
@@ -193,6 +195,10 @@ writes one into the project folder. `examples/conveyor_line` and `examples/merge
 lines.
 
 ![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)
+
+`examples/long_line` is a 113 m loop at 2 m/s with up to 240 parcels, to measure the flow's speed:
+`tools/bench_flow.py examples/long_line` runs it without a browser and reports the real-time factor and where each
+frame's time goes (1.3 x real time with 240 parcels on w1).
 
 ![A merge line: two inductions zipper-merging, the wheel deck sorting, the controller's log of measured parcels](docs/images/merge_line.jpg)
 

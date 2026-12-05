@@ -22,6 +22,8 @@ elements:
      params: {radius: 1.0, start_deg: -90, end_deg: 0, speed: 0.6}}
   - {id: roller_1, type: generator, kind: roller, pose: {pos: [5, 1, 0], rpy_deg: [0, 0, 90]}, params: {length: 3.0, speed: 0.6}}
   - {id: eye_2, type: generator, kind: ir_sensor, pose: {pos: [5, 3.2, 0], rpy_deg: [0, 0, 90]}}
+  # at the diverter: the controller pushes when this eye sees the parcel eye_2 chose (they may queue in between)
+  - {id: eye_div, type: generator, kind: ir_sensor, pose: {pos: [5, 4.3, 0], rpy_deg: [0, 0, 90]}}
   - {id: diverter_1, type: generator, kind: diverter, pose: {pos: [5, 4, 0], rpy_deg: [0, 0, 90]},
      params: {length: 1.0, speed: 0.6, push_speed: 0.7}}
   # the slide starts at the diverter's open side (x 4.67) and runs down into the bin (yaw 180: towards -x)

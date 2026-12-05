@@ -41,7 +41,8 @@ FLOW_KINDS = CONVEYORS | {"source", "chute", "ir_sensor", "laser_banner"}
 PARCEL_GROUP = 3
 PARK_Z = -50.0
 TAU = 0.03            # s, friction traction: how quickly it brings a parcel to the surface velocity (then capped)
-HANDOFF = 0.1         # s, kinematic traction: a parcel takes a new surface velocity over about this long
+HANDOFF = 0.1         # s, kinematic traction: a parcel takes a new surface velocity over about this long (a
+                      # conveyor's `catch_up`; the friction model scales its 0.03 s by catch_up / HANDOFF)
 SURFACE_FRICTION = [0.001, 0.005, 0.0001]
 CARDBOARD = [(0.78, 0.60, 0.40), (0.70, 0.52, 0.33), (0.85, 0.70, 0.50), (0.62, 0.47, 0.32), (0.90, 0.80, 0.62)]
 
@@ -98,7 +99,9 @@ class Unit:
         self.id, self.kind = el["id"], el["kind"]
         self.p = params(el)
         self.R, self.t, self.q = _frame(el)
-        self.mu = float(el.get("friction", 0.8))
+        self.mu = float(el.get("friction", 0.8))  # grip: the friction traction's limit, mu * m * g
+        self.mode = str(self.p.get("traction", "project"))   # kinematic | friction | project (the project's)
+        self.catch_up = max(0.005, float(self.p.get("catch_up", HANDOFF)))  # s to the surface's speed
         self.mocap: list[tuple[int, np.ndarray, list, str]] = []  # (mocap id, local pos, local quat, group)
         self.motors: dict[str, Motor] = {}
         self.run = True
@@ -133,6 +136,8 @@ class Unit:
         self.on = True
         self.next = 0.3
         self.spawned = self.count = self.edges = 0
+        self.times: list[float] = []              # a chute: when each parcel was counted (since the last reset)
+        self.since = 0.0                          # ... and when counting started
         self.blocked = False
         self.full = False
         self.inside = set()
@@ -149,6 +154,9 @@ class Unit:
 
     def world_dir(self, v: np.ndarray) -> np.ndarray:
         return self.R @ v
+
+    def stats(self) -> dict:
+        return _rates(self.times, self.since, getattr(self, "now", 0.0))
 
     # ---- the conveying surface ---------------------------------------------------------------------------------
     def surface_velocity(self, x: np.ndarray) -> tuple[np.ndarray, float]:
@@ -168,6 +176,25 @@ class Unit:
             a = np.radians(self.p["travel_deg"])
             return self.world_dir(np.array([speed * np.cos(a), speed * np.sin(a), 0.0])), 0.0
         return self.world_dir(np.array([speed, 0.0, 0.0])), 0.0
+
+    def surface_velocities(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """surface_velocity for many world points at once (n, 3): velocities (n, 3) and turn rates (n,)."""
+        n = len(X)
+        if self.kind == "wheel_sorter":  # per row and wheel: point by point
+            out = [self.surface_velocity(x) for x in X]
+            return np.array([o[0] for o in out]).reshape(n, 3), np.array([o[1] for o in out], float)
+        speed = self.motors["belt"].actual
+        if self.kind in ("curved_belt", "curved_roller"):
+            w = self.sign * speed / self.rc
+            loc = (X - self.t) @ self.R  # each row: R.T @ (x - t)
+            v = np.stack([-w * loc[:, 1], w * loc[:, 0], np.zeros(n)], axis=1)
+            return v @ self.R.T, np.full(n, w)
+        if self.kind == "polygon_belt":
+            a = np.radians(self.p["travel_deg"])
+            v = self.world_dir(np.array([speed * np.cos(a), speed * np.sin(a), 0.0]))
+        else:
+            v = self.world_dir(np.array([speed, 0.0, 0.0]))
+        return np.tile(v, (n, 1)), np.zeros(n)
 
     # ---- moving parts --------------------------------------------------------------------------------------------
     def place_mocap(self, d) -> None:
@@ -194,6 +221,8 @@ class Unit:
         if "belt" in self.motors:
             m = self.motors["belt"]
             out.update(speed=m.actual, set=m.set, run=self.run)
+        if self.kind in CONVEYORS:
+            out.update(traction=self.mode, catch_up=self.catch_up, grip=self.mu)
         if self.kind == "diverter":
             out.update(stroke=self.motors["stroke"].actual, stroke_set=self.motors["stroke"].set)
         if self.kind == "elevator":
@@ -209,7 +238,7 @@ class Unit:
                        pool=len(self.slots), blocked=self.blocked)
         if self.kind == "chute":
             out.update(count=self.count, inside=len(self.inside), full=self.full, mode=self.p["mode"],
-                       capacity=int(self.p["capacity"]))
+                       capacity=int(self.p["capacity"]), stats=self.stats())
         if self.kind in ("ir_sensor", "laser_banner"):
             out.update(blocked=any(self.beam_state), beams=list(self.beam_state), edges=self.edges)
         if self.kind == "laser_banner" and self.p["mount"] == "top":
@@ -217,6 +246,15 @@ class Unit:
         if self.notes:
             out["notes"] = dict(self.notes)
         return out
+
+
+def _rates(times: list[float], since: float, now: float) -> dict:
+    """Throughput: the counts since `since` (per minute and per hour, averaged over the time counted) and in the last
+    minute."""
+    span = max(now - since, 1e-9)
+    n = len(times)
+    return {"total": n, "per_min": round(60.0 * n / span, 2), "per_hour": round(3600.0 * n / span, 1),
+            "last_min": sum(1 for t in times if t > now - 60.0), "seconds": round(span, 1)}
 
 
 class ControllerIO:
@@ -387,6 +425,11 @@ class Flow:
                 self.parcels.append(slot)
                 if u is not None:
                     u.slots.append(slot)
+        for k, s_ in enumerate(self.parcels):
+            s_["i"] = k
+        self.p_body = np.array([s_["body"] for s_ in self.parcels], np.int64)  # per parcel: its body, its velocity's
+        self.p_v = np.array([s_["v"] for s_ in self.parcels], np.int64)        # first index in qvel, active or not
+        self.p_active = np.zeros(len(self.parcels), bool)
         self.geomgroup = np.zeros(6, np.uint8)
         self.geomgroup[PARCEL_GROUP] = 1
         self.reset()
@@ -440,6 +483,8 @@ class Flow:
         m.body_gravcomp[s["body"]] = 1.0
         d.xfrc_applied[s["body"]] = 0
         s["active"] = False
+        if hasattr(self, "p_active"):
+            self.p_active[s["i"]] = False
 
     def _collide(self, s: dict, on: int) -> None:
         """Contacts on or off; the broad phase also keeps a per-body mask, made from the geoms when compiled."""
@@ -456,6 +501,7 @@ class Flow:
         self._collide(s, 1)
         m.body_gravcomp[s["body"]] = 0.0
         s["active"] = True
+        self.p_active[s["i"]] = True
 
     # ---- every physics step ------------------------------------------------------------------------------------------
     def before_step(self, dt: float) -> None:
@@ -468,10 +514,12 @@ class Flow:
         self._traction(dt)
 
     def _traction(self, dt: float) -> None:
+        """Each parcel on conveyors: carried as the conveyor it touches most says (its traction, else the project's).
+        Arrays over the contacts and the parcels: a long line has hundreds of parcels and a thousand contacts at every
+        physics step (tools/bench_flow.py)."""
         m, d = self.m, self.d
-        for s in self.parcels:
-            if s["active"]:
-                d.xfrc_applied[s["body"]] = 0
+        if len(self.p_body):
+            d.xfrc_applied[self.p_body[self.p_active]] = 0
         for unit in self.order:
             unit.touch = set()
         n = d.ncon
@@ -481,20 +529,34 @@ class Flow:
         g1, g2 = pairs[:, 0], pairs[:, 1]
         p = np.concatenate([self.parcel_of[g1], self.parcel_of[g2]])
         u = np.concatenate([self.surface_unit[g2], self.surface_unit[g1]])
-        pushed = set(p[(p >= 0) & np.concatenate([self.machine[g2], self.machine[g1]])].tolist())
+        mach = np.concatenate([self.machine[g2], self.machine[g1]])
+        pushed = np.unique(p[(p >= 0) & mach])
         ok = (p >= 0) & (u >= 0)
         if not ok.any():
             return
-        g = float(np.linalg.norm(m.opt.gravity))
-        touches: dict[int, dict[int, int]] = {}
-        for pi, ui in zip(p[ok], u[ok]):
-            touches.setdefault(int(pi), {}).setdefault(int(ui), 0)
-            touches[int(pi)][int(ui)] += 1
-            self.order[int(ui)].touch.add(int(pi))
-        if self.traction == "kinematic":
-            self._kinematic(touches, pushed, dt)
+        nu = len(self.order)
+        code, cnt = np.unique(p[ok].astype(np.int64) * nu + u[ok], return_counts=True)  # (parcel, unit) pairs, contacts
+        pp, uu = code // nu, code % nu
+        for ui in np.unique(uu):
+            self.order[int(ui)].touch = set(pp[uu == ui].tolist())
+        # the conveyor each parcel touches most: its traction decides
+        order = np.lexsort((-cnt, pp))
+        first = np.ones(len(order), bool)
+        first[1:] = pp[order][1:] != pp[order][:-1]
+        main = dict(zip(pp[order][first].tolist(), uu[order][first].tolist()))
+        modes = {ui: (self.traction if self.order[ui].mode == "project" else self.order[ui].mode) for ui in set(main.values())}
+        kin = np.array([pi for pi, ui in main.items() if modes[ui] == "kinematic"], np.int64)
+        fri = [pi for pi, ui in main.items() if modes[ui] != "kinematic"]
+        if len(kin):
+            self._kinematic_many(kin, pp, uu, cnt, pushed, dt)
+        if not fri:
             return
-        for pi, per_unit in touches.items():
+        g = float(np.linalg.norm(m.opt.gravity))
+        friction: dict[int, dict[int, int]] = {}
+        sel = np.isin(pp, fri)
+        for pi, ui, k in zip(pp[sel].tolist(), uu[sel].tolist(), cnt[sel].tolist()):
+            friction.setdefault(pi, {})[ui] = k
+        for pi, per_unit in friction.items():
             s = self.parcels[pi]
             b = s["body"]
             x = d.xipos[b]
@@ -507,13 +569,14 @@ class Flow:
                 unit = self.order[ui]
                 share = k / total
                 vs, ws = unit.surface_velocity(x)
-                f = s["mass"] * (vs[:2] - v[:2]) / TAU
+                tau = unit.catch_up * TAU / HANDOFF  # its catch-up time, scaled as the friction model's own 0.03 s
+                f = s["mass"] * (vs[:2] - v[:2]) / tau
                 cap = unit.mu * s["mass"] * g * share
                 norm = float(np.hypot(*f))
                 if norm > cap:
                     f *= cap / norm
                 force[:2] += f
-                t = s["izz"] * (ws - wz) / TAU
+                t = s["izz"] * (ws - wz) / tau
                 tcap = cap * 0.25 * float(np.hypot(s["half"][0], s["half"][1]))
                 torque += float(np.clip(t, -tcap, tcap))
             d.xfrc_applied[b, :3] = force
@@ -524,12 +587,49 @@ class Flow:
             ixy = s["mass"] * (s["half"][2] ** 2 + max(s["half"][0], s["half"][1]) ** 2) / 3
             d.xfrc_applied[b, 3:5] = -ixy * w_world[:2] / TAU
 
+    def _kinematic_many(self, kin: np.ndarray, pp: np.ndarray, uu: np.ndarray, cnt: np.ndarray, pushed: np.ndarray,
+                        dt: float) -> None:
+        """_kinematic for many parcels at once: each takes its conveyors' surface velocity (weighted by their shares of
+        its contacts) over their catch-up time, turns with a curve, and stays upright."""
+        d = self.d
+        kin = kin[~np.isin(kin, pushed)]  # a parcel a machine pushes is left to the push
+        if not len(kin):
+            return
+        sel = np.isin(pp, kin)
+        pp, uu, w = pp[sel], uu[sel], cnt[sel].astype(float)
+        slot = np.searchsorted(kin, pp)  # kin is sorted (from a dict of sorted keys): each pair's row
+        tot = np.bincount(slot, weights=w, minlength=len(kin))
+        share = w / tot[slot]
+        X = d.xipos[self.p_body[pp]]
+        V, W = np.zeros((len(pp), 3)), np.zeros(len(pp))
+        catch = np.zeros(len(pp))
+        for ui in np.unique(uu):
+            rows = uu == ui
+            unit = self.order[int(ui)]
+            V[rows], W[rows] = unit.surface_velocities(X[rows])
+            catch[rows] = unit.catch_up
+        vs = np.stack([np.bincount(slot, weights=V[:, k] * share, minlength=len(kin)) for k in range(2)], axis=1)
+        ws = np.bincount(slot, weights=W * share, minlength=len(kin))
+        k = np.minimum(1.0, dt / np.bincount(slot, weights=catch * share, minlength=len(kin)))
+        vi = self.p_v[kin]
+        vx, vy = d.qvel[vi], d.qvel[vi + 1]
+        c, sn = np.cos(ws * dt), np.sin(ws * dt)  # on a curve: turn the velocity with the surface first (no drift out)
+        vx, vy = c * vx - sn * vy, sn * vx + c * vy
+        d.qvel[vi] = vx + (vs[:, 0] - vx) * k
+        d.qvel[vi + 1] = vy + (vs[:, 1] - vy) * k
+        R = d.xmat[self.p_body[kin]].reshape(-1, 3, 3)
+        wl = np.stack([d.qvel[vi + 3], d.qvel[vi + 4], d.qvel[vi + 5]], axis=1)
+        ww = np.einsum("nij,nj->ni", R, wl)  # angular velocity in the world
+        ww[:, :2] = 0.0  # upright on a conveyor
+        ww[:, 2] += (ws - ww[:, 2]) * k
+        wl = np.einsum("nji,nj->ni", R, ww)  # back to the body frame (R transposed)
+        d.qvel[vi + 3], d.qvel[vi + 4], d.qvel[vi + 5] = wl[:, 0], wl[:, 1], wl[:, 2]
+
     def _kinematic(self, touches: dict[int, dict[int, int]], pushed: set, dt: float) -> None:
         """plc_simulator's kinematic traction: a parcel on conveyors takes their surface velocity (each its share),
         eased in over HANDOFF seconds, turns with a curve, and stays upright (no roll or pitch on a conveyor). Gravity,
         falling and the collisions between parcels stay MuJoCo's; a parcel a machine pushes is left to the push."""
         d = self.d
-        k = min(1.0, dt / HANDOFF)
         for pi, per_unit in touches.items():
             if pi in pushed:
                 continue
@@ -537,11 +637,14 @@ class Flow:
             b, v = s["body"], s["v"]
             x = d.xipos[b]
             total = sum(per_unit.values())
-            vs, ws = np.zeros(3), 0.0
+            vs, ws, catch = np.zeros(3), 0.0, 0.0
             for ui, n in per_unit.items():
-                a, w = self.order[ui].surface_velocity(x)
+                unit = self.order[ui]
+                a, w = unit.surface_velocity(x)
                 vs += a * n / total
                 ws += w * n / total
+                catch += unit.catch_up * n / total  # each conveyor's own catch-up time, by its share
+            k = min(1.0, dt / catch)
             if ws:  # on a curve: turn the velocity with the surface first (centripetal), or the easing lags and drifts out
                 c, sn = np.cos(ws * dt), np.sin(ws * dt)
                 vx, vy = d.qvel[v], d.qvel[v + 1]
@@ -596,6 +699,9 @@ class Flow:
 
     def _chute(self, u: Unit) -> None:
         p = u.p
+        u.now = float(self.d.time)
+        if len(u.times) > 20000:  # an hour of a busy chute is plenty for the rates
+            del u.times[:-20000]
         L, W, h, wall = p["length"], p["width"], p["height"], p["wall"]
         for k, s in enumerate(self.parcels):
             if not s["active"]:
@@ -604,10 +710,12 @@ class Flow:
             inside = self._in_box(u, self.d.xipos[s["body"]], 0, L, -W / 2, W / 2, h - 0.02, h + wall + 0.02)
             if inside and p["mode"] == "delete":
                 u.count += 1
+                u.times.append(float(self.d.time))
                 self._park(s)
             elif inside and k not in u.inside:
                 u.inside.add(k)
                 u.count += 1
+                u.times.append(float(self.d.time))
             elif not inside:
                 u.inside.discard(k)
         u.full = p["mode"] == "keep" and len(u.inside) >= int(p["capacity"])
@@ -717,6 +825,14 @@ class Flow:
             u.full = False
         if msg.get("reset_count") and u.kind in ("chute", "ir_sensor", "laser_banner", "source"):
             u.count = u.edges = u.spawned = 0
+            u.times, u.since = [], float(self.d.time)
+        if u.kind in CONVEYORS:  # how it carries, live (the project keeps its own numbers)
+            if msg.get("traction") in ("project", "kinematic", "friction"):
+                u.mode = msg["traction"]
+            if "catch_up" in msg:
+                u.catch_up = max(0.005, float(msg["catch_up"]))
+            if "grip" in msg:
+                u.mu = max(0.0, float(msg["grip"]))
 
     def scene_info(self) -> dict:
         """What the app draws once: each sensor's beams in the world."""

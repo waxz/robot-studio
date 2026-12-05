@@ -61,7 +61,7 @@ class WorkerClient:
             [self.python, "-I", str(WORKERS[self.simulator]), "--address", f"{host}:{port}"],
             stdout=self._logf, stderr=subprocess.STDOUT, env={**os.environ, **self._env, protocol.AUTHKEY_ENV: key})
         accepted: dict = {}
-        t = threading.Thread(target=lambda: accepted.update(conn=listener.accept()), daemon=True)
+        t = threading.Thread(target=lambda: accepted.update(conn=protocol.no_delay(listener.accept())), daemon=True)
         t.start()
         deadline = time.monotonic() + timeout
         while t.is_alive():

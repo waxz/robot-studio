@@ -147,7 +147,8 @@ class BuiltinWorker(SimWorker, ContactLimits):
                     from studio.urdf.model import Look
 
                     data = glb([(mesh, Look(rgba=tuple(rgba)))])
-                    meshes += [{"body": k, "kind": "collision", "glb": data}, {"body": k, "kind": "visual", "glb": data}]
+                    if shape.get("draw", True):  # a contact surface only (a roller conveyor's) is not drawn
+                        meshes += [{"body": k, "kind": "collision", "glb": data}, {"body": k, "kind": "visual", "glb": data}]
                     self.visual[k] = [mesh]
                     if shape.get("collide", True) and shape["type"] == "prism":
                         coll.add_mesh(k, mesh)

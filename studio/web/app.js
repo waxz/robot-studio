@@ -810,9 +810,11 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   interval: "between two parcels (± jitter)", pool: "parcels out at once at most", mode: "delete: removed and counted; keep: they pile up, full at capacity",
   capacity: "full at this many parcels (keep)", span: "beam length, across the belt", beam_height: "above the floor",
   outline: "its corners, x,y in metres in its own frame (x,y x,y x,y ...): draw it with Click to place", travel_deg: "the direction it carries, in its frame (0 = +x)",
+  traction: "how it carries parcels: project (the project's choice, Project tab), kinematic (the parcel takes its speed over the catch-up time) or friction (pulled by at most grip μ·m·g)",
+  catch_up: "seconds for a parcel to reach this conveyor's speed (kinematic; friction: scaled the same way)",
   frame_edges: "edges with a guide rail: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open (set them in the edges table)" };
 const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" } };
-const PARAM_UNITS_MORE = { radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
+const PARAM_UNITS_MORE = { catch_up: "s", traction: "", radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
   span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m", travel_deg: "°", outline: "", frame_edges: "" };
@@ -940,7 +942,9 @@ function renderElementForm(id) {
   if (e.type === "generator" && e.kind === "polygon_belt") row(h("span", { title: "edge i runs from corner i to corner i + 1 (the outline's order)" }, "edges"), polygonEdges(e));
   if (e.type === "prop" || e.type === "generator") {
     row("colour", h("input", { type: "color", value: hex(e.color), onchange: (ev) => update(e.id, { color: unhex(ev.target.value) }) }));
-    row("friction", numInput(e.friction, (v) => update(e.id, { friction: v }), { step: 0.05, min: 0 }));
+    const conveyor = e.type === "generator" && CONVEYOR_SET.has(e.kind);
+    row(conveyor ? h("span", { title: "the friction traction's grip: it pulls a parcel by at most μ·m·g (a hard start slips)" }, "grip μ") : "friction",
+      numInput(e.friction, (v) => update(e.id, { friction: v }), { step: 0.05, min: 0 }));
   }
   if (e.type === "layout") layoutForm(e, row);
   if (e.type === "robot") {
@@ -1018,8 +1022,14 @@ function renderPhysicsForm() {
     row("timestep s", numInput(ph.timestep, (v) => set({ timestep: v }), { step: 0.0005, min: 0.0001 }));
     row("integrator", h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
       ...["implicitfast", "implicit", "RK4", "Euler"].map((x) => h("option", { value: x, selected: x === ph.integrator }, x))));
-    row(h("span", { title: "how conveyors carry parcels. kinematic: a parcel takes the surface's velocity (eased over 0.1 s) and stays upright: smooth and stable, as plc_simulator. friction: pulled by at most μ·m·g, so it slips on a hard start" }, "conveyors"),
+    row(h("span", { title: "how conveyors carry parcels (each conveyor can choose its own: its traction). kinematic: a parcel takes the surface's velocity over the conveyor's catch-up time and stays upright: smooth and stable, as plc_simulator. friction: pulled by at most grip μ·m·g, so it slips on a hard start" }, "traction"),
       seg([["kinematic", "kinematic"], ["friction", "friction"]], ph.traction || "kinematic", (v) => set({ traction: v })));
+    row(h("span", { title: "the conveying surfaces' contact priority: they decide the contact's friction against parcels (MuJoCo geom priority)" }, "surface priority"),
+      numInput(ph.surface_priority ?? 1, (v) => set({ surface_priority: Math.max(0, Math.round(v)) }), { step: 1, min: 0 }));
+    row(h("span", { title: "the contact friction on conveying surfaces: about 0 lets the traction alone drive; higher adds MuJoCo's own friction (it then drags parcels too)" }, "surface friction"),
+      numInput(ph.surface_friction ?? 0.001, (v) => set({ surface_friction: v }), { step: 0.001, min: 0 }));
+    row(h("span", { title: "parcels against everything that is not a conveying surface: walls, chutes, slides, each other" }, "parcel friction"),
+      numInput(ph.parcel_friction ?? 0.5, (v) => set({ parcel_friction: v }), { step: 0.05, min: 0 }));
   } else {
     row("dt s", numInput(ph.dt, (v) => set({ dt: v }), { step: 0.001, min: 0.0001 }));
   }
@@ -1076,7 +1086,16 @@ function flowBlock(eid, d) {
     row("parcels", btn("▶ On", { on: true }), btn("■ Off", { on: false }), h("button", { class: "btn small", title: "remove every parcel in the scene", onclick: () => api("/api/command", { clear: true }) }, "Remove all"));
     row("interval s", numInput(p.interval, (v) => flowCmd(eid, { interval: v }), { step: 0.5, min: 0.1 }));
   }
-  if (d.kind === "chute") row("", btn("Empty", { empty: true }, "remove the parcels in it"), btn("Reset count", { reset_count: true }));
+  if (d.kind === "chute") row("", btn("Empty", { empty: true }, "remove the parcels in it"), btn("Reset count", { reset_count: true }, "the count and the rates start over"));
+  if (CONVEYOR_SET.has(d.kind)) {   // how it carries, live; "keep" writes it into the project (a rebuild)
+    const tr = st().flow && st().flow.units && st().flow.units[eid];
+    const mode = (tr && tr.traction) || p.traction || "project";
+    row(h("span", { title: PARAM_HELP.traction }, "traction"), seg([["project", "project"], ["kinematic", "kinematic"], ["friction", "friction"]], mode, (v) => flowCmd(eid, { traction: v })));
+    row(h("span", { title: PARAM_HELP.catch_up }, "catch-up s"), numInput(tr ? tr.catch_up : p.catch_up, (v) => flowCmd(eid, { catch_up: v }), { step: 0.02, min: 0.005 }),
+      h("span", { class: "hint" }, "grip μ"), numInput(tr ? tr.grip : d.friction, (v) => flowCmd(eid, { grip: v }), { step: 0.05, min: 0 }),
+      h("button", { class: "btn small", title: "write these into the project (the simulation restarts)",
+        onclick: () => { const u = st().flow.units[eid] || {}; update(eid, { params: { ...d.params, traction: u.traction, catch_up: u.catch_up }, friction: u.grip }); } }, "Keep"));
+  }
   if (d.kind === "ir_sensor" || d.kind === "laser_banner") row("", btn("Reset count", { reset_count: true }));
   setTimeout(updateFlowLive, 0);
   return h("div", {}, h("div", { class: "h" }, "Live"), h("div", { id: "flow-live", "data-el": eid, class: "flow-live" }),
@@ -1086,15 +1105,7 @@ function flowBlock(eid, d) {
 function updateFlowLive() {
   const flow = st().flow;
   const box = document.getElementById("flow-live");
-  const bar = $("#sim-flow");
-  if (!flow) bar.replaceChildren();
-  else if (!bar.querySelector(".n")) {
-    bar.replaceChildren("· ", h("span", { class: "n" }), " ",
-      h("a", { class: "link", title: "remove every parcel in the scene", onclick: () => api("/api/command", { clear: true }) }, "clear"), " · ",
-      h("a", { class: "link", title: "stop every source", onclick: () => api("/api/command", { sources: false }) }, "sources off"), " · ",
-      h("a", { class: "link", title: "start every source", onclick: () => api("/api/command", { sources: true }) }, "on"));
-  }
-  if (flow) bar.querySelector(".n").textContent = `${flow.parcels} parcel${flow.parcels === 1 ? "" : "s"}`;
+  renderParcelsCard();
   renderController();
   if (!box) return;
   const u = flow && flow.units[box.dataset.el];
@@ -1106,7 +1117,13 @@ function updateFlowLive() {
   if (u.kind === "elevator") out.push(["lift", `level ${f2(u.level)} → ${f2(u.level_set)}`, u.on_deck ? "loaded" : "empty"]);
   if (u.kind === "wheel_sorter") u.steer.forEach((a, i) => out.push([`row ${i}`, `${a.toFixed(0)}° → ${u.steer_set[i].toFixed(0)}°`, `${f2(u.wheels[i].reduce((x, y) => x + y, 0) / u.wheels[i].length)} m/s`]));
   if (u.kind === "source") out.push(["parcels", `${u.spawned} made · ${u.active} of ${u.pool} out`, h("span", {}, pillOf(u.on, "on", "off", "good"), " ", u.blocked ? pillOf(true, "area not clear", "") : "")]);
-  if (u.kind === "chute") out.push(["count", `${u.count} · ${u.inside} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
+  if (u.kind === "chute") {
+    out.push(["count", `${u.count} · ${u.inside} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
+    const r = u.stats || {};
+    out.push(["rate", `${Number(r.per_min || 0).toFixed(1)} / min · ${Math.round(r.per_hour || 0)} / h`, `average over ${fmtDur(r.seconds || 0)}`]);
+    out.push(["last minute", `${r.last_min || 0}`, "parcels in the last 60 s (simulated)"]);
+  }
+  if (u.traction) out.push(["traction", `${u.traction}${u.traction === "project" ? ` (${((doc().physics || {}).mujoco || {}).traction || "kinematic"})` : ""}`, `catch-up ${Number(u.catch_up).toFixed(2)} s · grip μ ${Number(u.grip).toFixed(2)}`]);
   if (u.kind === "ir_sensor" || u.kind === "laser_banner") out.push(["beam", pillOf(u.blocked, "blocked", "clear"), `${u.edges} parcels${u.beams.length > 1 ? " · " + u.beams.map((b) => (b ? "●" : "○")).join("") : ""}`]);
   if (u.measured) out.push(["measured", `${(u.measured.length * 1000).toFixed(0)} × ${(u.measured.width * 1000).toFixed(0)} mm`, `length × width, parcel ${u.measured.count} · ±${(u.measured.pitch * 1000).toFixed(0)} mm across`]);
   for (const [k, v] of Object.entries(u.notes || {})) out.push([k, typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v), "controller"]);
@@ -1139,6 +1156,34 @@ function ctrlStatus(c, info) {   // [label, pill class, detail]
   if (l.error) return ["error", "bad", "stopped by an error (below); fix the file, then Reload"];
   return [sim.playing ? "running" : "loaded", "good", `${l.steps || 0} scans so far`];
 }
+const fmtDur = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${(s / 60).toFixed(1)} min` : `${(s / 3600).toFixed(2)} h`);
+// the parcels, line-wide (Explore): only when the project has a source; live in MuJoCo
+function renderParcelsCard() {
+  const card = $("#parcels-card");
+  if (!card || !doc()) return;
+  const sources = doc().elements.filter((e) => e.type === "generator" && e.kind === "source");
+  card.classList.toggle("hidden", !sources.length);
+  if (!sources.length) return;
+  const flow = st().flow, units = (flow && flow.units) || {};
+  const live = (st().flow_kinds || {})[sources[0].id];
+  const on = sources.filter((e) => units[e.id] && units[e.id].on).length;
+  const chutes = Object.values(units).filter((u) => u.kind === "chute");
+  const delivered = chutes.reduce((a, u) => a + (u.count || 0), 0);
+  const rate = chutes.reduce((a, u) => a + ((u.stats && u.stats.per_min) || 0), 0);
+  if (!card.querySelector(".pc-n")) {
+    card.replaceChildren(h("span", { class: "pc-title" }, "📦 Parcels"), h("span", { class: "pc-n mono" }), h("span", { class: "pc-info hint" }),
+      h("span", { style: "flex:1" }),
+      h("button", { class: "btn small", title: "start every source", onclick: () => api("/api/command", { sources: true }) }, "▶ Sources on"),
+      h("button", { class: "btn small", title: "stop every source", onclick: () => api("/api/command", { sources: false }) }, "■ off"),
+      h("button", { class: "btn small danger", title: "remove every parcel in the scene (they go back to their sources)", onclick: async () => {
+        if (await confirmBox({ title: "Remove every parcel?", text: "They go back to their sources; the counts stay.", ok: "Remove all", danger: true })) api("/api/command", { clear: true }); } }, "✕ Clear all"));
+  }
+  card.querySelector(".pc-n").textContent = live ? `${flow ? flow.parcels : 0} out` : "";
+  card.querySelector(".pc-info").textContent = !live ? `${sources.length} source${sources.length === 1 ? "" : "s"} · they run in MuJoCo (Project tab: simulator), on Play`
+    : `${on} of ${sources.length} source${sources.length === 1 ? "" : "s"} on · ${delivered} delivered${chutes.length ? ` · ${rate.toFixed(1)} / min` : ""}`;
+  $$("#parcels-card button").forEach((b) => { b.disabled = !live; });
+}
+
 function renderController() {
   const box = $("#controller-card"), det = $("#controller-detail");
   if (!box || !doc()) return;
@@ -2419,7 +2464,7 @@ function toast(kind, text, onclick) {
 }
 
 // ---------- state and events ----------
-function renderAllExplore() { renderFilters(); renderTree(); renderDetails(); }
+function renderAllExplore() { renderFilters(); renderTree(); renderDetails(); renderParcelsCard(); }
 function renderAll() {
   const s = st();
   renderHeader();

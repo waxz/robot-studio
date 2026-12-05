@@ -154,7 +154,8 @@ def test_flow_kinds_stand_on_the_floor(kind):
         half_z = part["size"][2] / 2 if part["type"] == "box" else 0.0
         assert part["pos"][2] - half_z >= -1e-9
     drawn = {part["collide"] for part in parts}
-    assert drawn == ({False} if kind in ("source", "ir_sensor", "laser_banner") else {True})
+    assert drawn == ({False} if kind in ("source", "ir_sensor", "laser_banner") else
+                     {True, False} if kind == "curved_roller" else {True})  # rollers: drawn only, a flat surface collides
 
 
 def test_equipment_parameters():

@@ -52,8 +52,12 @@ def test_curved_geometry():
         assert np.linalg.norm(first[:2] - (np.array([4, 1]) + [np.cos(a0), np.sin(a0)])) < 0.1  # starts at start_deg
         assert np.linalg.norm(last[:2] - (np.array([4, 1]) + [np.cos(a1), np.sin(a1)])) < 0.1
         assert arc_sweep({"start_deg": start, "end_deg": end})[2] == (1.0 if end > start else -1.0)
-    rollers = [q for q in expand(_gen("r", "curved_roller", radius=2.0, pitch=0.1)) if q["role"] == "surface"]
-    assert len(rollers) == int(np.pi / 2 * 2.0 / 0.1)
+    parts = expand(_gen("r", "curved_roller", radius=2.0, pitch=0.1))
+    # rollers carry as a belt does: the belt's segments are the surface, not drawn; the rollers are drawn only
+    surface = [q for q in parts if q["role"] == "surface"]
+    assert surface and all(q["collide"] and not q["draw"] for q in surface)
+    rollers = [q for q in parts if "/roller" in q["name"]]
+    assert len(rollers) == int(np.pi / 2 * 2.0 / 0.1) and not any(q["collide"] for q in rollers)
     for q in rollers:  # each roller along its radius: its axis (local z) points away from the centre
         w, x, y, z = q["quat"]
         axis = np.array([2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)])
@@ -245,3 +249,38 @@ def test_several_controllers_run_together(tmp_path):
         assert ctrls[0]["log"] == [] and ctrls[1]["log"][-1]["level"] == "error" and "boom" in ctrls[1]["log"][-1]["text"]
         f = w.request({"op": "command", "command": {"clear_log": ctrls[2]["file"]}})["flow"]["controllers"]
         assert f[2]["log"] == [] and f[1]["log"]
+
+
+@needs_mujoco
+def test_catch_up_per_conveyor_live_traction_and_chute_rates():
+    """A conveyor's own catch-up time: a short one carries a dropped parcel further in the same time; traction,
+    catch-up and grip change live by command; a chute's rates count and reset; the scene lists its parcels (drawn as
+    one instanced node); a roller conveyor collides on a flat surface that is not drawn."""
+    def run(catch_up):
+        payload = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=100, pool=1, min_length=0.3, max_length=0.3,
+                                min_width=0.3, max_width=0.3, min_height=0.2, max_height=0.2, yaw_jitter_deg=0),
+                           _gen("belt", "belt", length=6.0, speed=1.0, accel=100.0, catch_up=catch_up),
+                           _gen("bin", "chute", pos=(6.05, 0, 0)))
+        with WorkerClient("mujoco", MUJOCO_PY) as w:
+            scene = w.request({"op": "build", "project": payload})["scene"]
+            body = scene["parcels"][0]["body"]
+            assert scene["parcels"][0]["size"] == pytest.approx([0.3, 0.3, 0.2])
+            r = _run(w, 1.0)
+            x = r["poses"]["pos"][body][0]
+            st = w.request({"op": "command", "command": {"element": "belt", "traction": "friction", "catch_up": 0.2,
+                                                         "grip": 0.3}})["flow"]["units"]["belt"]
+            assert (st["traction"], st["catch_up"], st["grip"]) == ("friction", 0.2, 0.3)
+            w.request({"op": "command", "command": {"element": "belt", "traction": "kinematic"}})
+            r = _run(w, 9.0)
+            stats = r["flow"]["units"]["bin"]["stats"]
+            reset = w.request({"op": "command", "command": {"element": "bin", "reset_count": True}})["flow"]["units"]["bin"]["stats"]
+            return x, stats, reset
+    x_fast, stats, reset = run(0.05)
+    x_slow, _, _ = run(1.0)
+    assert x_fast > x_slow + 0.15, (x_fast, x_slow)  # the same 1 s: the quick one is already at speed
+    assert stats["total"] == 1 and stats["last_min"] == 1 and stats["per_min"] > 5 and stats["per_hour"] == pytest.approx(60 * stats["per_min"], rel=1e-3)
+    assert reset["total"] == 0
+    rollers = expand(_gen("r", "roller", length=2.0))
+    surface = [q for q in rollers if q["role"] == "surface"]
+    assert len(surface) == 1 and surface[0]["collide"] and not surface[0]["draw"] and surface[0]["size"][0] == pytest.approx(2.0)
+    assert all(not q["collide"] for q in rollers if "/roller" in q["name"])

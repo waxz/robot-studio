@@ -407,3 +407,6 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .ls-form { width: 290px; flex: none; display: flex; flex-direction: column; gap: 6px; }
 .ls-grid { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 4px 6px; align-items: center; }
 .ls-grid .num { width: 100%; }
+.parcels-card { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: #fbfaf6; flex-wrap: wrap; }
+.parcels-card .pc-title { font-weight: 700; }
+.parcels-card .pc-n { font-weight: 600; }

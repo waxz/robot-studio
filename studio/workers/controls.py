@@ -38,23 +38,44 @@ from __future__ import annotations
 
 class DivertOnSensor:
     """A pusher diverter pushes every `every`-th parcel the sensor sees, `delay` s after it starts seeing it, for
-    `hold` s."""
+    `hold` s.
 
-    def __init__(self, diverter: str, sensor: str, every: int = 1, delay: float = 0.3, hold: float = 0.8):
+    With `confirm` (a sensor at the diverter): each parcel the first sensor sees is queued with its decision (push or
+    not), and the decision is carried out when the confirm sensor sees that parcel arrive (`delay` after that). A fixed
+    delay from the first sensor misses when parcels queue up between the two (a stopped conveyor further on); the
+    queue keeps their order instead (one lane: they cannot overtake)."""
+
+    def __init__(self, diverter: str, sensor: str, every: int = 1, delay: float = 0.3, hold: float = 0.8,
+                 confirm: str | None = None):
         self.diverter, self.sensor, self.every, self.delay, self.hold = diverter, sensor, max(1, int(every)), delay, hold
+        self.confirm = confirm
         self.reset()
 
     def reset(self, io=None) -> None:
         self.seen = 0
+        self.pushes = 0
+        self.queue: list[bool] = []
+
+    def _push(self, io) -> None:
+        io.later(self.delay, self.diverter, push=True)
+        io.later(self.delay + self.hold, self.diverter, push=False)
+        self.pushes += 1
 
     def step(self, io) -> None:
         for _ in range(io.new_edges(self.sensor)):
             self.seen += 1
-            if self.seen % self.every == 0:
-                io.later(self.delay, self.diverter, push=True)
-                io.later(self.delay + self.hold, self.diverter, push=False)
-        io.note(self.diverter, logic=f"pushes every {self.every}. parcel on {self.sensor}",
-                pushes=self.seen // self.every)
+            divert = self.seen % self.every == 0
+            if self.confirm:
+                self.queue.append(divert)
+            elif divert:
+                self._push(io)
+        if self.confirm:
+            for _ in range(io.new_edges(self.confirm)):
+                if self.queue and self.queue.pop(0):
+                    self._push(io)
+        io.note(self.diverter, logic=f"pushes every {self.every}. parcel on {self.sensor}" +
+                (f", when {self.confirm} sees it" if self.confirm else ""),
+                pushes=self.pushes, **({"queued": len(self.queue)} if self.confirm else {}))
 
 
 class SteerOnSensor:

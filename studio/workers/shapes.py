@@ -291,21 +291,21 @@ def _curved(p: dict, rollers: bool) -> list[dict]:
     a0, sweep, _ = arc_sweep(p)
     r_in, r_out = rc - w / 2, rc + w / 2
     parts = []
+    # rollers and belt carry the same way: the belt's segments are the surface; with rollers they are not drawn
+    nseg = max(2, int(np.ceil(abs(np.degrees(sweep)) / 5)))
+    da = sweep / nseg
+    for k in range(nseg):
+        a = a0 + da * (k + 0.5)
+        chord = 2 * r_out * abs(np.sin(da / 2)) * 1.04
+        parts.append(_box([chord, w, BELT_T], [rc * np.cos(a), rc * np.sin(a), h - BELT_T / 2], BELT,
+                          q=rpy_quat([0, 0, np.degrees(a) + 90]), name="belt", role="surface", draw=not rollers))
     if rollers:
         n = int(min(MAX_ROLLERS, max(2, abs(sweep) * rc / max(p["pitch"], p["roller_d"] + 0.002))))
         r = p["roller_d"] / 2
         for k in range(n):
             a = a0 + sweep * (k + 0.5) / n
             parts.append(_cyl(r, w, [rc * np.cos(a), rc * np.sin(a), h - r], q=_quat_mul(rpy_quat([0, 0, np.degrees(a)]), X_AXIS),
-                              rgba=ROLLER, role="surface"))
-    else:
-        n = max(2, int(np.ceil(abs(np.degrees(sweep)) / 5)))
-        da = sweep / n
-        for k in range(n):
-            a = a0 + da * (k + 0.5)
-            chord = 2 * r_out * abs(np.sin(da / 2)) * 1.04
-            parts.append(_box([chord, w, BELT_T], [rc * np.cos(a), rc * np.sin(a), h - BELT_T / 2], BELT,
-                              q=rpy_quat([0, 0, np.degrees(a) + 90]), name="belt", role="surface"))
+                              rgba=ROLLER, name="roller", collide=False))
     n = max(2, int(np.ceil(abs(np.degrees(sweep)) / 5)))
     da = sweep / n
     for rr in (r_in - 0.03, r_out + 0.03):  # side frames
@@ -338,7 +338,11 @@ def _equipment(kind: str, p: dict) -> list[dict]:
     if kind == "roller":
         length, width, height, r = p["length"], p["width"], p["height"], p["roller_d"] / 2
         n = int(min(MAX_ROLLERS, max(1, np.floor(length / max(p["pitch"], 2 * r + 0.002)))))
-        parts = [_cyl(r, width, [(i + 0.5) * length / n, 0, height - r], rgba=ROLLER, role="surface") for i in range(n)]
+        # the same physics as a belt: one flat surface (not drawn) carries; the rollers are what is drawn
+        parts = [_box([length, width, BELT_T], [length / 2, 0, height - BELT_T / 2], BELT, name="surface", role="surface",
+                      draw=False)]
+        parts += [_cyl(r, width, [(i + 0.5) * length / n, 0, height - r], rgba=ROLLER, name="roller", collide=False)
+                  for i in range(n)]
         hw = width / 2 + 0.03
         parts += _side_frames(length, hw, height + 0.01, p["frame"], None, p, _open(p))
         return parts + _legs(0, length, hw, height + 0.01 - p["frame"], p["leg_pitch"])
@@ -392,8 +396,10 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         parts.append(_box([length, width, 0.06], [length / 2, 0, z - 0.11], DARK, name="carriage", group="carriage"))
         n = int(min(MAX_ROLLERS, max(1, np.floor(length / 0.1))))
         r = 0.025
-        parts += [_cyl(r, width - 0.06, [(i + 0.5) * length / n, 0, z - r], rgba=ROLLER, role="surface", group="carriage")
-                  for i in range(n)]
+        parts.append(_box([length, width - 0.06, BELT_T], [length / 2, 0, z - BELT_T / 2], BELT, name="surface",
+                          role="surface", group="carriage", draw=False))  # carries as a belt does; the rollers are drawn
+        parts += [_cyl(r, width - 0.06, [(i + 0.5) * length / n, 0, z - r], rgba=ROLLER, name="roller", group="carriage",
+                       collide=False) for i in range(n)]
         parts += [_box([0.06, 0.05, 0.25], [x, y, z - 0.05], LEG, name="guide", group="carriage")
                   for x in (0.02, length - 0.02) for y in (-width / 2 - 0.01, width / 2 + 0.01)]
         # side rails on the deck, so a parcel stays on while it travels
@@ -474,21 +480,21 @@ TERRAIN = ("stairs", "ramp", "wall", "curved_wall")
 # (negative: reverse); the motors are changed live with commands (studio/workers/flow.py).
 EQUIPMENT_DEFAULTS = {
     "belt": {"length": 3.0, "width": 0.6, "height": 0.75, "frame": 0.12, "leg_pitch": 1.5, "drum_d": 0.1,
-             "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": ""},
+             "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": "", "traction": "project", "catch_up": 0.1},
     "roller": {"length": 3.0, "width": 0.6, "height": 0.75, "roller_d": 0.05, "pitch": 0.1, "frame": 0.12,
-               "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": ""},
+               "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": "", "traction": "project", "catch_up": 0.1},
     "curved_belt": {"radius": 1.0, "width": 0.6, "start_deg": 0.0, "end_deg": 90.0, "height": 0.75, "frame": 0.12,
-                    "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
+                    "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0, "traction": "project", "catch_up": 0.1},
     "curved_roller": {"radius": 1.0, "width": 0.6, "start_deg": 0.0, "end_deg": 90.0, "height": 0.75, "roller_d": 0.05,
-                      "pitch": 0.1, "frame": 0.12, "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
+                      "pitch": 0.1, "frame": 0.12, "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0, "traction": "project", "catch_up": 0.1},
     "polygon_belt": {"outline": "0,-0.3 1,-0.3 1,0.3 0,0.3", "travel_deg": 0.0, "height": 0.75, "frame": 0.12,
-                     "frame_edges": "", "speed": 0.5, "accel": 1.0},
+                     "frame_edges": "", "speed": 0.5, "accel": 1.0, "traction": "project", "catch_up": 0.1},
     "diverter": {"length": 1.0, "width": 0.6, "height": 0.75, "stroke": 0.0, "side": 1.0, "speed": 0.5, "accel": 1.0,
-                 "push_speed": 1.0},
+                 "push_speed": 1.0, "traction": "project", "catch_up": 0.1},
     "wheel_sorter": {"length": 1.0, "width": 0.6, "height": 0.75, "rows": 6, "columns": 5, "steer_deg": 0.0,
-                     "steer_rate": 180.0, "speed": 0.5, "accel": 2.0, "open_side": "none"},
+                     "steer_rate": 180.0, "speed": 0.5, "accel": 2.0, "open_side": "none", "traction": "project", "catch_up": 0.1},
     "elevator": {"length": 1.4, "width": 1.0, "height": 0.75, "levels": 2, "level_height": 1.0, "platform": 0.0,
-                 "lift_speed": 0.5, "speed": 0.5, "accel": 1.0},
+                 "lift_speed": 0.5, "speed": 0.5, "accel": 1.0, "traction": "project", "catch_up": 0.1},
     "source": {"length": 0.8, "width": 0.6, "height": 0.75, "interval": 2.0, "jitter": 0.5, "min_length": 0.2,
                "max_length": 0.5, "min_width": 0.15, "max_width": 0.4, "min_height": 0.1, "max_height": 0.3,
                "min_mass": 0.5, "max_mass": 5.0, "yaw_jitter_deg": 10.0, "pool": 20, "seed": 1},
@@ -503,6 +509,10 @@ GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"]}, "wheel_sorter": {"op
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
                      "polygon_belt": {"outline": None, "frame_edges": None},
                      "laser_banner": {"mount": ["side", "top"]}}
+# how a conveyor carries (studio/workers/flow.py): the project's choice, or its own
+TRACTIONS = ["project", "kinematic", "friction"]
+for _k in ("belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"):
+    GENERATOR_CHOICES.setdefault(_k, {})["traction"] = TRACTIONS
 GENERATOR_DEFAULTS.update(EQUIPMENT_DEFAULTS)
 
 
@@ -628,6 +638,7 @@ def expand(el: dict) -> list[dict]:
                         "rgba": ([*c, 1.0] if len(c) == 3 else list(c)) if c else rgba,
                         "dynamic": False, "mass": 1.0, "friction": float(part.get("friction", el.get("friction", 0.8))),
                         "role": part.get("role"), "group": part.get("group"), "collide": part.get("collide", True),
+                        "draw": part.get("draw", True),
                         **({"verts": part["verts"]} if "verts" in part else {}),
                         "local": {"pos": part["centre"], "quat": part["quat"]}})
         cuts = el.get("cuts") or []  # other conveyors' surfaces (studio.project.worker_payload): trim frames over them

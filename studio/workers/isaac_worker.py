@@ -833,8 +833,9 @@ class IsaacWorker(SimWorker, ContactLimits):
                     t = _tf(shape["pos"], shape["quat"])
                     self.shapes.append({"index": k, "shape": shape, "T": t, "T0": t.copy()})
                     look = Look(rgba=shape["rgba"])
-                    meshes.append({"body": k, "kind": "collision", "glb": _glb(mesh, look)})
-                    meshes.append({"body": k, "kind": "visual", "glb": _glb(mesh, look)})
+                    if shape.get("draw", True):  # a contact surface only (a roller conveyor's) is not drawn
+                        meshes.append({"body": k, "kind": "collision", "glb": _glb(mesh, look)})
+                        meshes.append({"body": k, "kind": "visual", "glb": _glb(mesh, look)})
                     self.highlight[k] = (np.asarray(mesh.vertices), np.asarray(mesh.faces))
                     mine.append(k)
                 elements[eid] = {"type": el["type"], "bodies": mine, "root_body": mine[0] if mine else 0,

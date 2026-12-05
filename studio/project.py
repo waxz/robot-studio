@@ -108,6 +108,11 @@ class MujocoPhysics(_Strict):
     timestep: float = Field(0.002, gt=0, le=0.05)
     integrator: Literal["Euler", "RK4", "implicit", "implicitfast"] = "implicitfast"
     traction: Literal["kinematic", "friction"] = "kinematic"  # how conveyors carry parcels (studio/workers/flow.py)
+    # the contacts between parcels and conveying surfaces: the surfaces win (priority) with almost no friction, so the
+    # traction is the only drive; raise the friction to let MuJoCo's own contact friction add to it
+    surface_priority: int = Field(1, ge=0, le=9)
+    surface_friction: float = Field(0.001, ge=0)
+    parcel_friction: float = Field(0.5, ge=0)  # parcels against everything else (walls, chutes, each other)
     gravity: Vec3 = (0.0, 0.0, -9.81)
 
 

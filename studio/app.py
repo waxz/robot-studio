@@ -2237,14 +2237,19 @@ class StudioApp:
         self._draw_beams()
         self._draw_tool()
         self._draw_sketch_selection()
+        self._draw_parcels(scene)
         self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._visual_bodies = {m["body"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._mesh_body = {}
         pos, quat = scene["poses"]["pos"], scene["poses"]["quat"]
         for i, b in enumerate(scene["bodies"]):
+            if i in self._parcel_index:  # drawn by the parcels' instanced node
+                continue
             self.frames[i] = sc.add_frame(_node(b["name"]), show_axes=False, axes_length=0.15, axes_radius=0.006,
                                           position=tuple(pos[i]), wxyz=tuple(quat[i]))
         for k, m in enumerate(scene["meshes"]):
+            if m["body"] in self._parcel_index:
+                continue
             b = scene["bodies"][m["body"]]
             h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
             if b["element"] is not None:
@@ -2252,11 +2257,43 @@ class StudioApp:
             self.meshes[m["kind"]].append(h)
             self._mesh_body[id(h)] = (m["kind"], m["body"])
 
+    def _draw_parcels(self, scene: dict) -> None:
+        """Every parcel of the material flow as one instanced node: a unit box scaled to each parcel's size, in its
+        colour. Moving hundreds of parcels is then one update a frame, not two messages per parcel (240 parcels:
+        17 ms a frame before). Parked ones (under the floor, waiting in their source's pool) are drawn at scale 0."""
+        parcels = scene.get("parcels") or []
+        self._parcel_index = {p["body"]: k for k, p in enumerate(parcels)}
+        self._parcel_node = None
+        if not parcels:
+            return
+        import trimesh
+
+        box = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+        self._parcel_bodies = np.array([p["body"] for p in parcels], np.int64)
+        self._parcel_sizes = np.array([p["size"] for p in parcels], np.float32)
+        pos, quat = np.asarray(scene["poses"]["pos"]), np.asarray(scene["poses"]["quat"])
+        colors = (np.clip(np.array([p["rgba"][:3] for p in parcels]), 0, 1) * 255).astype(np.uint8)
+        self._parcel_node = self.server.scene.add_batched_meshes_simple(
+            "/parcels", box.vertices.astype(np.float32), box.faces.astype(np.int32),
+            batched_wxyzs=quat[self._parcel_bodies].astype(np.float32),
+            batched_positions=pos[self._parcel_bodies].astype(np.float32),
+            batched_scales=self._parcel_scales(pos), batched_colors=colors, lod="off")
+
+    def _parcel_scales(self, pos) -> np.ndarray:
+        out = self._parcel_sizes.copy()
+        out[np.asarray(pos)[self._parcel_bodies][:, 2] < -5.0] = 0.0  # parked: not drawn
+        return out
+
     def set_poses(self, poses: dict) -> None:
         """Move the drawn bodies; only those that moved (a conveyor line has hundreds of parts that never do)."""
         old = self.poses
         self.poses = poses
         pos, quat = np.asarray(poses["pos"]), np.asarray(poses["quat"])
+        if getattr(self, "_parcel_node", None) is not None:  # every parcel in one update
+            with self.server.atomic():
+                self._parcel_node.batched_positions = pos[self._parcel_bodies].astype(np.float32)
+                self._parcel_node.batched_wxyzs = quat[self._parcel_bodies].astype(np.float32)
+                self._parcel_node.batched_scales = self._parcel_scales(pos)
         if old is not None and len(old["pos"]) == len(pos):
             moved = np.flatnonzero(np.any(np.abs(pos - np.asarray(old["pos"])) > 1e-6, axis=1)
                                    | np.any(np.abs(quat - np.asarray(old["quat"])) > 1e-6, axis=1))

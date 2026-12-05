@@ -35,6 +35,7 @@ from studio.workers.shapes import expand  # noqa: E402
 JOINT_TYPES = {int(mujoco.mjtJoint.mjJNT_FREE): "free", int(mujoco.mjtJoint.mjJNT_BALL): "ball",
                int(mujoco.mjtJoint.mjJNT_SLIDE): "slide", int(mujoco.mjtJoint.mjJNT_HINGE): "hinge"}
 MASS_TOL = 1e-4  # kg, relative to max(1, mass)
+HIDDEN_GROUP = 4  # geoms that collide but are not drawn (a roller conveyor's flat contact surface)
 
 
 def rpy_deg_to_quat(rpy_deg) -> list[float]:
@@ -217,7 +218,10 @@ class MujocoWorker(SimWorker, ContactLimits):
                     if not shape.get("collide", True):
                         extra = {"contype": 0, "conaffinity": 0}
                     elif shape.get("role") == "surface":  # a conveying surface: slippery, the flow's traction drives
-                        extra = {"priority": 1, "friction": fl.SURFACE_FRICTION}
+                        extra = {"priority": int(opts.get("surface_priority", 1)),
+                                 "friction": [float(opts.get("surface_friction", fl.SURFACE_FRICTION[0])), *fl.SURFACE_FRICTION[1:]]}
+                    if not shape.get("draw", True):  # a contact surface only (a roller conveyor's): not drawn
+                        extra["group"] = HIDDEN_GROUP
                     if shape["type"] == "prism":  # a polygon slab: a mesh (convex: MuJoCo collides its hull)
                         from studio.workers.shapes import prism_mesh
 
@@ -238,7 +242,8 @@ class MujocoWorker(SimWorker, ContactLimits):
                         body = world.worldbody.add_body(name=name, pos=[0.4 * k, 0, fl.PARK_Z], gravcomp=1.0)
                         body.add_freejoint()
                         body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 2 for v in spec_["size"]],
-                                      mass=spec_["mass"], rgba=spec_["rgba"], friction=[0.5, 0.005, 0.0001],
+                                      mass=spec_["mass"], rgba=spec_["rgba"],
+                                      friction=[float(opts.get("parcel_friction", 0.5)), 0.005, 0.0001],
                                       group=fl.PARCEL_GROUP, contype=0, conaffinity=0)
                         slots.append({"name": name, **spec_})
                     flow_parcels[el["id"]] = slots
@@ -301,6 +306,8 @@ class MujocoWorker(SimWorker, ContactLimits):
                 planes.append({"element": m.geom(g).name or None, "pos": d.geom_xpos[g].tolist(),
                                "quat": _mat_to_quat(d.geom_xmat[g])})
                 continue
+            if int(m.geom_group[g]) == HIDDEN_GROUP:  # collides, not drawn
+                continue
             kind = "collision" if (m.geom_contype[g] or m.geom_conaffinity[g]) else "visual"
             groups.setdefault((int(m.geom_bodyid[g]), kind), []).append(g)
         from mjviser.conversions import group_geoms_by_visual_compat
@@ -354,8 +361,11 @@ class MujocoWorker(SimWorker, ContactLimits):
                              "nv": sum({"free": 6, "ball": 3}.get(j["type"], 1) for j in joints),
                              "nbody": sum(1 for b in bodies if b["element"] == eid)}
 
+        # the parcels: the app draws them all as one instanced node (one update a frame, not one per parcel)
+        parcels = ([{"body": int(sl["body"]), "size": (2 * np.asarray(sl["half"])).tolist(),
+                     "rgba": m.geom_rgba[sl["geom"]].tolist()} for sl in self.flow.parcels] if self.flow else [])
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
-                "planes": planes, "poses": self._poses(), "elements": elements,
+                "planes": planes, "poses": self._poses(), "elements": elements, "parcels": parcels,
                 "total_mass": float(m.body_subtreemass[0]), "warnings": warnings,
                 "capabilities": {"collision": True, "physics": True, "flow": self.flow is not None,
                                  "note": "MuJoCo: contacts (mj_collision) and physics (mj_step)"},
@@ -584,18 +594,28 @@ class MujocoWorker(SimWorker, ContactLimits):
         bad = mujoco.mjtWarning.mjWARN_BADQACC
         resets0 = int(d.warning[bad].number)
         flow = getattr(self, "flow", None)
+        import time
+
+        clock = time.perf_counter
+        t_flow = t_phys = 0.0
         for _ in range(max(1, n)):
+            t0 = clock()
             if flow:
                 flow.before_step(float(m.opt.timestep))
+            t1 = clock()
             d.qfrc_applied[:] = 0
             if hold:  # PD on every joint towards its target (the value when it was first held, or as set)
                 for element, name, qa, da in joints:
                     target = self.targets.setdefault((element, name), float(d.qpos[qa]))
                     d.qfrc_applied[da] = kp * (target - d.qpos[qa]) - kd * d.qvel[da]
             mujoco.mj_step(m, d)
+            t_flow += t1 - t0
+            t_phys += clock() - t1
+        t2 = clock()
         if flow:
             flow.after_steps()
             mujoco.mj_kinematics(m, d)  # spawned or parked parcels where they are now
+        t_after = clock() - t2
         values: dict[str, dict[str, float]] = {}
         for element, name, qa, _ in joints:
             values.setdefault(element, {})[name] = float(d.qpos[qa])
@@ -605,8 +625,14 @@ class MujocoWorker(SimWorker, ContactLimits):
         unstable = bool(not np.all(np.isfinite(d.qpos))) or int(d.warning[bad].number) > resets0
         if unstable:  # the simulation blew up: back to the start rather than send NaN poses
             self.reset()
-        return {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,
-                "unstable": unstable, "flow": flow.state() if flow else None}
+        t3 = clock()
+        out = {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,
+               "unstable": unstable, "flow": flow.state() if flow else None}
+        # where the time went (ms): the traction and motors, MuJoCo's steps, the per-frame flow (sources, chutes,
+        # sensors, controllers), the poses and state sent back (tools/bench_flow.py)
+        out["timing"] = {"flow_ms": 1e3 * t_flow, "physics_ms": 1e3 * t_phys, "after_ms": 1e3 * t_after,
+                         "state_ms": 1e3 * (clock() - t3), "steps": max(1, n), "ncon": int(d.ncon)}
+        return out
 
     def _require(self):
         if self.m is None:

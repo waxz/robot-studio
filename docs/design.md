@@ -734,13 +734,21 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - Motors, ramped like plc_simulator's `drive.py`: a conveyor's belt (m/s, `accel`); a diverter's stroke; an elevator's
   lift (levels) and deck; a wheel sorter's steer motor per row and drive motor per wheel. `speed` is the set speed at
   the start; commands change everything while running (`POST /api/command`, the Explore panel).
-- Traction. The surfaces are slippery (geom priority 1, friction 0.001), so the traction is the only drive.
-  `physics.mujoco.traction: kinematic` (default, plc_simulator's): a parcel on conveyors takes their surface
-  velocity (each conveyor its share of the contacts) eased over 0.1 s, turns with a curve (its velocity turned with the
-  surface each step, or the easing lags and drifts outwards: 10 cm over a quarter circle before), roll and pitch held
-  at zero. `friction`: pulled towards the surface velocity by at most mu * m * g (slips on hard starts), roll and pitch
-  damped. Either way a parcel a machine touches (the pusher plate) is left to the contact, and gravity, falls and
-  parcel-parcel contacts are MuJoCo's.
+- Traction. The surfaces are slippery (geom priority `physics.mujoco.surface_priority`, 1, and friction
+  `surface_friction`, 0.001; the parcels' own friction against everything else `parcel_friction`, 0.5; all in the
+  Project tab's physics card), so the traction is the only drive. `physics.mujoco.traction: kinematic` (default,
+  plc_simulator's): a parcel on conveyors takes their surface velocity (each conveyor its share of the contacts) eased
+  over the conveyor's `catch_up` time (0.1 s), turns with a curve (its velocity turned with the surface each step, or
+  the easing lags and drifts outwards: 10 cm over a quarter circle before), roll and pitch held at zero. `friction`:
+  pulled towards the surface velocity by at most grip * m * g (a conveyor's `friction`, shown as grip μ; it slips on
+  hard starts; its time constant scaled by catch_up the same way), roll and pitch damped. Each conveyor can choose its
+  own (`traction: project | kinematic | friction`): a parcel follows the conveyor it touches most. Explore changes
+  traction, catch-up and grip live while it runs (commands), "Keep" writes them into the project. Either way a parcel
+  a machine touches (the pusher plate) is left to the contact, and gravity, falls and parcel-parcel contacts are
+  MuJoCo's.
+- Rollers carry as belts do: a roller conveyor (straight, curved, an elevator's deck) collides on one flat surface,
+  not drawn (`draw: False`: the workers skip its meshes; MuJoCo puts it in geom group 4), and its rollers are drawn
+  only. Before, each roller was a contact: a bumpier ride and many more contacts.
 - Found on the way: a 12 mm belt slab made resting parcels jump (MuJoCo box-box contact against a very thin box); the
   belt is a 50 mm slab. On frictionless surfaces a box rocks on its edges forever: the kinematic model holds roll and
   pitch, the friction model damps them.
@@ -750,7 +758,8 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   area, every `interval` +- `jitter`, while the area is clear. Collisions are switched per geom and per body (the
   broad phase keeps a per-body mask compiled from the geoms: setting only the geom left parcels falling through).
 - Chutes: a parcel's centre inside the bin counts it; `delete` returns it to the pool, `keep` leaves it and the chute
-  is full at `capacity` until emptied.
+  is full at `capacity` until emptied. Each keeps the times it counted: its rates per minute and per hour (averaged
+  since counting started) and the count of the last minute, reset with its count.
 - Sensors: `mj_ray` against geom group 3 (parcels only); blocked state, rising edges; the app draws the beams green or
   red, redrawn only when a beam changes.
 - The controller (the line's PLC program): `controller:` in the project names a Python file; the worker loads it at
@@ -767,9 +776,30 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - A laser banner with `mount: top` hangs vertical beams across the conveyor (in a gap between two): it scans at the
   physics rate; a parcel's width is the spread of the blocked beams (one pitch resolution), its length the distance
   it travels under them (the hit parcel's own speed, as an encoder would give). Within 1 cm on a 400 x 300 mm box.
-- Parcels: clear all, all sources on or off (the simulation bar); a source has no mass of its own.
+- Parcels: clear all (asks first), all sources on or off, the number out, delivered and the delivery rate: a card at
+  the top of Explore, there only when the project has a source; a source has no mass of its own.
 - The app redraws only bodies that moved (a line has hundreds of static parts): examples/conveyor_line (349 bodies,
   up to 24 parcels) plays in real time; MuJoCo alone runs it at about 1.5 x real time.
+- Performance with hundreds of parcels (examples/long_line: a 113 m loop, 2 m/s, 240 parcels; `tools/bench_flow.py`
+  runs a project in the worker without a browser and reports the real-time factor and where a frame goes; the worker
+  times its traction, MuJoCo's steps, the per-frame flow and the state it sends). First measured at 0.19 x real
+  time (175 ms a 33 ms frame). Three fixes:
+  - every request and reply waited about 40 ms: Nagle's algorithm holding a message's payload for the ACK of its
+    length header, which the other side delays. TCP_NODELAY on both ends (`protocol.no_delay`): 42 ms to 1.3 ms;
+  - the traction looped in Python over every contact at every step: now arrays over the contacts and the parcels
+    (`np.unique` of the parcel-conveyor pairs, a conveyor's surface velocities for all its parcels at once,
+    `Unit.surface_velocities`): 93 ms to 12 ms a frame. Checked against the loop on the same state: the same
+    velocities (1e-21);
+  - the app moved every parcel's frame (two messages each): the parcels are one instanced node (a unit box scaled to
+    each, `add_batched_meshes_simple`), one update a frame: 17 ms to 0.3 ms.
+  Then MuJoCo's contacts (about 1100) are most of a frame: 36 ms at 2 ms steps. The kinematic traction needs no
+  fine step: at 4 ms the worker runs the loop at 1.3 x real time (5 ms: 1.4 x), and the app with a browser keeps real
+  time with 230 parcels. The long line uses 4 ms.
+- Found on the way: the conveyor line's diverter pushed a fixed 1.9 s after its photo-eye. When the elevator stops
+  belt_2 the parcels queue and the push lands on the wrong one; the outcome then hung on the last bits of floating
+  point (1, 4 or 7 of 8 rejects from the same run). `DivertOnSensor(confirm=...)`: decisions queued at the first eye,
+  carried out when an eye at the diverter sees that parcel arrive (eye_div): 7 of 7, the same with either traction
+  code.
 
 Found while testing in MuJoCo: the global joint hold (kp 300, kd 8 on every joint, applied as an explicit force) makes
 the FANUC CRX-10iA unstable at a 2 ms step (its light wrist); MuJoCo then resets the state itself, which looked like a
@@ -1131,9 +1161,10 @@ robot_studio/
     workers/            base.py, inspect.py, shapes.py (terrain, equipment), builtin_worker.py, mujoco_worker.py
                         (+ mujoco_urdf.py), isaac_worker.py, flow.py (material flow), controls.py (control blocks),
                         controller_template.py
-  examples/             anymal_d, industrial_arms, factory_layout, conveyor_line, merge_demo; robots/ (the library)
+  examples/             anymal_d, industrial_arms, factory_layout, conveyor_line, merge_demo, long_line; robots/ (the
+                        library)
   tools/                screenshot.py, readme_screenshots.sh, setup.sh, make_example_layout.py, vendor_model.py,
-                        validate_models.py + models.yaml
+                        validate_models.py + models.yaml, bench_flow.py
   tests/
   docs/                 design.md, ik_solver_guide.md, images/
 ```

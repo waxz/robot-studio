@@ -67,7 +67,22 @@ def listen() -> tuple[Listener, str]:
 def connect(address: str) -> Connection:
     """Worker side: connect back to the studio. The key comes from the environment, never the command line."""
     host, port = address.rsplit(":", 1)
-    return Client((host, int(port)), authkey=os.environ[AUTHKEY_ENV].encode())
+    return no_delay(Client((host, int(port)), authkey=os.environ[AUTHKEY_ENV].encode()))
+
+
+def no_delay(conn: Connection) -> Connection:
+    """TCP_NODELAY on the connection's socket. A Connection writes a message as a length header and its payload; with
+    Nagle's algorithm on, the payload waits for the header's ACK, which the other side delays (about 40 ms on Linux):
+    every request and reply paid 40 ms (tools/bench_flow.py: 42 ms of a frame's 175 ms)."""
+    import socket
+
+    try:
+        sock = socket.socket(fileno=os.dup(conn.fileno()))
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.close()  # the duplicate only: the option belongs to the socket, the Connection keeps its own descriptor
+    except OSError:
+        pass
+    return conn
 
 
 def error_reply(e: BaseException) -> dict:
