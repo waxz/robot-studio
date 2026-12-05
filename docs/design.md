@@ -6,8 +6,14 @@ collisions and physical properties in plain Python (the built-in backend, sectio
 Sim, one per project) adds physics. A `studio` command-line tool also checks the machine and the installed
 software.
 
-Status: design agreed on 2026-12-03 (frontend changed to viser the same day). M0 and M1 done on 2026-12-03, M2 on 2026-12-04. Redesign on 2026-12-04:
-the core runs without a simulator (3.11). Next step: M3 (constraints).
+Status (2026-12-06): M0, M1 and M2 are done; M3 and M4 are partly done (physics plays in MuJoCo and Isaac,
+constraints are not built yet). Beyond the first plan, the studio grew a kinematics workbench (M5), layouts and
+generated equipment (M6), a running material flow with controllers (M7) and a CAD-like Designer (M8): section 9
+lists what each holds and what is next. 158 tests (`pytest`), MuJoCo ones with `~/.venv-robot`.
+
+History: design agreed on 2026-12-03 (frontend changed to viser the same day); M0 and M1 on 2026-12-03; M2 and the
+redesign (the core runs without a simulator, 3.11) on 2026-12-04, with kinematics, the robot library and
+workspaces; layouts, equipment, the material flow and the Designer on 2026-12-05 and 2026-12-06.
 
 ## 1. Decisions
 
@@ -25,6 +31,10 @@ the core runs without a simulator (3.11). Next step: M3 (constraints).
 | D8 | Extensions (simulator adapters, converters, generators, doctor checks, and later controllers) are Python entry points. Config files only enable or disable them. |
 | D9 | Local and single user: the viser server listens on `127.0.0.1` by default (reach it from another machine with an SSH tunnel), and the file browser is limited to the configured workspace folders. |
 | D10 | This is a separate repository from `robot_world`. |
+| D11 | Conveyor equipment is generated from a few numbers (`generator` elements, 3.15), never drawn by hand: the parts, the conveying surfaces and the moving groups come from `studio/workers/shapes.py`, the same for every backend. The material flow (parcels, motors, sensors) runs in MuJoCo only, with kinematic traction (3.16): parcels take the surface's speed instead of being dragged by friction. |
+| D12 | Plugins are Python files found in folders, read without being imported to list them: IK solvers (3.12, `ik_plugins.py`) and controllers (3.19, `controller_plugins.py`). Each is built in, the project's or the workspace's own, or a shipped example; a project names the ones it uses. |
+| D13 | Every edit the 3D view makes is previewed and confirmed (placing, pasting, equipment from the sketch), every removal asks first, and one user action is one undo step (`edit_many`). Sketch and Place end when the Designer tab is left, so a tool never swallows clicks elsewhere. |
+| D14 | The panel draws what viser cannot do itself in the panel's own DOM, and reaches into the 3D view only through the same-origin iframe (view lock, hover, keys); snapping, previews and marks are computed by the server and drawn as viser scene nodes. |
 
 ## 2. Architecture
 
@@ -861,11 +871,34 @@ a bare number: a radius, or a length along the last direction).
   stops a one-off tool); Enter: `{finish}`; C: `{finish, close}` adds a line from the chain's last point back to its
   first (`tool["chain"]`, set on a chain's first click).
 
+### 3.18 Explore: equipment, relations
+
+- Type filter: All, Robots, Equipment (by category: conveyors, sources and chutes, sensors, shapes, layouts; grouped,
+  with live speed or beam state), Links, Joints. The robot bar holds robots only; clicking one also selects it.
+- `app.relations()` (in the state as `relations`), from the project so it holds in every simulator: `on`/`carries`
+  (a sensor's position or a source's centre on a conveyor's footprint), `feeds`/`fed_by` (a conveyor's exit points,
+  8 cm past its end, a curve's end along the tangent, a polygon belt's edges facing its travel without a rail, a
+  diverter's push side, a wheel sorter's sides, on another conveyor's footprint or in a chute), `triggered_by`/
+  `triggers` (a `trigger` param), `infeed`/`infeed_of`, `controller` (the controller file names the element).
+- The details card: an owner row (a link's or joint's robot; a robot's or equipment's project), the relations as
+  chips, a conveyor's motor (live in MuJoCo; otherwise its set speed and on/off, saved), "Edit in Designer".
+- From the sketch: `along` (a straight conveyor along a sketch line as drawn, else a drawing's straight run; a curved
+  conveyor along a sketch arc, counter-clockwise as drawn), `shape` (a polygon belt filling the closed loop through
+  the clicked line, followed turning as far left as possible at each corner, carrying along that line); reverse
+  flips each.
+- `emit(event_type, /, **payload)`: positional-only, so a toast's `kind` reaches the panel (before, every
+  `emit("toast", kind=...)` raised a TypeError instead: the instability and worker-error toasts too).
+- Automatic frame joins (`project._frame_cuts`, `shapes._trim_frame`): each conveyor gets the nearby conveyors'
+  surfaces (convex footprints: rectangles, a curve's 5 degree pieces, a polygon belt's pieces) and its side frames
+  are cut where they would stand over them (Cyrus-Beck, the footprints shrunk 4 mm so touching ends do not cut).
+  Belts run their full length (the drums under the slab): no seam where conveyors meet.
+
 ### 3.19 Controllers
 
 `Project.controllers`: a list of `{use, enabled, params}`. `use` is a built-in (`BUILTIN_CONTROLLERS`: `joint_hold`,
-params kp, kd) or a Python file with `step(io)` relative to the project. A file written before the list (`controller:
-FILE`) loads as the joint hold and that file; a new project starts with the joint hold. The app's joint hold
+params kp, kd) or a Python file with `step(io)` relative to the project, or `studio:NAME.py` (a generic one shipped in
+studio/controllers/). A file written before the list (`controller: FILE`) loads as that file. A project has no
+controller unless one is added (the joints are limp); the joint hold is offered only when there is a robot. The app's joint hold
 (`sim.hold`, kp, kd, sent with every physics step) follows the project (`_sync_hold`); `/api/sim` still overrides it
 for the session. An edit that changes only built-in controllers does not rebuild the scene
 (`_same_but_builtin_controllers`): the physics keeps running. The worker gets the enabled files' absolute paths
@@ -906,28 +939,6 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
 - Polygon belts: an edges table (length, angle; carry along the edge either way, which sets `travel_deg`; a guide rail
   on it, which sets `frame_edges`). Rails stand `frame` above the belt (from under the slab), as guides, where a
   straight belt's side frame hangs from just above the belt down.
-
-### 3.18 Explore: equipment, relations
-
-- Type filter: All, Robots, Equipment (by category: conveyors, sources and chutes, sensors, shapes, layouts; grouped,
-  with live speed or beam state), Links, Joints. The robot bar holds robots only; clicking one also selects it.
-- `app.relations()` (in the state as `relations`), from the project so it holds in every simulator: `on`/`carries`
-  (a sensor's position or a source's centre on a conveyor's footprint), `feeds`/`fed_by` (a conveyor's exit points,
-  8 cm past its end, a curve's end along the tangent, a polygon belt's edges facing its travel without a rail, a
-  diverter's push side, a wheel sorter's sides, on another conveyor's footprint or in a chute), `triggered_by`/
-  `triggers` (a `trigger` param), `infeed`/`infeed_of`, `controller` (the controller file names the element).
-- The details card: an owner row (a link's or joint's robot; a robot's or equipment's project), the relations as
-  chips, a conveyor's motor (live in MuJoCo; otherwise its set speed and on/off, saved), "Edit in Designer".
-- From the sketch: `along` (a straight conveyor along a sketch line as drawn, else a drawing's straight run; a curved
-  conveyor along a sketch arc, counter-clockwise as drawn), `shape` (a polygon belt filling the closed loop through
-  the clicked line, followed turning as far left as possible at each corner, carrying along that line); reverse
-  flips each.
-- `emit(event_type, /, **payload)`: positional-only, so a toast's `kind` reaches the panel (before, every
-  `emit("toast", kind=...)` raised a TypeError instead: the instability and worker-error toasts too).
-- Automatic frame joins (`project._frame_cuts`, `shapes._trim_frame`): each conveyor gets the nearby conveyors'
-  surfaces (convex footprints: rectangles, a curve's 5 degree pieces, a polygon belt's pieces) and its side frames
-  are cut where they would stand over them (Cyrus-Beck, the footprints shrunk 4 mm so touching ends do not cut).
-  Belts run their full length (the drums under the slab): no seam where conveyors meet.
 
 ## 4. Configuration
 
@@ -974,6 +985,10 @@ physics:                            # one section per simulator; only the active
     dt: 0.005
     gravity: [0, 0, -9.81]          # PhysX scene: the magnitude along -z
 
+controllers:                        # run in order while the physics plays (3.19); none by default
+  - {use: joint_hold, params: {kp: 300, kd: 8}}   # built in: a PD on every robot joint
+  - {use: controller.py}                          # a line's logic: step(io) once per frame (MuJoCo)
+
 elements:
   - {id: ground, type: ground, shape: plane}
   - id: stairs1
@@ -1019,8 +1034,8 @@ Element types:
 |---|---|
 | `robot` | URDF/MJCF/USD asset, pose, fixed or floating base, initial joint angles |
 | `prop` | primitive (box: full extents; sphere: radius; cylinder, capsule: radius and length along z); static or dynamic; mass; colour; friction. Meshes later |
-| `generator` | shape described by a few numbers. Terrain: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness). Equipment (section 3.15): belt, roller, diverter, wheel_sorter, elevator. The numbers stay in the file; the parts are generated when the scene is built |
-| `layout` | a 2D CAD drawing on the floor (DXF; DWG with the ODA File Converter): file, units (auto from `$INSUNITS`), origin (lower-left corner or the drawing's 0,0), pose, hidden layers, skipped entity types, walls (layer -> height) and their thickness (section 3.15) |
+| `generator` | shape described by a few numbers. Terrain: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness), curved_wall (radius, start_deg, end_deg, height, thickness). Equipment (3.15, 3.16): belt, roller, curved_belt, curved_roller, polygon_belt (an outline, its travel, guide rails), diverter, wheel_sorter, elevator, source, chute, ir_sensor, laser_banner. The numbers stay in the file; the parts are generated when the scene is built |
+| `layout` | a 2D drawing on the floor. Imported (DXF; DWG with the ODA File Converter): file, units (auto from `$INSUNITS`), origin (lower-left corner or the drawing's 0,0), crop (a rectangle of it, 3.17), pose, hidden layers, skipped entity types, walls (layer -> height) and their thickness (3.15). A sketch drawn in the studio: no file, `lines` and `arcs` (3.17) |
 | `ground` | plane (heightfield later) |
 
 Constraints and how each simulator does them:
@@ -1100,18 +1115,27 @@ field suggests `lib://` names. `studio robots [WORKSPACE]` lists it; `studio che
 robot_studio/
   pyproject.toml
   studio/
-    cli.py              studio serve | check | doctor | config
-    config.py           app config
+    cli.py              studio serve | check | doctor | config | robots | projects
+    config.py           app config;  workspace.py: workspaces, projects;  library.py: the robot library (lib://)
     project.py          project model;  editing.py: edits, undo
-    doctor/             probes, checks, rules/*.yaml
-    app.py              3D view (viser) and the state behind the panel;  web.py + web/: the page, API, events
+    doctor/             probes, checks, rules/*.yaml, smoke/
+    app.py              3D view (viser) and the state behind the panel: selection, checks, physics, the Designer's
+                        tools (snaps, hover, previews), relations, controllers, drawings
+    web.py + web/       the page (index.html, app.js, app.css), the JSON API, server-sent events
     urdf/               no simulator: packages.py, prepare.py, model.py, collision.py, looks.py, validate.py
+    cad/                dxf.py (reading, cropping, walls), sketch.py (trim, extend, intersections)
+    kinematics.py       Pinocchio: DoF, Jacobians, IK;  arm_design.py: axis geometry, analytical IK
+    ik_plugins.py + ik_solvers/            IK solver plugins (built in, examples)
+    controller_plugins.py + controllers/   controller plugins (generic ones that ship)
     protocol.py         worker messages
-    workers/            base.py, inspect.py, shapes.py, builtin_worker.py, mujoco_worker.py (+ mujoco_urdf.py),
-                        isaac_worker.py
-  tools/                screenshot.py, validate_models.py + models.yaml
+    workers/            base.py, inspect.py, shapes.py (terrain, equipment), builtin_worker.py, mujoco_worker.py
+                        (+ mujoco_urdf.py), isaac_worker.py, flow.py (material flow), controls.py (control blocks),
+                        controller_template.py
+  examples/             anymal_d, industrial_arms, factory_layout, conveyor_line, merge_demo; robots/ (the library)
+  tools/                screenshot.py, readme_screenshots.sh, setup.sh, make_example_layout.py, vendor_model.py,
+                        validate_models.py + models.yaml
   tests/
-  docs/
+  docs/                 design.md, ik_solver_guide.md, images/
 ```
 
 ## 9. Milestones
@@ -1121,8 +1145,38 @@ robot_studio/
 | M0 | Project skeleton, app config, `studio doctor` (text and JSON) | it reports w1 correctly for both venvs |
 | M1 | MuJoCo worker (mjviser conversion); viser view of one robot; body tree; mass panel | ANYmal D is drawn and shows its compiled mass (64.49 kg with Boxi). **Done**: 64.495 kg compiled vs 64.492 kg in the URDF's `<mass>` values (the file's `boundmass` gives 27 massless frame links 0.1 g each) |
 | M2 | New/open/save project; props, ground, stairs, ramp; MuJoCo physics panel; asset check; undo | editing, saving and reloading keep the same scene. **Done** (3.10): edits with undo/redo, save, save as, open; props and stairs, ramp, wall in MuJoCo and Isaac; physics settings per simulator; move handle |
-| M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release). **Started**: physics with gravity, joint hold and targets (MuJoCo) | the robot hangs in the harness, is released at 1 s and lands |
-| M4 | Isaac worker with PhysX (SimulationApp): collision check, physics; Isaac physics panel. **Started**: the USD reader (3.5) loads URDF and USD, draws and poses them | the same project runs after switching `simulator` |
-| Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors, controllers and policies, record and replay, MuJoCo static-page export (option B), plugins | |
+| M3 | Play, pause, step, reset; joint targets; constraints (weld, tether, release). **Partly done**: play, pause, step, reset, gravity, joint targets driven by the joint hold (3.9, 3.19), in MuJoCo and Isaac. **Open**: constraints (section 5's table), nothing built in either worker | the robot hangs in the harness, is released at 1 s and lands |
+| M4 | Isaac worker with PhysX (SimulationApp): collision check, physics; Isaac physics panel. **Mostly done**: the USD reader (3.5), the PhysX collision check (3.5b), physics with the joint hold, props and terrain, the physics panel. **Open**: the material flow (MuJoCo only, D11) | the same project runs after switching `simulator` |
+| M5 | Kinematics workbench (3.11c-3.14): DoF, Jacobians, singularities, IK with solver plugins, every analytical solution, arm design, operating space, arm comparison. **Done** 2026-12-04/05 | six industrial arms solved and compared; the CRX by a 1-D search |
+| M6 | Layouts and equipment (3.15): DXF floor plans (layers, walls, blocks, crop), generated conveyors, terrain. **Done** 2026-12-05/06 | the factory example: a plan, walls, equipment placed on it |
+| M7 | Material flow and controllers (3.16, 3.19): parcels, motors, sources, chutes, sensors, measuring curtain; controllers as plugins with logs. **Done** 2026-12-05 | the merge demo: 90 s, 75 parcels, none lost |
+| M8 | Designer (3.17, 3.18): sketch like CAD (snaps, tracking, live marks, trim and extend), placing with previews, walls from the sketch, copy and paste, undo and redo, drawing import with crop; Explore by equipment with relations. **Done** 2026-12-05/06 | checked in a browser (Playwright) after each change |
+| Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors on robots, policies, record and replay, MuJoCo static-page export (option B) | |
+
+### 9.1 Next steps (2026-12-06)
+
+In this order:
+
+1. **Constraints (finish M3).** Weld, ball, slider, tether with release, as section 5 plans them, in MuJoCo first
+   (equality constraints, a tendon), then Isaac (joints); the harness test of M3's row as the acceptance test.
+2. **Robots that cannot collide.** A URDF without `<collision>` (examples/robots/microduck: 70 visual meshes, none
+   for collision) falls through the ground with no word from the studio. Warn when a physics simulator builds a
+   robot without collision geometry, and offer a per-robot option to collide with its visual meshes (convex hulls).
+   The same model's masses are placeholders (0.01 kg per link, 0.16 kg against about 0.8 kg): extend the checks
+   with an expected total mass from the library entry (`robot.yaml`), checked against the compiled model.
+3. **Robots in the line's controllers.** `io` reaches the equipment only; a cell where an arm picks from a conveyor
+   needs `io` to read joint states and set joint targets (and an IK call), so one controller runs both.
+4. **Material flow in Isaac** (D11), or the decision written down that it stays MuJoCo only.
+5. **Housekeeping.**
+   - The README screenshots predate the Designer's previews, the controller cards and the crop dialog: regenerate
+     them (`tools/readme_screenshots.sh`) and add those three.
+   - `tests/test_library.py` expects examples/robots/microduck, which is not committed (a git clone with its own
+     .git): vendor it (`tools/vendor_model.py`, its robot.yaml fixed: floating base, its own tip) or drop it from the
+     test.
+   - `studio/app.py` holds 3,400 lines: move the Designer's tools (snaps, hover, previews, sketch actions) into
+     their own module.
+   - The hover's click calibration (3.17) waits for a check in a browser with a real GPU and page zoom: its
+     per-click lines in the server's terminal say whether the plain model and the browser agree.
+   - A drawing's file on its form is still a text field; the import dialog's browser should serve it too.
 
 Not planned: several users at once, remote access without a tunnel, running two simulators at the same time.
