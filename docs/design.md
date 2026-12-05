@@ -795,6 +795,9 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   Then MuJoCo's contacts (about 1100) are most of a frame: 36 ms at 2 ms steps. The kinematic traction needs no
   fine step: at 4 ms the worker runs the loop at 1.3 x real time (5 ms: 1.4 x), and the app with a browser keeps real
   time with 230 parcels. The long line uses 4 ms.
+- Speed (the simulation bar): the speed asked for (0.1x to 8x, or max: frames back to back) and the speed it really
+  runs at, simulated over wall seconds across the last 2 s, green when it keeps up, amber when not. A frame's steps
+  carry their fraction to the next (1/30 s at 4 ms is 8.33 steps: rounding to 8 ran 1x at 0.96x).
 - Found on the way: the conveyor line's diverter pushed a fixed 1.9 s after its photo-eye. When the elevator stops
   belt_2 the parcels queue and the push lands on the wrong one; the outcome then hung on the last bits of floating
   point (1, 4 or 7 of 8 rejects from the same run). `DivertOnSensor(confirm=...)`: decisions queued at the first eye,

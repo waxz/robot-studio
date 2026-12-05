@@ -315,7 +315,7 @@ class StudioApp:
         self._gizmo = None
         # physics: gravity on/off and magnitude; hold = PD on the joints towards their targets
         self.sim = {"playing": False, "time": 0.0, "gravity": True, "g": 9.81, "hold": True, "kp": 300.0,
-                    "kd": 8.0, "realtime": 1.0}
+                    "kd": 8.0, "realtime": 1.0, "actual": 0.0}
         self._sim_thread: threading.Thread | None = None
         self._contact_points = None
         self._joint_axes_nodes: list = []
@@ -3047,7 +3047,8 @@ class StudioApp:
         self.worker.request({"op": "physics", "gravity": g})
 
     def set_sim(self, **settings) -> None:
-        """gravity (bool), g (m/s²), hold (bool), kp, kd, realtime (speed factor)."""
+        """gravity (bool), g (m/s²), hold (bool), kp, kd, realtime (the speed asked for: simulated seconds per wall
+        second; 0 = as fast as it goes)."""
         for k in ("gravity", "hold"):
             if k in settings:
                 self.sim[k] = bool(settings[k])
@@ -3070,7 +3071,11 @@ class StudioApp:
     def step_physics(self, n: int | None = None) -> dict:
         """Advance the physics; n steps, or one frame's worth (FRAME x realtime)."""
         dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
-        n = n or max(1, int(round(self.FRAME * self.sim["realtime"] / dt)))
+        speed = self.sim["realtime"] if self.sim["realtime"] > 0 else 1.0  # max: frames of 1 x, back to back
+        if not n:  # a frame's worth; the fraction carried to the next (1/30 s at 4 ms is 8.33 steps: 8 lost 4 %)
+            self._step_debt = getattr(self, "_step_debt", 0.0) + self.FRAME * speed / dt
+            n = max(1, int(self._step_debt))
+            self._step_debt -= n
         hold = {"kp": self.sim["kp"], "kd": self.sim["kd"]} if self.sim["hold"] else None
         targets, self._targets = self._targets, {}
         with self._move_lock:
@@ -3092,8 +3097,15 @@ class StudioApp:
         import time
 
         last_emit = 0.0
+        window: list[tuple[float, float]] = []  # (wall, simulated) over the last 2 s: the speed it really runs at
+        self.sim["actual"] = 0.0
         while self.sim["playing"]:
             t0 = time.monotonic()
+            window.append((t0, float(self.sim["time"])))
+            while len(window) > 2 and t0 - window[0][0] > 2.0:
+                window.pop(0)
+            if len(window) > 1 and window[-1][0] > window[0][0]:
+                self.sim["actual"] = round((window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]), 3)
             try:
                 r = self.step_physics()
             except WorkerError as e:
@@ -3106,7 +3118,9 @@ class StudioApp:
                           values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
                 if self.flow is not None:
                     self.emit("flow", flow=self.flow)
-            time.sleep(max(0.0, self.FRAME - (time.monotonic() - t0)))
+            if self.sim["realtime"] > 0:  # max: no waiting
+                time.sleep(max(0.0, self.FRAME - (time.monotonic() - t0)))
+        self.sim["actual"] = 0.0
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 
     def play(self) -> None:

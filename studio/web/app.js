@@ -762,6 +762,18 @@ function renderSim() {
   play.textContent = sim.playing ? "⏸ Pause" : "▶ Play";
   play.classList.toggle("playing", !!sim.playing);
   $("#sim-time").textContent = `t = ${(sim.time || 0).toFixed(2)} s`;
+  const speed = $("#sim-speed"), want = Number(sim.realtime ?? 1);
+  if (document.activeElement !== speed) speed.value = String(want);
+  speed.disabled = !can;
+  const act = $("#sim-actual"), a = Number(sim.actual || 0);
+  if (!sim.playing) { act.textContent = "–"; act.className = "pill neutral"; }
+  else {
+    act.textContent = `${a.toFixed(a < 10 ? 2 : 1)}× actual`;
+    const ok = want > 0 ? a >= 0.95 * want : true;
+    act.className = "pill " + (ok ? "good" : "mid");
+    act.title = want > 0 ? (ok ? `running at the speed asked for (${want}×)` : `asked for ${want}×: the computer keeps up with ${a.toFixed(2)}× (fewer parcels, a larger timestep, or a lower speed)`)
+      : "as fast as it goes";
+  }
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
   $("#sim-gravity").checked = !!sim.gravity;
   set("#sim-g", sim.g);
@@ -2571,6 +2583,7 @@ function wire() {
   $("#sim-step").addEventListener("click", () => api("/api/sim", { action: "step" }));
   $("#sim-gravity").addEventListener("change", (e) => api("/api/sim", { gravity: e.target.checked }));
   $("#sim-g").addEventListener("change", (e) => api("/api/sim", { g: Number(e.target.value) }));
+  $("#sim-speed").addEventListener("change", (e) => api("/api/sim", { realtime: Number(e.target.value) }));
   wireKin();
   wireSwitcher();
   wireDesign();
