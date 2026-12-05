@@ -834,7 +834,8 @@ a bare number: a radius, or a length along the last direction).
 - Crop and placement: a layout's `crop` [x0, y0, x1, y1] (m, the drawing as read) is applied where it is read, in
   the app and for the workers' walls (`dxf.crop`: Liang-Barsky clipping, block references outside dropped; with the
   lower_left origin the crop's corner becomes 0,0, so the pose places that corner). `POST /api/layout_preview` gives
-  the uncropped drawing (the longest 40000 pieces of a huge one) for the dialog: an SVG with y up, a rectangle
+  the uncropped drawing (the longest 40000 pieces of a huge one) for the dialog: an SVG with y up (zoom 1-40x: the
+  slider, + / -, the wheel around the pointer, Fit, Zoom to crop; pan: right-drag or Shift+drag), a rectangle
   dragged or typed, the units (changing them re-reads the drawing and drops the crop), position and turn, optionally
   a click in 3D afterwards (the move tool). It opens after an import (upload or browse) and from the drawing's
   form, its sketch-manager row and Explore.

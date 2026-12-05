@@ -122,7 +122,8 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
   a height and thickness, as elements (one undo step); Place → Wall or Curved wall works from the sketch too. DXF
   floor plans are imported here, picked in a folder browser or uploaded from the computer the browser runs on
   (either way kept in the project's drawings/ folder when they come from elsewhere). Right after an import a dialog
-  shows the whole drawing: drag a rectangle over the part to keep (or type it), check the units, and set where it goes
+  shows the whole drawing (zoom with the slider or the wheel, pan with the right button): drag a rectangle over the
+  part to keep (or type it), check the units, and set where it goes
   (the crop's lower-left corner) and its turn, or pick the spot in the 3D view; "Crop and place…" on the drawing
   opens it again later.
 - Copy and paste: Ctrl+C copies the selected element, Ctrl+V (or Duplicate…) shows the copy where you click (R turns

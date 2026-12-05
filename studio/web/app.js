@@ -1631,6 +1631,7 @@ async function openLayoutSetup(id, first, units) {
     crop: keep && !units ? LS.crop : r.crop, pos: keep ? LS.pos : [...r.pose.pos], yaw: keep ? LS.yaw : r.pose.rpy_deg[2],
     pick: keep ? LS.pick : first });
   if (units) LS.crop = null;   // other units: other numbers; start from the whole drawing
+  if (!keep || units) { LS.zoom = null; LS.center = null; }
   renderLayoutSetup();
 }
 function closeLayoutSetup() { LS.open = false; const m = $("#layout-setup"); if (m) m.remove(); }
@@ -1646,6 +1647,37 @@ function renderLayoutSetup() {
   const W = Math.max(bx1 - bx0, 1e-3), H = Math.max(by1 - by0, 1e-3), m = 0.03 * Math.max(W, H);
   const view = [bx0 - m, -(by1 + m), W + 2 * m, H + 2 * m];   // y up: the drawing is drawn with y negated
   const el = svg("svg", { viewBox: view.join(" "), class: "ls-svg", preserveAspectRatio: "xMidYMid meet" });
+  // zoom and pan: the slider (1x .. 40x), the wheel (around the pointer), a right-button or Shift drag pans
+  if (!LS.zoom || !LS.center) { LS.zoom = 1; LS.center = [view[0] + view[2] / 2, view[1] + view[3] / 2]; }
+  const ZMAX = 40;
+  const zoomLabel = h("span", { class: "hint mono", style: "width:44px;text-align:right" });
+  const slider = h("input", { type: "range", min: 0, max: Math.log2(ZMAX), step: 0.01, value: Math.log2(LS.zoom), style: "flex:1",
+    title: "zoom (also the mouse wheel; drag with the right button or Shift to pan)", oninput: (ev) => { LS.zoom = 2 ** Number(ev.target.value); applyView(); } });
+  const applyView = () => {
+    LS.zoom = Math.min(Math.max(LS.zoom, 1), ZMAX);
+    const w = view[2] / LS.zoom, hh = view[3] / LS.zoom;
+    LS.center = [Math.min(Math.max(LS.center[0], view[0] + w / 2), view[0] + view[2] - w / 2),   // stay over the drawing
+      Math.min(Math.max(LS.center[1], view[1] + hh / 2), view[1] + view[3] - hh / 2)];
+    el.setAttribute("viewBox", `${LS.center[0] - w / 2} ${LS.center[1] - hh / 2} ${w} ${hh}`);
+    slider.value = Math.log2(LS.zoom);
+    zoomLabel.textContent = `${LS.zoom < 10 ? LS.zoom.toFixed(1) : Math.round(LS.zoom)}×`;
+  };
+  const zoomTo = (box) => {   // [x0, y0, x1, y1] in the drawing (y up)
+    const [x0, x1] = [Math.min(box[0], box[2]), Math.max(box[0], box[2])], [y0, y1] = [Math.min(box[1], box[3]), Math.max(box[1], box[3])];
+    LS.center = [(x0 + x1) / 2, -(y0 + y1) / 2];
+    LS.zoom = 0.85 * Math.min(view[2] / Math.max(x1 - x0, 1e-6), view[3] / Math.max(y1 - y0, 1e-6));
+    applyView();
+  };
+  const svgPoint = (ev) => { const pt = el.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; return pt.matrixTransform(el.getScreenCTM().inverse()); };
+  el.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const q = svgPoint(ev), f = Math.exp(-ev.deltaY * 0.0015);
+    const z0 = LS.zoom; LS.zoom = Math.min(Math.max(z0 * f, 1), ZMAX);
+    const k = z0 / LS.zoom;   // the point under the pointer stays under it
+    LS.center = [q.x + (LS.center[0] - q.x) * k, q.y + (LS.center[1] - q.y) * k];
+    applyView();
+  }, { passive: false });
+  el.addEventListener("contextmenu", (ev) => ev.preventDefault());
   const byColor = {};
   d.segments.forEach((q, k) => { const c = d.colors[d.layer[k]] || [90, 90, 90]; const key = c.join(","); (byColor[key] = byColor[key] || []).push(`M${q[0]} ${-q[1]}L${q[2]} ${-q[3]}`); });
   for (const [c, parts] of Object.entries(byColor)) {
@@ -1671,9 +1703,15 @@ function renderLayoutSetup() {
   };
   const toDrawing = (ev) => { const pt = el.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const q = pt.matrixTransform(el.getScreenCTM().inverse()); return [q.x, -q.y]; };
   const clamp = (p) => [Math.min(Math.max(p[0], bx0 - m), bx1 + m), Math.min(Math.max(p[1], by0 - m), by1 + m)];
-  el.addEventListener("pointerdown", (ev) => { el.setPointerCapture(ev.pointerId); const a = clamp(toDrawing(ev)); LS.drag = a; LS.crop = [...a, ...a]; draw(); });
-  el.addEventListener("pointermove", (ev) => { if (!LS.drag) return; const b = clamp(toDrawing(ev)); LS.crop = [Math.min(LS.drag[0], b[0]), Math.min(LS.drag[1], b[1]), Math.max(LS.drag[0], b[0]), Math.max(LS.drag[1], b[1])]; draw(); });
-  el.addEventListener("pointerup", () => { LS.drag = null; if (LS.crop && (LS.crop[2] - LS.crop[0] < 0.01 * W || LS.crop[3] - LS.crop[1] < 0.01 * H)) LS.crop = null; draw(); });
+  el.addEventListener("pointerdown", (ev) => {
+    el.setPointerCapture(ev.pointerId);
+    if (ev.button === 2 || ev.button === 1 || ev.shiftKey) { LS.pan = { x: ev.clientX, y: ev.clientY, c: [...LS.center], s: el.getScreenCTM().a }; el.style.cursor = "grabbing"; return; }
+    const a = clamp(toDrawing(ev)); LS.drag = a; LS.crop = [...a, ...a]; draw();
+  });
+  el.addEventListener("pointermove", (ev) => {
+    if (LS.pan) { LS.center = [LS.pan.c[0] - (ev.clientX - LS.pan.x) / LS.pan.s, LS.pan.c[1] - (ev.clientY - LS.pan.y) / LS.pan.s]; applyView(); return; }
+    if (!LS.drag) return; const b = clamp(toDrawing(ev)); LS.crop = [Math.min(LS.drag[0], b[0]), Math.min(LS.drag[1], b[1]), Math.max(LS.drag[0], b[0]), Math.max(LS.drag[1], b[1])]; draw(); });
+  el.addEventListener("pointerup", () => { if (LS.pan) { LS.pan = null; el.style.cursor = ""; return; } LS.drag = null; if (LS.crop && (LS.crop[2] - LS.crop[0] < 0.01 * W || LS.crop[3] - LS.crop[1] < 0.01 * H)) LS.crop = null; draw(); });
   const num = (v, on, step = 0.1) => h("input", { type: "number", class: "num", step, value: v === null || v === undefined ? "" : Number(v).toFixed(3), onchange: (ev) => on(Number(ev.target.value)) });
   const cropIn = (k) => num(LS.crop ? LS.crop[k] : null, (v) => { if (!Number.isFinite(v)) return; LS.crop = LS.crop ? [...LS.crop] : [bx0, by0, bx1, by1]; LS.crop[k] = v; draw(); });
   const anchor = d.origin === "lower_left" ? "the crop's lower-left corner (or the drawing's, uncropped)" : "the drawing's own 0,0";
@@ -1681,7 +1719,13 @@ function renderLayoutSetup() {
     h("div", { class: "modal ls-modal", role: "dialog" },
       h("div", { class: "modal-title" }, LS.first ? `Imported ${d.file}: crop it and place it` : `${LS.id}: crop and placement`),
       h("div", { class: "hint" }, `${d.count} line pieces${d.shown < d.count ? ` (the ${d.shown} longest shown)` : ""} · ${d.inserts} block references · units ${d.units}. Drag a rectangle over the part to keep; the rest is left out (its walls and blocks too).`),
-      h("div", { class: "ls-body" }, h("div", { class: "ls-view" }, el),
+      h("div", { class: "ls-body" }, h("div", { class: "ls-left" },
+        h("div", { class: "ls-zoom" }, h("span", { class: "hint" }, "zoom"), h("button", { class: "btn small", title: "zoom out", onclick: () => { LS.zoom /= 1.5; applyView(); } }, "−"),
+          slider, h("button", { class: "btn small", title: "zoom in", onclick: () => { LS.zoom *= 1.5; applyView(); } }, "+"), zoomLabel,
+          h("button", { class: "btn small", title: "all of the drawing", onclick: () => { LS.zoom = 1; applyView(); } }, "Fit"),
+          h("button", { class: "btn small", title: "the crop rectangle", onclick: () => (LS.crop ? zoomTo(LS.crop) : toast("info", "No crop yet: drag a rectangle")) }, "Zoom to crop")),
+        h("div", { class: "ls-view" }, el),
+        h("div", { class: "hint" }, "left-drag: the crop · wheel: zoom at the pointer · right-drag or Shift+drag: pan")),
         h("div", { class: "ls-form" },
           h("div", { class: "h" }, "Crop"),
           h("div", { id: "ls-crop", class: "ls-grid" }, h("span", { class: "ax" }, "x0"), cropIn(0), h("span", { class: "ax" }, "y0"), cropIn(1),
@@ -1700,6 +1744,7 @@ function renderLayoutSetup() {
         h("button", { class: "btn small primary", onclick: applyLayoutSetup }, "Apply"))));
   const old = $("#layout-setup");
   if (old) old.replaceWith(modal); else document.body.append(modal);
+  applyView();
   draw();
 }
 
