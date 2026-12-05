@@ -710,9 +710,42 @@ cylinders (`studio/workers/shapes.py`), the element's colour on the frame:
 | `wheel_sorter` | length, width, height, rows, columns, steer_deg | a deck of pop-up wheels turned by the steer angle, side frames, legs |
 | `elevator` | length, width, height, levels, level_height, platform (level, 0 .. levels - 1) | four masts, top beams, a carriage with a roller deck at the platform's height, level marks |
 
-All of it is static geometry: a pusher's stroke, an elevator's platform and a sorter's steer are where the numbers
-put them. Moving them (joints driven by signals) and belts that carry parts (a surface velocity: PhysX has one;
-MuJoCo needs moving carrier bodies) are the next steps, together with plc_simulator's layout import.
+Also: `curved_belt` and `curved_roller` (origin at the circle's centre; radius of the centre line, width, start_deg,
+end_deg: larger end turns counter-clockwise), `source`, `chute`, `ir_sensor`, `laser_banner` (section 3.16). The
+built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
+
+### 3.16 Material flow in MuJoCo
+
+`studio/workers/flow.py` runs between MuJoCo's steps; the parts of the equipment are tagged by `shapes.py` (a conveying
+`surface`, a moving `group`, drawn-only).
+
+- Motors, ramped like plc_simulator's `drive.py`: a conveyor's belt (m/s, `accel`); a diverter's stroke; an elevator's
+  lift (levels) and deck; a wheel sorter's steer motor per row and drive motor per wheel. `speed` is the set speed at
+  the start; commands change everything while running (`POST /api/command`, the Explore panel).
+- Traction. The surfaces are slippery (geom priority 1, friction 0.001), so the traction is the only drive.
+  `physics.mujoco.traction: kinematic` (default, plc_simulator's): a parcel on conveyors takes their surface
+  velocity (each conveyor its share of the contacts) eased over 0.1 s, turns with a curve (its velocity turned with the
+  surface each step, or the easing lags and drifts outwards: 10 cm over a quarter circle before), roll and pitch held
+  at zero. `friction`: pulled towards the surface velocity by at most mu * m * g (slips on hard starts), roll and pitch
+  damped. Either way a parcel a machine touches (the pusher plate) is left to the contact, and gravity, falls and
+  parcel-parcel contacts are MuJoCo's.
+- Found on the way: a 12 mm belt slab made resting parcels jump (MuJoCo box-box contact against a very thin box); the
+  belt is a 50 mm slab. On frictionless surfaces a box rocks on its edges forever: the kinematic model holds roll and
+  pitch, the friction model damps them.
+- Moving parts are mocap bodies placed by their motors every step: they push and lift parcels by contact.
+- Sources: MuJoCo cannot add bodies while running, so each source has a pool (`pool`) of boxes, sizes and masses drawn
+  (seeded) from its ranges, parked under the floor with no contacts and gravity compensated until spawned into its
+  area, every `interval` +- `jitter`, while the area is clear. Collisions are switched per geom and per body (the
+  broad phase keeps a per-body mask compiled from the geoms: setting only the geom left parcels falling through).
+- Chutes: a parcel's centre inside the bin counts it; `delete` returns it to the pool, `keep` leaves it and the chute
+  is full at `capacity` until emptied.
+- Sensors: `mj_ray` against geom group 3 (parcels only); blocked state, rising edges; the app draws the beams green or
+  red, redrawn only when a beam changes.
+- Two automatic modes stand in for a PLC: a diverter with a `trigger` sensor pushes every `every`-th parcel after
+  `delay` s for `hold` s; an elevator with `auto: cycle` loads, stops its `infeed`, lifts, unloads at the top level and
+  comes back. A PLC link (plc_simulator's MQTT / TCP exchange) is the next step.
+- The app redraws only bodies that moved (a line has hundreds of static parts): examples/conveyor_line (349 bodies,
+  up to 24 parcels) plays in real time; MuJoCo alone runs it at about 1.5 x real time.
 
 Found while testing in MuJoCo: the global joint hold (kp 300, kd 8 on every joint, applied as an explicit force) makes
 the FANUC CRX-10iA unstable at a 2 ms step (its light wrist); MuJoCo then resets the state itself, which looked like a

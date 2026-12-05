@@ -27,6 +27,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
     GET  /api/drawings           DXF / DWG files in the project folder (for a layout)
+    POST /api/command            equipment (MuJoCo flow): {element, speed|run|push|stroke|level|steer|wheel_speed (row)|on|
+                                 interval|empty|reset_count}, or {clear: true}
     POST /api/place              {element, layout, index, rotate}: move an element onto a block reference of a layout
     POST /api/edit               one project edit (studio/editing.py): add, update, remove, duplicate, physics, project
     POST /api/undo, /api/redo    step through the edits
@@ -288,6 +290,8 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/reload":
                 app.reload()
                 return self._json({"ok": True})
+            if path == "/api/command":
+                return self._json({"ok": True, "flow": app.command(data)})
             if path == "/api/place":
                 app.place_at_insert(data["element"], data["layout"], int(data["index"]), bool(data.get("rotate", True)))
                 return self._json({"ok": True, "error": app.error})

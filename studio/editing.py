@@ -20,7 +20,8 @@ import numpy as np
 from studio.project import Project
 
 SHAPES = ("box", "sphere", "cylinder", "capsule")
-GENERATORS = ("stairs", "ramp", "wall", "belt", "roller", "diverter", "wheel_sorter", "elevator")
+GENERATORS = ("stairs", "ramp", "wall", "belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter",
+              "elevator", "source", "chute", "ir_sensor", "laser_banner")
 KINDS = (*SHAPES, *GENERATORS, "robot", "ground", "layout")
 
 _SIZES = {"box": [0.3, 0.3, 0.3], "sphere": [0.15, 0.0, 0.0], "cylinder": [0.1, 0.4, 0.0], "capsule": [0.08, 0.3, 0.0]}

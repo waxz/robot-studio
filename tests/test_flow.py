@@ -1,0 +1,160 @@
+"""Material flow (studio/workers/flow.py, MuJoCo): conveyors carry parcels at their motor's speed, curved ones round the
+curve, a diverter pushes them off, an elevator lifts them, a wheel sorter steers them, sources spawn and chutes count,
+sensors see them, and the commands change it all while running. Needs the MuJoCo venv (~/.venv-robot or
+STUDIO_TEST_MUJOCO_PYTHON)."""
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from studio.project import Project, worker_payload
+from studio.worker_client import WorkerClient
+from studio.workers.shapes import arc_sweep, expand
+
+MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
+
+
+def _gen(eid, kind, pos=(0, 0, 0), yaw=0.0, **params):
+    return {"id": eid, "type": "generator", "kind": kind, "params": params,
+            "pose": {"pos": list(pos), "rpy_deg": [0, 0, yaw]}}
+
+
+def _project(*elements) -> dict:
+    p = Project.model_validate({"name": "flow", "simulator": "mujoco",
+                                "elements": [{"id": "ground", "type": "ground"}, *elements]})
+    return worker_payload(p, Path.cwd())
+
+
+def _run(w, seconds: float) -> dict:
+    r = None
+    for _ in range(int(round(seconds / 0.002 / 50))):
+        r = w.request({"op": "step", "n": 50})
+        assert not r["unstable"]
+    return r
+
+
+def _parcels(scene: dict, r: dict, below=-5.0):
+    """Positions of the parcels in play (parked ones sit far under the floor)."""
+    idx = [i for i, b in enumerate(scene["bodies"]) if "/parcel" in b["name"]]
+    pos = np.asarray(r["poses"]["pos"])[idx]
+    return pos[pos[:, 2] > below]
+
+
+def test_curved_geometry():
+    for start, end in ((-90, 0), (180, 90)):
+        parts = expand(_gen("c", "curved_belt", pos=(4, 1, 0), radius=1.0, start_deg=start, end_deg=end))
+        belts = [q for q in parts if q["role"] == "surface"]
+        first, last = np.asarray(belts[0]["pos"]), np.asarray(belts[-1]["pos"])
+        a0, a1 = np.radians(start), np.radians(end)
+        assert np.linalg.norm(first[:2] - (np.array([4, 1]) + [np.cos(a0), np.sin(a0)])) < 0.1  # starts at start_deg
+        assert np.linalg.norm(last[:2] - (np.array([4, 1]) + [np.cos(a1), np.sin(a1)])) < 0.1
+        assert arc_sweep({"start_deg": start, "end_deg": end})[2] == (1.0 if end > start else -1.0)
+    rollers = [q for q in expand(_gen("r", "curved_roller", radius=2.0, pitch=0.1)) if q["role"] == "surface"]
+    assert len(rollers) == int(np.pi / 2 * 2.0 / 0.1)
+    for q in rollers:  # each roller along its radius: its axis (local z) points away from the centre
+        w, x, y, z = q["quat"]
+        axis = np.array([2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)])
+        radial = np.asarray(q["pos"][:2]) / np.linalg.norm(q["pos"][:2])
+        assert abs(abs(axis[:2] @ radial) - 1) < 1e-6
+
+
+@needs_mujoco
+def test_belt_speed_source_chute_sensor():
+    proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=2.0, jitter=0.0, pool=6, max_length=0.3, max_width=0.3),
+                    _gen("belt", "belt", length=3.0, speed=0.8, accel=4.0),
+                    _gen("eye", "ir_sensor", pos=(2.0, 0, 0)),
+                    _gen("bin", "chute", pos=(3.05, 0, 0), length=1.0, width=1.0, mode="delete"))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        scene = w.request({"op": "build", "project": proj})["scene"]
+        assert scene["capabilities"]["flow"] and scene["flow"]["sensors"]["eye"]
+        _run(w, 1.4)
+        a = _parcels(scene, w.request({"op": "step", "n": 1}))
+        r = _run(w, 0.5)
+        b = _parcels(scene, r)
+        assert len(a) == len(b) == 1 and (b[0, 0] - a[0, 0]) / 0.5 == pytest.approx(0.8, rel=0.05)  # at belt speed
+        r = _run(w, 12)
+        u = r["flow"]["units"]
+        assert u["bin"]["count"] >= 4 and u["eye"]["edges"] >= u["bin"]["count"]
+        assert u["src"]["spawned"] == u["bin"]["count"] + u["src"]["active"]
+        # stop the belt: what is on it stops (friction), the source keeps its area clear
+        w.request({"op": "command", "command": {"element": "belt", "run": False}})
+        _run(w, 3.0)
+        a = _parcels(scene, w.request({"op": "step", "n": 1}))
+        b = _parcels(scene, _run(w, 1.0))
+        assert np.abs(b - a).max() < 1e-3, (a, b)
+        assert w.request({"op": "command", "command": {}})["flow"]["units"]["src"]["blocked"]
+        with pytest.raises(Exception, match="no motors"):
+            w.request({"op": "command", "command": {"element": "ground", "speed": 1}})
+
+
+@needs_mujoco
+@pytest.mark.parametrize("start,end", [(-90, 0), (90, 0)])
+def test_curved_belt_carries_round(start, end):
+    # a curved belt from start_deg to end_deg (radius 1 about the origin), a source on a short straight belt feeding it
+    a0 = np.radians(start)
+    p0 = np.array([np.cos(a0), np.sin(a0)])
+    heading = 0.0  # the straight belt runs along +x into the curve's start (tangent there)
+    proj = _project(_gen("src", "source", pos=(p0[0] - 1.2, p0[1], 0), interval=30, pool=1, max_length=0.25, max_width=0.25),
+                    _gen("feed", "belt", pos=(p0[0] - 1.3, p0[1], 0), yaw=heading, length=1.3, speed=0.6),
+                    _gen("curve", "curved_belt", radius=1.0, start_deg=start, end_deg=end, speed=0.6))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        scene = w.request({"op": "build", "project": proj})["scene"]
+        idx = next(i for i, b in enumerate(scene["bodies"]) if b["name"] == "src/parcel0")
+        track = []  # (angle on the circle, radius, yaw) while the parcel rides the curve
+        for _ in range(60):
+            r = _run(w, 0.1)
+            x, q = np.asarray(r["poses"]["pos"][idx]), np.asarray(r["poses"]["quat"][idx])
+            radius, angle = np.hypot(x[0], x[1]), np.degrees(np.arctan2(x[1], x[0]))
+            if x[2] > 0.7 and abs(radius - 1) < 0.35 and min(start, end) - 2 < angle < max(start, end) + 2:
+                track.append((angle, radius, np.degrees(2 * np.arctan2(q[3], q[0]))))
+        a, rad, yaw = np.array(track).T
+        sign = np.sign(end - start)
+        assert np.all(np.diff(a) * sign > 0)                      # round the curve, the way it runs
+        assert abs(a[-1] - a[0]) > 0.8 * abs(end - start)          # most of the way
+        assert np.all(np.abs(rad - 1.0) < 0.06)                    # on the centre line: smooth, no drifting out
+        turn = (yaw[-1] - yaw[0] + 180) % 360 - 180
+        assert turn == pytest.approx(a[-1] - a[0], abs=8)          # the parcel turns with the curve
+
+
+@needs_mujoco
+def test_diverter_elevator_sorter_and_keep_chute():
+    proj = _project(_gen("div", "diverter", pos=(0, 0, 0), push_speed=1.0),
+                    _gen("lift", "elevator", pos=(0, 3, 0), levels=3, level_height=0.8),
+                    _gen("sort", "wheel_sorter", pos=(0, 6, 0), rows=4, columns=3),
+                    _gen("bin", "chute", pos=(0, 9, 0), mode="keep", capacity=2))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": proj})
+        cmd = lambda **c: w.request({"op": "command", "command": c})["flow"]["units"]  # noqa: E731
+        cmd(element="div", push=True)
+        cmd(element="lift", level=2)
+        cmd(element="sort", steer=30)
+        cmd(element="sort", row=0, steer=-20)
+        u = _run(w, 4.0)["flow"]["units"]
+        assert u["div"]["stroke"] == pytest.approx(1.0)
+        assert u["lift"]["level"] == pytest.approx(2.0)
+        assert u["sort"]["steer"] == pytest.approx([-20, 30, 30, 30])
+        cmd(element="lift", level=0.5)
+        assert _run(w, 3.0)["flow"]["units"]["lift"]["level"] == pytest.approx(0.5)  # 1.5 levels of 0.8 m at 0.5 m/s
+        u = cmd(element="bin", empty=True)
+        assert u["bin"]["inside"] == 0 and not u["bin"]["full"]
+        w.request({"op": "reset"})
+        u = w.request({"op": "command", "command": {}})["flow"]["units"]
+        assert u["div"]["stroke"] == 0 and u["lift"]["level"] == 0 and u["sort"]["steer"] == [0, 0, 0, 0]
+
+
+@needs_mujoco
+def test_example_line_runs():
+    """examples/conveyor_line: parcels go round, the photo-eye's every second one is pushed into the reject chute,
+    the elevator cycles and the rest reach the upper chute."""
+    from studio.project import load_project
+
+    path = Path(__file__).parents[1] / "examples" / "conveyor_line" / "project.yaml"
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": worker_payload(load_project(path), path.parent)}, timeout=120)
+        u = _run(w, 75)["flow"]["units"]
+        assert u["eye_2"]["edges"] >= 10 and u["chute_reject"]["count"] >= 4
+        assert abs(u["chute_reject"]["count"] - u["eye_2"]["edges"] // 2) <= 1
+        assert u["chute_out"]["count"] >= 2 and u["banner_1"]["edges"] >= 4

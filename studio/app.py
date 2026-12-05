@@ -21,7 +21,7 @@ import viser
 from studio.config import AppConfig
 from studio.editing import apply_edit, quat_to_rpy_deg
 from studio.project import Project, load_project, save_project, worker_payload
-from studio.workers.shapes import GENERATOR_DEFAULTS, rpy_quat
+from studio.workers.shapes import GENERATOR_CHOICES, GENERATOR_DEFAULTS, rpy_quat
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
@@ -271,6 +271,7 @@ class StudioApp:
             return
         self.scene = reply["scene"]
         self.poses = self.scene["poses"]
+        self.flow, self._beam_state = None, {}  # the material flow's live state (MuJoCo), the beams as drawn
         self._read_layouts(payload)
         self.sel, self.free, self.last_limit, self.report = None, {}, None, None
         self.isolate = False
@@ -610,6 +611,40 @@ class StudioApp:
                    "changes": {"pose": {"pos": [round(float(p[0]), 6), round(float(p[1]), 6), el.pose.pos[2]],
                                         "rpy_deg": [round(float(v), 6) for v in rpy]}}})
 
+    # ---- material flow (MuJoCo: studio/workers/flow.py) ----------------------------------------------------------------
+    def _draw_beams(self) -> None:
+        """Each sensor's beams: green when clear, red when a parcel blocks it; redrawn only when that changes."""
+        info = (self.scene or {}).get("flow") or {}
+        units = (self.flow or {}).get("units", {})
+        for sid, beams in (info.get("sensors") or {}).items():
+            state = tuple((units.get(sid) or {}).get("beams") or [False] * len(beams))
+            if self._beam_state.get(sid) == state:
+                continue
+            self._beam_state[sid] = state
+            pts = np.asarray(beams, np.float32)
+            colors = np.array([[(230, 40, 40) if b else (40, 200, 90)] * 2 for b in state], np.uint8)
+            self.server.scene.add_line_segments(f"/flow/{sid}", points=pts, colors=colors, thickness=3.0,
+                                                thickness_units="screen")
+
+    def _flow_update(self, flow: dict | None, emit: bool = True) -> None:
+        if flow is None:
+            return
+        self.flow = flow
+        self._draw_beams()
+        if emit:
+            self.emit("flow", flow=flow)
+
+    def command(self, cmd: dict) -> dict:
+        """A command to the equipment (studio/workers/flow.py): a conveyor's speed or run, a diverter's push, an
+        elevator's level, a wheel sorter's steer or wheel speed (per row), a source on or off, a chute emptied."""
+        if not (self.scene or {}).get("capabilities", {}).get("flow"):
+            raise ValueError("the equipment moves in MuJoCo: switch the project's simulator to MuJoCo")
+        with self._move_lock:
+            r = self.worker.request({"op": "command", "command": cmd})
+        self.set_poses(r["poses"])
+        self._flow_update(r["flow"])
+        return r["flow"]
+
     # ---- drawing -----------------------------------------------------------------------------------------------------
     def _draw(self, scene: dict) -> None:
         sc = self.server.scene
@@ -634,7 +669,10 @@ class StudioApp:
                         position=(p["pos"][0] + (x0 + x1) / 2, p["pos"][1] + (y0 + y1) / 2, p["pos"][2]),
                         wxyz=tuple(p["quat"]))
         self._draw_layouts()
+        self._beam_state = {}
+        self._draw_beams()
         self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
+        self._visual_bodies = {m["body"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._mesh_body = {}
         pos, quat = scene["poses"]["pos"], scene["poses"]["quat"]
         for i, b in enumerate(scene["bodies"]):
@@ -649,11 +687,21 @@ class StudioApp:
             self._mesh_body[id(h)] = (m["kind"], m["body"])
 
     def set_poses(self, poses: dict) -> None:
+        """Move the drawn bodies; only those that moved (a conveyor line has hundreds of parts that never do)."""
+        old = self.poses
         self.poses = poses
+        pos, quat = np.asarray(poses["pos"]), np.asarray(poses["quat"])
+        if old is not None and len(old["pos"]) == len(pos):
+            moved = np.flatnonzero(np.any(np.abs(pos - np.asarray(old["pos"])) > 1e-6, axis=1)
+                                   | np.any(np.abs(quat - np.asarray(old["quat"])) > 1e-6, axis=1))
+        else:
+            moved = range(len(pos))
         with self.server.atomic():
-            for i, f in self.frames.items():
-                f.position = tuple(poses["pos"][i])
-                f.wxyz = tuple(poses["quat"][i])
+            for i in moved:
+                f = self.frames.get(int(i))
+                if f is not None:
+                    f.position = tuple(pos[i])
+                    f.wxyz = tuple(quat[i])
         if self._drag is None:
             self._place_ring()
 
@@ -662,8 +710,10 @@ class StudioApp:
         element = self.scene["bodies"][body]["element"]
         if kind == "visual":
             shown = self.display["visual"]
-        else:  # collision geometry stands in for elements without separate visual geometry
-            shown = self.display["collision"] or element not in self._has_visual
+        else:  # collision geometry stands in for robots without separate visual geometry; a generated shape's parts
+            # are each drawn from what they have (a diverter's rods are drawn only, its belt collides)
+            robot = (self.scene["elements"].get(element) or {}).get("type") == "robot"
+            shown = self.display["collision"] or (element not in self._has_visual if robot else body not in self._visual_bodies)
         iso = self.isolated()
         return shown and (iso is None or body in iso)
 
@@ -1248,6 +1298,8 @@ class StudioApp:
         self.pause()
         self.set_poses(self.worker.request({"op": "reset"})["poses"])
         self.sim["time"] = 0.0
+        if (self.scene or {}).get("capabilities", {}).get("flow"):
+            self._flow_update(self.worker.request({"op": "command", "command": {}})["flow"])
         self._targets = {}
         self._show_contact_points([])
         self.emit("sim", sim=self.sim)
@@ -1399,6 +1451,7 @@ class StudioApp:
                 if (element, name) in self.q:
                     self.q[(element, name)] = v
         self._show_contact_points(r["contacts"])
+        self._flow_update(r.get("flow"), emit=False)  # the loop sends it to the panel with the rest
         if r.get("unstable"):
             self.pause()
             self.emit("toast", kind="error", text="The simulation became unstable and was reset")
@@ -1420,6 +1473,8 @@ class StudioApp:
                 last_emit = t0
                 self.emit("sim", sim=self.sim, ncontacts=len(r["contacts"]),
                           values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+                if self.flow is not None:
+                    self.emit("flow", flow=self.flow)
             time.sleep(max(0.0, self.FRAME - (time.monotonic() - t0)))
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 
@@ -1582,10 +1637,12 @@ class StudioApp:
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
-            "physics": sc.get("physics"), "ik_target": self.ik_target,
+            "physics": sc.get("physics"), "ik_target": self.ik_target, "flow": self.flow,
+            "flow_kinds": (sc.get("flow") or {}).get("units", {}),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})
 
     def _edit_state(self) -> dict:
         return {"dirty": self.dirty, "undo": len(self.undo_stack), "redo": len(self.redo_stack),
-                "doc": self.project.model_dump(mode="json"), "generator_defaults": GENERATOR_DEFAULTS}
+                "doc": self.project.model_dump(mode="json"), "generator_defaults": GENERATOR_DEFAULTS,
+                "generator_choices": GENERATOR_CHOICES}

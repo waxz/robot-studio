@@ -266,8 +266,9 @@ function shapeDetails(eid) {     // a prop or a generated shape
   const what = d.type === "prop" ? d.shape : d.kind;
   return [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, what || e.type), h("span", { class: "d-title" }, eid)),
     h("div", { class: "d-actions" }, isolateButton(), h("button", { class: "btn small", onclick: () => { S.editId = eid; $$(".tab").find((t) => t.dataset.tab === "project").click(); } }, "✎ Edit")),
-    kv([["type", e.type === "prop" ? `prop · ${e.dynamic ? "dynamic, " + fmt(e.mass) + " kg" : "static"}` : `generated ${what.replace("_", " ")} · ${e.nbody} parts · static`],
+    kv([["type", e.type === "prop" ? `prop · ${e.dynamic ? "dynamic, " + fmt(e.mass) + " kg" : "static"}` : `generated ${what.replace("_", " ")} · ${e.nbody} parts`],
       ["position", vec(d.pose && d.pose.pos) + " m"], ["rotation", vec(d.pose && d.pose.rpy_deg, 1) + " °"], ["friction", fmt(d.friction, 2)]]),
+    d.type === "generator" && FLOW_KINDS.has(d.kind) ? flowBlock(eid, d) : null,
     h("div", { class: "hint" }, "Drag the handle in the 3D view to move it, or edit it in the Project tab.")];
 }
 
@@ -703,14 +704,29 @@ const docEl = (id) => doc().elements.find((e) => e.id === id);
 const ADD = [
   ["box", "■", "Box"], ["sphere", "●", "Sphere"], ["cylinder", "▮", "Cylinder"], ["capsule", "⬭", "Capsule"],
   ["stairs", "▟", "Stairs"], ["ramp", "◢", "Ramp"], ["wall", "▌", "Wall"], ["robot", "◆", "Robot…"], ["layout", "▦", "Layout…"],
-  ["belt", "▭", "Belt"], ["roller", "☰", "Roller"], ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
+  ["belt", "▭", "Belt"], ["roller", "☰", "Roller"], ["curved_belt", "◜", "Curved belt"], ["curved_roller", "◝", "Curved roller"],
+  ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
+  ["source", "⊕", "Source"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
 ];
 const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"]];
-const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
-const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels"]);
+const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
+const FLOWPARTS = [["source", "source"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
+const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams"]);
+const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed"]);
 const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "the push plate: 0 home at the belt edge … 1 across",
   side: "+1 pushes to the left (+y), −1 to the right", steer_deg: "where the wheels point: 0 straight on", platform: "the platform's level: 0 … levels − 1",
-  pitch: "roller spacing", leg_pitch: "a pair of legs every …", frame: "side frame height", level_height: "between two levels" };
+  pitch: "roller spacing", leg_pitch: "a pair of legs every …", frame: "side frame height", level_height: "between two levels",
+  speed: "the motor's set speed when the simulation starts (negative: reverse)", accel: "how fast the motor changes speed",
+  radius: "of the centre line; the origin is the circle's centre", start_deg: "where the conveyor starts on the circle (0 = +x)",
+  end_deg: "where it ends: larger turns counter-clockwise, smaller clockwise", trigger: "a sensor's id: push when it sees a parcel (empty: by command only)",
+  every: "push every n-th parcel the trigger sees", delay: "from the trigger to the push", hold: "how long the plate stays out",
+  auto: "cycle: load at level 0, lift, unload at the top, come back", infeed: "the conveyor stopped while the elevator is busy",
+  interval: "between two parcels (± jitter)", pool: "parcels out at once at most", mode: "delete: removed and counted; keep: they pile up, full at capacity",
+  capacity: "full at this many parcels (keep)", span: "beam length, across the belt", beam_height: "above the floor" };
+const PARAM_UNITS_MORE = { radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
+  hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
+  min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
+  span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m" };
 const SIZE_LABELS = { box: ["x", "y", "z"], sphere: ["r"], cylinder: ["r", "len"], capsule: ["r", "len"] };
 const PARAM_UNITS = { steps: "", rise: "m", run: "m", width: "m", length: "m", angle_deg: "°", thickness: "m", height: "m",
   frame: "m", leg_pitch: "m", drum_d: "m", roller_d: "m", pitch: "m", stroke: "", side: "", rows: "", columns: "", steer_deg: "°",
@@ -802,15 +818,22 @@ function renderElementForm(id) {
     if (e.dynamic) row("mass kg", numInput(e.mass, (v) => update(e.id, { mass: v }), { step: 0.1, min: 0.001 }));
   }
   if (e.type === "generator") {
-    const group = TERRAIN.some(([k]) => k === e.kind) ? TERRAIN : EQUIPMENT;
+    const group = [TERRAIN, EQUIPMENT, FLOWPARTS].find((g) => g.some(([k]) => k === e.kind)) || EQUIPMENT;
     row("kind", seg(group, e.kind, (v) => update(e.id, { kind: v })));
     const defs = st().project.generator_defaults[e.kind];
+    const choices = (st().project.generator_choices || {})[e.kind] || {};
     for (const [k, d] of Object.entries(defs)) {
       const v = e.params[k] ?? d, int = INTEGER_PARAMS.has(k);
       const step = int || k === "side" ? 1 : k === "stroke" || k === "platform" ? 0.1 : k.endsWith("_deg") ? 5 : 0.05;
-      const lo = k === "side" || k === "steer_deg" ? undefined : 0;
-      row(h("span", { title: PARAM_HELP[k] || "" }, `${k.replace("_deg", "").replace("_", " ")} ${PARAM_UNITS[k] || ""}`),
-        h("span", { class: "xyz" }, numInput(v, (x) => update(e.id, { params: { ...e.params, [k]: int ? Math.max(1, Math.round(x)) : k === "side" ? (x < 0 ? -1 : 1) : x } }), { step, min: lo, title: PARAM_HELP[k] }),
+      const lo = SIGNED_PARAMS.has(k) ? undefined : 0;
+      const label = h("span", { title: PARAM_HELP[k] || "" }, `${k.replace("_deg", "").replace(/_/g, " ")} ${PARAM_UNITS[k] ?? PARAM_UNITS_MORE[k] ?? ""}`);
+      const setP = (x) => update(e.id, { params: { ...e.params, [k]: x } });
+      const input = typeof d === "string"
+        ? (choices[k] ? seg(choices[k].map((c) => [c, c]), v, setP)
+          : h("input", { class: "text", type: "text", value: v, placeholder: "–", spellcheck: "false", title: PARAM_HELP[k] || "", onchange: (ev) => setP(ev.target.value.trim()) }))
+        : numInput(v, (x) => setP(int ? Math.max(k === "seed" ? 0 : 1, Math.round(x)) : k === "side" ? (x < 0 ? -1 : 1) : x), { step, min: lo, title: PARAM_HELP[k] });
+      row(label,
+        h("span", { class: "xyz" }, input,
         e.params[k] !== undefined ? h("a", { class: "hint", style: "cursor:pointer", title: `default ${d}`, onclick: () => { const q = { ...e.params }; delete q[k]; update(e.id, { params: q }); } }, "default") : null));
     }
   }
@@ -865,6 +888,8 @@ function renderPhysicsForm() {
     row("timestep s", numInput(ph.timestep, (v) => set({ timestep: v }), { step: 0.0005, min: 0.0001 }));
     row("integrator", h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
       ...["implicitfast", "implicit", "RK4", "Euler"].map((x) => h("option", { value: x, selected: x === ph.integrator }, x))));
+    row(h("span", { title: "how conveyors carry parcels. kinematic: a parcel takes the surface's velocity (eased over 0.1 s) and stays upright: smooth and stable, as plc_simulator. friction: pulled by at most μ·m·g, so it slips on a hard start" }, "conveyors"),
+      seg([["kinematic", "kinematic"], ["friction", "friction"]], ph.traction || "kinematic", (v) => set({ traction: v })));
   } else {
     row("dt s", numInput(ph.dt, (v) => set({ dt: v }), { step: 0.001, min: 0.0001 }));
   }
@@ -888,6 +913,63 @@ async function fileGo() {
   if (!path) return;
   const r = S.fileMode === "open" ? await api("/api/open", { path }) : await api("/api/save", { path });
   if (r.ok) { $("#file-path-row").classList.add("hidden"); toast("info", S.fileMode === "open" ? `Opened ${path}` : `Saved ${r.path}`); }
+}
+
+// ---------- material flow (MuJoCo): live equipment ----------
+const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter", "elevator", "source", "chute", "ir_sensor", "laser_banner"]);
+const BELTED = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "elevator"]);
+async function flowCmd(element, cmd) {
+  const r = await api("/api/command", { element, ...cmd });
+  if (r.ok) { st().flow = r.flow; updateFlowLive(); }
+}
+const pillOf = (on, yes, no, cls = "bad") => h("span", { class: `pill ${on ? cls : "neutral"}` }, on ? yes : no);
+
+function flowBlock(eid, d) {
+  const live = (st().flow_kinds || {})[eid];
+  if (!live) return h("div", { class: "hint", style: "margin-top:8px" }, "It runs in MuJoCo: switch the project's simulator to MuJoCo (Project tab) and press Play to see it move.");
+  const p = { ...st().project.generator_defaults[d.kind], ...d.params };
+  const rows = [];
+  const row = (label, ...input) => rows.push(h("label", {}, label), h("span", { class: "xyz" }, ...input));
+  const btn = (label, cmd, title) => h("button", { class: "btn small", title: title || "", onclick: () => flowCmd(eid, cmd) }, label);
+  if (BELTED.has(d.kind)) {
+    row(d.kind === "elevator" ? "deck m/s" : "speed m/s", numInput(p.speed, (v) => flowCmd(eid, { speed: v }), { step: 0.1, title: "the motor's set speed (negative: reverse)" }),
+      btn("▶ Run", { run: true }), btn("■ Stop", { run: false }));
+  }
+  if (d.kind === "diverter") row("pusher", btn("Push", { push: true }), btn("Retract", { push: false }), p.trigger ? h("i", { class: "hint" }, `also on ${p.trigger}`) : null);
+  if (d.kind === "elevator") row("go to level", ...Array.from({ length: Math.max(2, p.levels) }, (_, k) => btn(String(k), { level: k })), p.auto === "cycle" ? h("i", { class: "hint" }, "auto cycle runs it") : null);
+  if (d.kind === "wheel_sorter") {
+    row("wheels m/s", numInput(p.speed, (v) => flowCmd(eid, { wheel_speed: v }), { step: 0.1, title: "every wheel's motor" }), btn("▶ Run", { run: true }), btn("■ Stop", { run: false }));
+    row("steer all °", numInput(p.steer_deg, (v) => flowCmd(eid, { steer: v }), { step: 5, title: "every row's steer motor, −60 … 60" }),
+      btn("−30", { steer: -30 }), btn("0", { steer: 0 }), btn("+30", { steer: 30 }));
+  }
+  if (d.kind === "source") {
+    row("parcels", btn("▶ On", { on: true }), btn("■ Off", { on: false }), h("button", { class: "btn small", title: "remove every parcel in the scene", onclick: () => api("/api/command", { clear: true }) }, "Remove all"));
+    row("interval s", numInput(p.interval, (v) => flowCmd(eid, { interval: v }), { step: 0.5, min: 0.1 }));
+  }
+  if (d.kind === "chute") row("", btn("Empty", { empty: true }, "remove the parcels in it"), btn("Reset count", { reset_count: true }));
+  if (d.kind === "ir_sensor" || d.kind === "laser_banner") row("", btn("Reset count", { reset_count: true }));
+  setTimeout(updateFlowLive, 0);
+  return h("div", {}, h("div", { class: "h" }, "Live"), h("div", { id: "flow-live", "data-el": eid, class: "flow-live" }),
+    h("div", { class: "form", style: "margin-top:6px" }, ...rows));
+}
+
+function updateFlowLive() {
+  const flow = st().flow;
+  const box = document.getElementById("flow-live");
+  $("#sim-flow").textContent = flow ? `· ${flow.parcels} parcel${flow.parcels === 1 ? "" : "s"}` : "";
+  if (!box) return;
+  const u = flow && flow.units[box.dataset.el];
+  if (!u) { box.replaceChildren(h("div", { class: "hint" }, "Press Play: the motors, counts and sensors show here while it runs.")); return; }
+  const f2 = (x) => Number(x).toFixed(2);
+  const out = [];
+  if (u.speed !== undefined) out.push(["speed", `${f2(u.speed)} m/s (set ${f2(u.set)})`, pillOf(u.run && Math.abs(u.speed) > 0.01, "running", "stopped", "good")]);
+  if (u.kind === "diverter") out.push(["pusher", `stroke ${f2(u.stroke)} → ${f2(u.stroke_set)}`, u.trigger ? `${u.pushes} pushes on ${u.trigger}` : ""]);
+  if (u.kind === "elevator") out.push(["lift", `level ${f2(u.level)} → ${f2(u.level_set)}`, u.auto === "cycle" ? `${u.phase} · ${u.on_deck ? "loaded" : "empty"}` : ""]);
+  if (u.kind === "wheel_sorter") u.steer.forEach((a, i) => out.push([`row ${i}`, `${a.toFixed(0)}° → ${u.steer_set[i].toFixed(0)}°`, `${f2(u.wheels[i].reduce((x, y) => x + y, 0) / u.wheels[i].length)} m/s`]));
+  if (u.kind === "source") out.push(["parcels", `${u.spawned} made · ${u.active} of ${u.pool} out`, h("span", {}, pillOf(u.on, "on", "off", "good"), " ", u.blocked ? pillOf(true, "area not clear", "") : "")]);
+  if (u.kind === "chute") out.push(["count", `${u.count} · ${u.inside} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
+  if (u.kind === "ir_sensor" || u.kind === "laser_banner") out.push(["beam", pillOf(u.blocked, "blocked", "clear"), `${u.edges} parcels${u.beams.length > 1 ? " · " + u.beams.map((b) => (b ? "●" : "○")).join("") : ""}`]);
+  box.replaceChildren(h("table", { class: "t" }, h("tbody", {}, ...out.map(([k, v, x]) => h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
 }
 
 // ---------- layouts (2D CAD drawings) ----------
@@ -1571,6 +1653,7 @@ function onEvent(ev) {
       if ((ev.values || []).length) { updateTreeValues(); kinRefreshSoon(400); }
       break;
     }
+    case "flow": s.flow = ev.flow; updateFlowLive(); break;
     case "toast": toast(ev.kind || "info", ev.text); break;
     case "ik":
       K.ik = ev.result;

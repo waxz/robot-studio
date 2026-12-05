@@ -65,8 +65,9 @@ class GeneratorElement(_Strict):
     origin is at the start of the shape, on the ground: everything runs or climbs along +x."""
     id: str
     type: Literal["generator"] = "generator"
-    kind: Literal["stairs", "ramp", "wall", "belt", "roller", "diverter", "wheel_sorter", "elevator"] = "stairs"
-    params: dict[str, float] = Field(default_factory=dict)
+    kind: Literal["stairs", "ramp", "wall", "belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter",
+                  "elevator", "source", "chute", "ir_sensor", "laser_banner"] = "stairs"
+    params: dict[str, float | str] = Field(default_factory=dict)  # numbers; a few are words (GENERATOR_CHOICES)
     pose: Pose = Field(default_factory=Pose)
     color: Vec3 = (0.72, 0.70, 0.66)
     friction: float = Field(0.8, ge=0)
@@ -101,6 +102,7 @@ Element = Annotated[Union[RobotElement, GroundElement, PropElement, GeneratorEle
 class MujocoPhysics(_Strict):
     timestep: float = Field(0.002, gt=0, le=0.05)
     integrator: Literal["Euler", "RK4", "implicit", "implicitfast"] = "implicitfast"
+    traction: Literal["kinematic", "friction"] = "kinematic"  # how conveyors carry parcels (studio/workers/flow.py)
     gravity: Vec3 = (0.0, 0.0, -9.81)
 
 

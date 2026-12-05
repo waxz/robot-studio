@@ -129,7 +129,8 @@ def _parts(kind, **params):
                    "color": [0.5, 0.5, 0.5]})
 
 
-@pytest.mark.parametrize("kind", sorted(EQUIPMENT_DEFAULTS))
+@pytest.mark.parametrize("kind", sorted(set(EQUIPMENT_DEFAULTS) - {"curved_belt", "curved_roller", "source", "chute",
+                                                                     "ir_sensor", "laser_banner"}))
 def test_equipment_kinds(kind):
     parts = _parts(kind)
     assert parts and all(p["dynamic"] is False for p in parts)
@@ -142,6 +143,17 @@ def test_equipment_kinds(kind):
     top = max(q["pos"][2] + (q["size"][0] if q["type"] == "cylinder" else q["size"][2] / 2) for q in parts
               if "roller" in q["name"] or "belt" in q["name"] or "wheel" in q["name"])
     assert top == pytest.approx(p["height"] + (p.get("levels", 1) > 1) * p.get("platform", 0) * p.get("level_height", 0), abs=0.02)
+
+
+@pytest.mark.parametrize("kind", ["curved_belt", "curved_roller", "source", "chute", "ir_sensor", "laser_banner"])
+def test_flow_kinds_stand_on_the_floor(kind):
+    parts = _parts(kind)
+    assert parts
+    for part in parts:
+        half_z = part["size"][2] / 2 if part["type"] == "box" else 0.0
+        assert part["pos"][2] - half_z >= -1e-9
+    drawn = {part["collide"] for part in parts}
+    assert drawn == ({False} if kind in ("source", "ir_sensor", "laser_banner") else {True})
 
 
 def test_equipment_parameters():

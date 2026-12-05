@@ -145,7 +145,8 @@ class BuiltinWorker(SimWorker, ContactLimits):
                     data = glb([(mesh, Look(rgba=tuple(rgba)))])
                     meshes += [{"body": k, "kind": "collision", "glb": data}, {"body": k, "kind": "visual", "glb": data}]
                     self.visual[k] = [mesh]
-                    coll.add_primitive(k, shape["type"], _fcl_size(shape))
+                    if shape.get("collide", True):
+                        coll.add_primitive(k, shape["type"], _fcl_size(shape))
                     if not dyn:
                         static.add(k)  # no physics here: a dynamic prop is just another body that does not move
                     mine.append(k)

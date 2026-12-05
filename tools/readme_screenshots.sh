@@ -21,6 +21,7 @@ EOF
 ARMS=examples/industrial_arms
 ANYMAL=examples/anymal_d
 FACTORY=examples/factory_layout
+LINE=examples/conveyor_line
 
 # the six-arm world, Explore: the robot bar, the tree, a selected link
 shot overview $ARMS --camera 4.4,0.6,2.2 --look-at 0,-0.4,0.3 --wait 10 --select ur5e/forearm_link
@@ -62,4 +63,7 @@ shot layout $FACTORY --camera 12,-6,17 --look-at 12,6.5,0 --wait 12 --eval "sele
 # generated equipment: a belt, a pusher diverter, an elevator; the elevator's parameters
 shot equipment $FACTORY --camera 19.3,0.6,2.4 --look-at 21.2,3.6,0.8 --tab Project --wait 12 \
   --eval "S.editId='elevator_1'; renderProject()" --click-wait 2 --scroll "#el-form"
+# the conveyor line running in MuJoCo: parcels, sensor beams, the diverter's live state
+shot conveyor_line $LINE --camera=1.6,1.2,3.4 --look-at 5,5.2,0.9 --wait 12 --play 30 \
+  --eval "select(selRobot('diverter_1'))" --click-wait 2
 rm -rf "$TMP"

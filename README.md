@@ -103,6 +103,17 @@ follow. `examples/factory_layout` has both: the drawing comes from `tools/make_e
 
 ![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
 
+With MuJoCo the line runs. Sources drop parcels (random sizes and masses in a range, every interval, when their area is
+clear), conveyors carry them at their motors' speeds (straight and curved belts and rollers, a wheel sorter with a
+steer motor per row and a motor per wheel, an elevator's deck), the diverter's pusher and the elevator's carriage
+move, IR photo-eyes and laser banners see the parcels, and chutes count them (removing them, or keeping them until
+full). Parcels ride the conveyors the way plc_simulator's kinematic traction does: they take the surface's speed,
+turn with a curve and stay upright, while falling, stacking and pushing are MuJoCo's physics. Select any of it in
+Explore to see its motors and counts live and to command it (speed, run and stop, push, go to a level, steer a row);
+a diverter can fire on a sensor and an elevator can cycle on its own. `examples/conveyor_line` runs a whole line.
+
+![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)
+
 ### Projects, workspaces and the robot library
 
 A workspace is a folder of projects; switch between them from the project name in the top bar, or create one. The
@@ -178,6 +189,8 @@ above.
   UR5e and Franka FR3 in one world, each in the same task pose.
 - `examples/factory_layout`: a DXF floor plan (24 x 14 m hall, walls, a fenced robot cell) with generated conveyors, a
   diverter, a wheel sorter and an elevator, and two arms placed on the plan's robot bases.
+- `examples/conveyor_line`: a running line in MuJoCo: a source, belts, curved belt and rollers, a diverter on a
+  photo-eye, a reject chute, a laser banner, an elevator to a second level, a wheel sorter and a chute that fills.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

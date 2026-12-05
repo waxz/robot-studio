@@ -155,6 +155,12 @@ def _mesh_glb(m: mujoco.MjModel, geom_ids: list[int]) -> bytes:
     return _GLB_CACHE[key]
 
 
+def _flow_kinds() -> set:
+    from studio.workers.flow import FLOW_KINDS
+
+    return FLOW_KINDS
+
+
 class MujocoWorker(SimWorker, ContactLimits):
     simulator = "mujoco"
     formats = {"urdf", "mjcf"}
@@ -183,6 +189,8 @@ class MujocoWorker(SimWorker, ContactLimits):
 
         warnings: list[dict] = []
         sources: dict[str, float] = {}  # element id -> reference mass
+        flow_parts: dict[str, list] = {}    # element id -> [(body name, shape)]: the material flow's equipment
+        flow_parcels: dict[str, list] = {}  # source id -> its parcel pool
         robots = [e for e in project["elements"] if e["type"] == "robot"]
         self.robot_ids = {e["id"] for e in robots}
         for el in project["elements"]:
@@ -197,13 +205,33 @@ class MujocoWorker(SimWorker, ContactLimits):
                                                   quat=rpy_deg_to_quat(pose.get("rpy_deg", [0, 0, 0])))
                 world.attach(spec, prefix=f"{el['id']}/", frame=frame)
             elif el["type"] in ("prop", "generator", "layout"):
+                from studio.workers import flow as fl
+
                 for shape in expand(el):  # static: a body without joints (selectable); dynamic: a free body
-                    body = world.worldbody.add_body(name=shape["name"], pos=shape["pos"], quat=shape["quat"])
+                    moving = bool(shape.get("group"))  # equipment that moves (flow.py places it every step)
+                    body = world.worldbody.add_body(name=shape["name"], pos=shape["pos"], quat=shape["quat"], mocap=moving)
                     if shape["dynamic"]:
                         body.add_freejoint()
                     mass = {"mass": shape["mass"]} if shape["dynamic"] else {"density": 0.0}  # static: no mass
+                    extra = {}
+                    if not shape.get("collide", True):
+                        extra = {"contype": 0, "conaffinity": 0}
+                    elif shape.get("role") == "surface":  # a conveying surface: slippery, the flow's traction drives
+                        extra = {"priority": 1, "friction": fl.SURFACE_FRICTION}
                     body.add_geom(type=GEOM_TYPES[shape["type"]], size=_mj_size(shape), rgba=shape["rgba"],
-                                  friction=[shape["friction"], 0.005, 0.0001], **mass)
+                                  **{"friction": [shape["friction"], 0.005, 0.0001], **mass, **extra})
+                    flow_parts.setdefault(el["id"], []).append((shape["name"], shape))
+                if el["type"] == "generator" and el.get("kind") == "source":  # its parcels, parked until spawned
+                    slots = []
+                    for k, spec_ in enumerate(fl.pool_specs(el)):
+                        name = f"{el['id']}/parcel{k}"
+                        body = world.worldbody.add_body(name=name, pos=[0.4 * k, 0, fl.PARK_Z], gravcomp=1.0)
+                        body.add_freejoint()
+                        body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 2 for v in spec_["size"]],
+                                      mass=spec_["mass"], rgba=spec_["rgba"], friction=[0.5, 0.005, 0.0001],
+                                      group=fl.PARCEL_GROUP, contype=0, conaffinity=0)
+                        slots.append({"name": name, **spec_})
+                    flow_parcels[el["id"]] = slots
             else:
                 warnings.append({"element": el["id"], "message": f"type '{el['type']}' is not supported yet"})
 
@@ -221,6 +249,15 @@ class MujocoWorker(SimWorker, ContactLimits):
                     warnings.append({"element": el["id"], "message": f"initial_joints: no hinge/slide joint '{name}'"})
                     continue
                 d.qpos[m.jnt_qposadr[jid]] = value
+        self.flow = None
+        if any(e["type"] == "generator" and e.get("kind") in _flow_kinds() for e in project["elements"]):
+            from studio.workers.flow import Flow
+
+            bid = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)  # noqa: E731
+            self.flow = Flow(m, d, project["elements"],
+                             {e: [(bid(n), sh) for n, sh in parts] for e, parts in flow_parts.items()},
+                             {e: [{"body": bid(x["name"]), **x} for x in slots] for e, slots in flow_parcels.items()},
+                             traction=opts.get("traction", "kinematic"))
         mujoco.mj_forward(m, d)
         self.m, self.d, self.qpos0 = m, d, d.qpos.copy()
         # contacts between a robot's own bodies in the initial pose are allowed (URDF collision shapes often overlap
@@ -306,8 +343,9 @@ class MujocoWorker(SimWorker, ContactLimits):
         return {"simulator": self.simulator, "version": self.version(), "bodies": bodies, "meshes": meshes,
                 "planes": planes, "poses": self._poses(), "elements": elements,
                 "total_mass": float(m.body_subtreemass[0]), "warnings": warnings,
-                "capabilities": {"collision": True, "physics": True,
+                "capabilities": {"collision": True, "physics": True, "flow": self.flow is not None,
                                  "note": "MuJoCo: contacts (mj_collision) and physics (mj_step)"},
+                "flow": self.flow.scene_info() if self.flow else None,
                 "physics": {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist()}}
 
     def _looks(self, eid: str, bodies: list[dict]) -> dict:
@@ -483,8 +521,19 @@ class MujocoWorker(SimWorker, ContactLimits):
         mujoco.mj_resetData(m, d)
         d.qpos[:] = self.qpos0
         self.targets = {}
+        if getattr(self, "flow", None):
+            self.flow.reset()
         mujoco.mj_forward(m, d)
         return self._poses()
+
+    def command(self, msg: dict) -> dict:
+        """A command to the material flow (studio/workers/flow.py): motors, sources, chutes."""
+        self._require()
+        if not getattr(self, "flow", None):
+            raise ValueError("no conveyors, sources, chutes or sensors in this scene")
+        self.flow.command(msg)
+        mujoco.mj_forward(self.m, self.d)
+        return {"flow": self.flow.state(), "poses": self._poses()}
 
     # ---- physics -----------------------------------------------------------------------------------------------------
     def _scalar_joints(self) -> list[tuple[str, str, int, int]]:
@@ -520,22 +569,30 @@ class MujocoWorker(SimWorker, ContactLimits):
         # keeps blowing up looks like a clock stuck near zero instead of an unstable simulation
         bad = mujoco.mjtWarning.mjWARN_BADQACC
         resets0 = int(d.warning[bad].number)
+        flow = getattr(self, "flow", None)
         for _ in range(max(1, n)):
+            if flow:
+                flow.before_step(float(m.opt.timestep))
             d.qfrc_applied[:] = 0
             if hold:  # PD on every joint towards its target (the value when it was first held, or as set)
                 for element, name, qa, da in joints:
                     target = self.targets.setdefault((element, name), float(d.qpos[qa]))
                     d.qfrc_applied[da] = kp * (target - d.qpos[qa]) - kd * d.qvel[da]
             mujoco.mj_step(m, d)
+        if flow:
+            flow.after_steps()
+            mujoco.mj_kinematics(m, d)  # spawned or parked parcels where they are now
         values: dict[str, dict[str, float]] = {}
         for element, name, qa, _ in joints:
             values.setdefault(element, {})[name] = float(d.qpos[qa])
-        contacts = [d.contact[i].pos.tolist() for i in range(min(d.ncon, 200)) if d.contact[i].dist < 0]
+        po = flow.parcel_of if flow else None  # parcels resting on the equipment are not news: leave them out
+        contacts = [d.contact[i].pos.tolist() for i in range(min(d.ncon, 200)) if d.contact[i].dist < 0
+                    and (po is None or (po[d.contact[i].geom1] < 0 and po[d.contact[i].geom2] < 0))]
         unstable = bool(not np.all(np.isfinite(d.qpos))) or int(d.warning[bad].number) > resets0
         if unstable:  # the simulation blew up: back to the start rather than send NaN poses
             self.reset()
         return {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,
-                "unstable": unstable}
+                "unstable": unstable, "flow": flow.state() if flow else None}
 
     def _require(self):
         if self.m is None:

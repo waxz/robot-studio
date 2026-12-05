@@ -320,3 +320,4 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .msg.warn { background: #fff7e6; color: #8a5300; border: 1px solid #f5d9a8; }
 .msg.error { background: #fdecec; color: #a51d1d; border: 1px solid #f3c2c2; }
 .form .xyz .chk input { width: auto; margin: 0; }
+.flow-live table.t td { padding: 2px 6px; }
