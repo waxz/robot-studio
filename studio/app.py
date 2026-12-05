@@ -739,7 +739,7 @@ class StudioApp:
         self._snap_settings = settings
         self.tool = {"mode": mode, "kind": kind, "yaw": float(yaw), "reverse": bool(reverse), "points": [],
                      "last": None, "message": self._tool_hint(mode, kind, 0), "target": target, **settings}
-        self._hover = None
+        self.clear_hover()
         self._draw_tool()
         self.emit("tool", tool=self.tool)
         return self.tool
@@ -760,7 +760,7 @@ class StudioApp:
         if self.tool is not None:
             self.server.scene.remove_click_callback(self._tool_click)
         self.tool = None
-        self._hover = None
+        self.clear_hover()
         self._draw_tool()
         self.emit("tool", tool=None)
 
@@ -864,7 +864,7 @@ class StudioApp:
                 if d.inserts:
                     pts.append(np.array([i["pos"] for i in d.inserts]) @ T[:2, :2].T + T[:2, 3])
                     kinds.append("block")
-            if el.type == "layout" and not el.file:  # the sketch: true ends, midpoints, centres, quadrants
+            if el.type == "layout" and not el.file and "SKETCH" not in el.hidden_layers:  # a shown sketch: true ends, midpoints, centres, quadrants
                 ends = [[x0, y0] for x0, y0, _, _ in el.lines] + [[x1, y1] for _, _, x1, y1 in el.lines]
                 mids = [[(x0 + x1) / 2, (y0 + y1) / 2] for x0, y0, x1, y1 in el.lines]
                 for cx, cy, r, a0, a1 in el.arcs:
@@ -1054,7 +1054,14 @@ class StudioApp:
                 return {"id": el.id, "yaw": el.pose.rpy_deg[2], "height": float(p["height"]), "width": float(p["width"])}
         return None
 
+    def _note_client(self, event) -> None:
+        """The browser that clicked in the 3D view: the one whose camera the hover uses."""
+        cid = getattr(event, "client_id", None)
+        if cid is not None:
+            self._ptr_client = cid
+
     def _tool_click(self, event) -> None:
+        self._note_client(event)
         if self.tool is None:
             return
         hit = self._snap(event.ray_origin, event.ray_direction)
@@ -1084,12 +1091,19 @@ class StudioApp:
                 return -1.0
 
         ready = [c for c in clients if latest(c) > 0] or clients
-        cam = min(ready, key=lambda c: (round(mismatch(c)) > 4, mismatch(c), -latest(c))).camera
+        # the browser that last clicked in the 3D view, when its canvas fits; else the best fitting, latest moved
+        mine = next((c for c in ready if c.client_id == getattr(self, "_ptr_client", None) and mismatch(c) <= 4), None)
+        cam = (mine or min(ready, key=lambda c: (round(mismatch(c)) > 4, mismatch(c), -latest(c)))).camera
         t = np.tan(float(cam.fov) / 2)
         d = _quat_mat(cam.wxyz) @ np.array([(2 * u - 1) * t * float(cam.aspect), (2 * v - 1) * t, 1.0])
         self._hover = self._snap(np.asarray(cam.position, float), d)
         self._draw_hover()
         return self._hover
+
+    def clear_hover(self) -> None:
+        """No hover mark (the pointer left the 3D view, or the tool changed or ended)."""
+        self._hover = None
+        self._draw_hover()
 
     def _draw_hover(self) -> None:
         """The hover marker (blue: snapped to the drawing, orange: tracking, grey: grid), the guide lines, and a preview
@@ -1806,7 +1820,7 @@ class StudioApp:
             b = scene["bodies"][m["body"]]
             h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
             if b["element"] is not None:
-                h.on_click(lambda _e, _b=m["body"]: self._clicked(_b))
+                h.on_click(lambda _e, _b=m["body"]: self._clicked(_b, _e))
             self.meshes[m["kind"]].append(h)
             self._mesh_body[id(h)] = (m["kind"], m["body"])
 
@@ -1885,8 +1899,9 @@ class StudioApp:
         self.emit("display", display=self.display, isolate=self.isolate)
 
     # ---- selection -------------------------------------------------------------------------------------------------
-    def _clicked(self, body: int) -> None:
+    def _clicked(self, body: int, event=None) -> None:
         """A click on a part in the 3D view. In joint drag mode the selection stays (the ring is what to grab)."""
+        self._note_client(event)
         if self.tool is not None:  # placing: the click is a point, not a selection
             return
         if self.display.get("drag_lock") and self.sel_joint is not None:
@@ -1977,7 +1992,7 @@ class StudioApp:
         if len(mesh["faces"]):
             h = sc.add_mesh_simple(f"{_node(b['name'])}/highlight", mesh["vertices"], mesh["faces"], color=HIGHLIGHT,
                                    opacity=0.55, scale=1.01, cast_shadow=False, receive_shadow=False)
-            h.on_click(lambda _e, _b=body: self._clicked(_b))
+            h.on_click(lambda _e, _b=body: self._clicked(_b, _e))
             self._highlight_nodes.append(h)
         self.frames[body].show_axes = True
         if self.sel_joint is not None:
@@ -2837,7 +2852,7 @@ class StudioApp:
     def _controller_text(self, name: str) -> str:
         from studio.project import resolve_controller
 
-        path = resolve_controller(name, self._project_dir()) if self._project_dir() or name.startswith("example:") else None
+        path = resolve_controller(name, self._project_dir()) if self._project_dir() or name.startswith("studio:") else None
         try:
             return path.read_text() if path and path.is_file() else ""
         except OSError:

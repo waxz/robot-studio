@@ -227,6 +227,7 @@ class ControllerIO:
         self.memory: dict = {}
         self.lines: list[str] = []
         self.nlines = 0  # lines logged ever (the list keeps the last 50)
+        self._sink: dict | None = None  # the controller running now: its own log
         self._queue: list[tuple[float, str, dict]] = []
         self._edges_seen: dict[str, int] = {}
 
@@ -272,10 +273,30 @@ class ControllerIO:
     def note(self, eid: str, **values) -> None:
         self._unit(eid).notes.update(values)
 
-    def log(self, *text) -> None:
-        self.lines.append(f"{self.t:8.2f}  " + " ".join(str(x) for x in text))
+    LEVELS = ("debug", "info", "warn", "error")
+
+    def log(self, *text, level: str = "info") -> None:
+        """A line in the log: the shared one, and the calling controller's own (with its time and level)."""
+        level = level if level in self.LEVELS else "info"
+        msg = " ".join(str(x) for x in text)
+        self.lines.append(f"{self.t:8.2f}  " + ("" if level == "info" else level.upper() + " ") + msg)
         self.nlines += 1
         del self.lines[:-50]
+        if self._sink is not None:
+            self._sink["log"].append({"t": round(self.t, 3), "level": level, "text": msg})
+            del self._sink["log"][:-200]
+
+    def debug(self, *text) -> None:
+        self.log(*text, level="debug")
+
+    def info(self, *text) -> None:
+        self.log(*text, level="info")
+
+    def warn(self, *text) -> None:
+        self.log(*text, level="warn")
+
+    def error(self, *text) -> None:
+        self.log(*text, level="error")
 
     def _due(self) -> None:
         now = self.t
@@ -318,13 +339,14 @@ class Flow:
         self.io = ControllerIO(self)
         self.ctrls: list[dict] = []
         for f in controllers or []:
-            c = {"file": f, "mod": None, "error": None, "memory": {}}
+            c = {"file": f, "mod": None, "error": None, "memory": {}, "log": [], "steps": 0}
             try:
                 c["mod"] = load_controller(f)
             except Exception as e:  # a broken controller must not stop the scene: say why
                 import traceback
 
                 c["error"] = "".join(traceback.format_exception_only(type(e), e)).strip()
+                c["log"].append({"t": 0.0, "level": "error", "text": f"not loaded: {c['error']}"})
             self.ctrls.append(c)
         self.machine = np.zeros(m.ngeom, bool)  # geoms of moving machines that push (a diverter's plate)
         self.units: dict[str, Unit] = {}
@@ -379,7 +401,8 @@ class Flow:
         self.io.reset()
         for c in self.ctrls:
             c["memory"].clear()
-            c["log"], c["steps"] = [], 0
+            c["steps"] = 0
+            c["log"] = [x for x in c.get("log", []) if x["level"] == "error" and not c["mod"]]  # a load error stays
             self._call(c, "reset")
 
     def _call(self, c: dict, name: str) -> None:
@@ -388,7 +411,8 @@ class Flow:
         if mod is None:
             return
         self.io.memory = c["memory"]
-        before = self.io.nlines
+        self.io._sink = c
+        c.setdefault("log", [])
         c["steps"] = c.get("steps", 0) + (name == "step")
         try:
             fn = getattr(mod, name, None)
@@ -403,11 +427,9 @@ class Flow:
 
             c["error"] = traceback.format_exc(limit=4)
             c["mod"] = None
+            self.io.log(f"stopped by an error in {name}(): " + c["error"].strip().splitlines()[-1], level="error")
         finally:
-            new = self.io.nlines - before  # its own lines too (the log is shared)
-            if new > 0:
-                c.setdefault("log", []).extend(self.io.lines[-min(new, len(self.io.lines)):])
-                del c["log"][:-20]
+            self.io._sink = None
 
     def _park(self, s: dict) -> None:
         m, d = self.m, self.d
@@ -641,6 +663,10 @@ class Flow:
         empty, reset_count; with no element: {"clear": true} parks every parcel."""
         eid = msg.get("element")
         if not eid:
+            if "clear_log" in msg:  # a controller's log emptied (its file; "*": every one)
+                for c in self.ctrls:
+                    if msg["clear_log"] in ("*", c["file"]):
+                        c["log"] = []
             if msg.get("clear"):
                 for s in self.parcels:
                     self._park(s)
@@ -702,7 +728,7 @@ class Flow:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),
                 "units": {u.id: u.state() for u in self.order},
                 "controllers": [{"file": c["file"], "running": c["mod"] is not None, "error": c["error"],
-                                 "steps": c.get("steps", 0), "log": c.get("log", [])[-12:]} for c in self.ctrls],
+                                 "steps": c.get("steps", 0), "log": c.get("log", [])[-150:]} for c in self.ctrls],
                 "log": self.io.lines[-12:],
                 # the first one, as before the list (scripts read it)
                 "controller": ({"file": self.ctrls[0]["file"], "running": self.ctrls[0]["mod"] is not None,

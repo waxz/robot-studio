@@ -222,7 +222,8 @@ def test_several_controllers_run_together(tmp_path):
     for name, body in (("a.py", "def step(io):\n    io.memory['n'] = io.memory.get('n', 0) + 1\n"
                                 "    io.note('belt', a=io.memory['n'])\n"),
                        ("b.py", "def step(io):\n    io.memory['n'] = io.memory.get('n', 0) + 10\n"
-                                "    io.note('belt', b=io.memory['n'])\n"),
+                                "    io.note('belt', b=io.memory['n'])\n"
+                                "    if io.memory['n'] == 10:\n        io.warn('first scan')\n        io.debug('detail')\n"),
                        ("bad.py", "def step(io):\n    raise RuntimeError('boom')\n"),
                        ("off.py", "def step(io):\n    raise RuntimeError('should not run')\n")):
         (tmp_path / name).write_text(body)
@@ -239,3 +240,8 @@ def test_several_controllers_run_together(tmp_path):
         assert [c["running"] for c in ctrls] == [True, False, True] and "boom" in ctrls[1]["error"]
         notes = r["flow"]["units"]["belt"]["notes"]
         assert notes["b"] == 10 * notes["a"]  # each its own memory
+        # each its own log, with levels; a controller's error lands in its log; clear_log empties one
+        assert [(e["level"], e["text"]) for e in ctrls[2]["log"]] == [("warn", "first scan"), ("debug", "detail")]
+        assert ctrls[0]["log"] == [] and ctrls[1]["log"][-1]["level"] == "error" and "boom" in ctrls[1]["log"][-1]["text"]
+        f = w.request({"op": "command", "command": {"clear_log": ctrls[2]["file"]}})["flow"]["controllers"]
+        assert f[2]["log"] == [] and f[1]["log"]

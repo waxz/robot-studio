@@ -138,12 +138,12 @@ BUILTIN_CONTROLLERS = {
 }
 
 
-CONTROLLER_EXAMPLES = Path(__file__).with_name("controllers")  # `use: example:NAME.py`
+CONTROLLER_EXAMPLES = Path(__file__).with_name("controllers")  # generic ones that ship: `use: studio:NAME.py`
 
 
 def resolve_controller(use: str, base: Path | str | None) -> Path:
-    """A controller file's path: `example:NAME.py` (studio/controllers/), else relative to the project folder."""
-    if use.startswith("example:"):
+    """A controller file's path: `studio:NAME.py` (studio/controllers/), else relative to the project folder."""
+    if use.startswith("studio:"):
         return CONTROLLER_EXAMPLES / use.split(":", 1)[1]
     return (Path(base or Path.cwd()) / Path(use).expanduser()).resolve()
 

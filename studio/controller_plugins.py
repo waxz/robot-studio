@@ -1,6 +1,6 @@
 """Controllers to choose from, found the way the IK solvers are (studio/ik_plugins.py): the built-in joint hold, the
-project folder's Python files with a step(io), the workspace's shared `controllers/` folder, and the examples that
-ship in studio/controllers/. A file is read, not imported (its module docstring, NAME, DESCRIPTION, whether it has a
+project folder's Python files with a step(io), the workspace's shared `controllers/` folder, and the generic ones that
+ship in studio/controllers/ (no element ids in them: they work on any line). A file is read, not imported (its module docstring, NAME, DESCRIPTION, whether it has a
 step function), so listing never runs anyone's code; the MuJoCo worker loads the ones the project uses.
 """
 
@@ -14,7 +14,7 @@ from studio.project import BUILTIN_CONTROLLERS
 
 EXAMPLES_DIR = Path(__file__).with_name("controllers")
 FOLDER = "controllers"
-KIND_LABEL = {"builtin": "Built in", "project": "This project", "workspace": "Workspace", "example": "Example"}
+KIND_LABEL = {"builtin": "Built in", "project": "This project", "workspace": "Workspace", "example": "Generic (studio)"}
 
 
 def describe(path: Path) -> dict:
@@ -65,7 +65,7 @@ def discover(project_dir: Path | None, workspaces: list[Path] | None, has_robots
                 continue  # a helper module, not a controller
             use = str(f)
             if kind == "example":
-                use = f"example:{f.name}"
+                use = f"studio:{f.name}"
             elif project_dir:
                 try:
                     use = os.path.relpath(f, Path(project_dir).resolve())

@@ -163,10 +163,13 @@ in the way. A laser banner mounted on top, over the gap between two conveyors, m
 
 A project runs a list of controllers, none by default, added from a menu found the way the IK solvers are: the
 built-in joint hold (offered when there is a robot: a PD on every robot joint, its kp and kd, with Reset joints;
-without it the joints are limp), the project folder's controller files, the workspace's shared `controllers/` and the
-examples that ship with the studio (a parcel counter, stopping the line while a chute is full; add one as it is or
-copy it into the project). Several run together, in order, each on or off; clicking one shows its details: what it
-does, where it comes from, whether it runs, its scans, its own log and errors. Changing the hold's gains or
+without it the joints are limp), the project folder's controller files, the workspace's shared `controllers/` and
+the generic ones that ship with the studio (`studio/controllers/`: no element ids in them; add one as it is or copy
+it into the project). Several run together, in order, each on or off; clicking one shows its details: what it does,
+where it comes from, whether it runs, its scans, and its own log (`io.debug`, `io.info`, `io.warn`, `io.error`; its
+errors), filtered by level, followed live, and cleared. The examples carry controllers of their own:
+`merge_demo/parcel_counter.py` (throughput per gate) and `conveyor_line/stop_when_full.py` (the line stops while its
+end chute is full). Changing the hold's gains or
 switching it off does not restart the simulation. A line's logic is a Python file whose `step(io)` runs once per
 frame, like a PLC scan,
 reading sensors and commanding motors (`studio/workers/controls.py` lists what `io` offers and has ready-made blocks:

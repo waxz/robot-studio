@@ -1117,12 +1117,12 @@ function updateFlowLive() {
 // A list like a PLC's tasks: each on or off, run in order every frame while the physics plays. The menu is found like
 // the IK solvers (POST /api/controllers, studio/controller_plugins.py): built in (the joint hold, when there is a
 // robot), the project folder's step(io) files, the workspace's controllers/, the examples.
-const CTRL_KINDS = [["builtin", "Built in"], ["project", "This project"], ["workspace", "Workspace"], ["example", "Examples"]];
+const CTRL_KINDS = [["builtin", "Built in"], ["project", "This project"], ["workspace", "Workspace"], ["example", "Generic (studio)"]];
 const ctrlKindLabel = (k) => (CTRL_KINDS.find((x) => x[0] === k) || [0, k])[1];
 function ctrlLive(use, info) {   // the worker's state of a controller file (MuJoCo, after the first build), by its path
   const fl = (st().flow || {}).controllers || [];
   const file = info && info.file;
-  return fl.find((c) => (file && c.file === file) || c.file.endsWith("/" + use.replace(/^(\.\/|example:)/, "")));
+  return fl.find((c) => (file && c.file === file) || c.file.endsWith("/" + use.replace(/^(\.\/|studio:)/, "")));
 }
 function ctrlStatus(c, info) {   // [label, pill class, detail]
   if (info && info.error && !(info.kind === "builtin")) return ["unavailable", "bad", info.error];
@@ -1212,7 +1212,7 @@ function controllerDetails(c, k, ctrls, info, setAll) {
     ["order", `${k + 1} of ${ctrls.length} (each frame, after the sensors are read)`]];
   if (live) rows.push(["scans", String(live.steps || 0)]);
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, builtin ? "built in" : ctrlKindLabel(info.kind || "project")), h("span", { class: "d-title" }, info.name || c.use)),
-    info.doc ? h("div", { class: "ctrl-doc" }, info.doc) : null, kv(rows)];
+    info.doc ? h("div", { class: "ctrl-doc" }, ...info.doc.split(/\n\s*\n/).map((para) => h("p", {}, para.replace(/\s*\n\s*/g, " ")))) : null, kv(rows)];
   if (builtin) {
     const prm = { ...(info.params || { kp: 300, kd: 8 }), ...c.params };
     const robots = (st().elements || []).filter((e) => e.type === "robot");
@@ -1224,7 +1224,7 @@ function controllerDetails(c, k, ctrls, info, setAll) {
   }
   if (live && live.error) out.push(h("div", { class: "h" }, "Error"), h("pre", { class: "log err" }, live.error));
   if (info.error && !builtin) out.push(h("div", { class: "alert warning" }, info.error));
-  if (live) out.push(h("div", { class: "h" }, "Its log"), live.log && live.log.length ? h("pre", { class: "log" }, live.log.join("\n")) : h("div", { class: "hint" }, "nothing logged yet (io.log)"));
+  if (!builtin) out.push(controllerLog(c.use, live));
   out.push(h("div", { class: "form-actions" },
     h("button", { class: "btn small", onclick: () => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: !x.enabled } : x))) }, c.enabled ? "Switch off" : "Switch on"),
     h("button", { class: "btn small", disabled: k === 0, title: "run it earlier", onclick: () => move(-1) }, "▲ Earlier"),
@@ -1234,6 +1234,32 @@ function controllerDetails(c, k, ctrls, info, setAll) {
     h("span", { style: "flex:1" }),
     h("button", { class: "btn small danger", title: "remove it from the project (the file stays)", onclick: () => { S.ctrlSel = null; setAll(ctrls.filter((_, j) => j !== k)); } }, "Remove")));
   return out;
+}
+// a controller's own log: io.log / io.debug / io.info / io.warn / io.error, its errors; filtered by level (that level
+// and above), cleared in the worker, following the latest lines unless switched off
+const LOG_LEVELS = ["debug", "info", "warn", "error"];
+S.logLevel = {}; S.logFollow = true;
+function controllerLog(use, live) {
+  const head = h("div", { class: "h log-head" }, "Log");
+  if (!live) return h("div", {}, head, h("div", { class: "hint" }, doc().simulator === "mujoco" ? "Its lines show here once the simulation runs." : "It runs in MuJoCo: its lines show here then."));
+  const entries = live.log || [];
+  const lvl = S.logLevel[use] || "debug", min = LOG_LEVELS.indexOf(lvl);
+  const n = (l) => entries.filter((e) => e.level === l).length;
+  const shown = entries.filter((e) => LOG_LEVELS.indexOf(e.level) >= min);
+  const bar = h("div", { class: "log-bar" },
+    h("span", { class: "seg small" }, ...LOG_LEVELS.map((l) => h("button", { class: l === lvl ? "active" : "", title: `${l} and above`,
+      onclick: () => { S.logLevel[use] = l; renderController(); } }, `${l === "debug" ? "all" : l === "warn" ? "warn+" : l === "error" ? "errors" : "info+"}`,
+      n(l) && l !== "debug" && l !== "info" ? h("span", { class: `count ${l === "error" ? "err" : "warn"}`, style: "margin-left:4px" }, n(l)) : null))),
+    h("span", { class: "hint" }, `${shown.length} of ${entries.length}`),
+    h("span", { style: "flex:1" }),
+    h("label", { class: "chk", title: "keep the newest line in view" }, h("input", { type: "checkbox", checked: S.logFollow, onchange: (ev) => { S.logFollow = ev.target.checked; } }), " follow"),
+    h("button", { class: "btn small", title: "empty its log (in the simulation too)", disabled: !entries.length,
+      onclick: async () => { const r = await api("/api/command", { clear_log: live.file }); if (r.ok) { st().flow = r.flow; renderController(); } } }, "Clear"));
+  const box = h("div", { class: "log-view" }, ...(shown.length ? shown.map((e) => h("div", { class: `log-line ${e.level}` },
+    h("span", { class: "log-t" }, e.t.toFixed(2)), h("span", { class: "log-l" }, e.level), h("span", { class: "log-x" }, e.text)))
+    : [h("div", { class: "hint", style: "padding:6px" }, entries.length ? "nothing at this level" : "nothing logged yet (io.log, io.warn, io.error …)")]));
+  if (S.logFollow) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  return h("div", {}, head, bar, box);
 }
 async function loadControllers() {
   S.ctrlLoading = true;
@@ -1283,6 +1309,10 @@ function applyLock() {
     w.addEventListener("pointermove", swallow, true);
     w.addEventListener("mousemove", swallow, true);
     w.addEventListener("pointermove", (e) => hoverAt(w, e), { passive: true });
+    w.document.addEventListener("pointerleave", () => {   // off the 3D view: the mark goes
+      S.hoverNext = null; S.hoverOut = true; $("#tool-hover").textContent = "";
+      if (st() && st().tool) fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"clear": true}' });
+    });
     w.addEventListener("keydown", toolKeys, true);   // after a click in the 3D view the keys go there
   }
   $("#lay-lock").checked = !!S.viewLock;
@@ -1319,11 +1349,16 @@ function hoverAt(w, e) {
   const r = canvas.getBoundingClientRect();
   const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
   if (u < 0 || u > 1 || v < 0 || v > 1) return;
+  S.hoverOut = false;
   S.hoverNext = { u, v, size: [r.width, r.height, w.devicePixelRatio || 1] };   // which browser's camera: this one's
   if (S.hoverBusy) return;
   const go = async () => {
     const q = S.hoverNext; S.hoverNext = null;
-    if (!q) { S.hoverBusy = false; return; }
+    if (!q) {   // done; if the pointer left meanwhile, the last answer drew a mark: take it away
+      S.hoverBusy = false;
+      if (S.hoverOut) fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"clear": true}' });
+      return;
+    }
     S.hoverBusy = true;
     try {
       const r2 = await fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(q) }).then((x) => x.json());

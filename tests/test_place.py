@@ -385,11 +385,24 @@ def test_controllers_list_hold_without_rebuild_and_sketch_keys(tmp_path):
         avail = app.controllers_available()
         kinds = {c["use"]: (c["kind"], c["error"]) for c in avail["controllers"]}
         assert kinds["joint_hold"] == ("builtin", "needs a robot: it drives robot joints") and "helper.py" not in kinds
-        assert kinds["line.py"] == ("project", None) and kinds["example:parcel_counter.py"] == ("example", None)
+        assert kinds["line.py"] == ("project", None)
         assert avail["in_use"] == [] and not app.sim["hold"]  # nothing by default: limp
         assert next(c for c in avail["controllers"] if c["use"] == "line.py")["description"] == "A line."
-        app.new_controller("example:parcel_counter.py")  # copied into the project, added
-        assert (tmp_path / "parcel_counter.py").is_file() and [c.use for c in app.project.controllers] == ["parcel_counter.py"]
+        import studio.controller_plugins as cp
+        import studio.project as pj
+
+        generic = tmp_path / "generic"
+        generic.mkdir()
+        (generic / "counter.py").write_text('NAME = "Counter"\ndef step(io):\n    pass\n')
+        old_dirs = cp.EXAMPLES_DIR, pj.CONTROLLER_EXAMPLES
+        cp.EXAMPLES_DIR = pj.CONTROLLER_EXAMPLES = generic
+        try:  # a generic controller that ships with the studio: listed as studio:NAME, copied into the project
+            found = {c["use"]: c for c in app.controllers_available()["controllers"]}
+            assert found["studio:counter.py"]["kind"] == "example" and found["studio:counter.py"]["name"] == "Counter"
+            app.new_controller("studio:counter.py")
+        finally:
+            cp.EXAMPLES_DIR, pj.CONTROLLER_EXAMPLES = old_dirs
+        assert (tmp_path / "counter.py").is_file() and [c.use for c in app.project.controllers] == ["counter.py"]
         app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold"}]}})
         scene = app.scene
         app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold", "params": {"kp": 50}}]}})

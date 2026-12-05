@@ -831,9 +831,14 @@ FILE`) loads as the joint hold and that file; a new project starts with the join
 (`sim.hold`, kp, kd, sent with every physics step) follows the project (`_sync_hold`); `/api/sim` still overrides it
 for the session. An edit that changes only built-in controllers does not rebuild the scene
 (`_same_but_builtin_controllers`): the physics keeps running. The worker gets the enabled files' absolute paths
-(`controller_files`, `example:NAME.py` resolved to studio/controllers/); the flow loads each (an error stops only that
+(`controller_files`, `studio:NAME.py` resolved to studio/controllers/, the generic ones); the flow loads each (an error stops only that
 one), runs them in order after the sensors, each with its own `io.memory`, and reports `controllers` [{file, running,
-error, steps, log (its own lines)}] and the shared `log` (and `controller`, the first, as before). No controller by
+error, steps, log}] and the shared `log` (and `controller`, the first, as before). A controller's log holds its own
+entries {t, level, text} (`io.log(level=)`, `io.debug/info/warn/error`; a load error or the error that stopped it, at
+level error; 200 kept): the details card filters it (that level and above), follows the newest, and clears it
+(`/api/command {clear_log: FILE}`). Hover: the camera of the browser that last clicked in the 3D view (its pointer
+events carry the client), when its canvas fits; the mark goes when the pointer leaves the view or the tool changes
+(before, a mark stayed behind after a tool ended). Hidden sketches give no snap points. No controller by
 default (the joints limp); an old `controller: FILE` becomes that file. `POST /api/controllers`
 (studio/controller_plugins.py, like ik_plugins) lists the menu without importing anything (ast: the docstring, NAME,
 DESCRIPTION, a step function): the joint hold (an error "needs a robot" without one; the panel hides it), the

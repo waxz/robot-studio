@@ -17,7 +17,8 @@ PLC scan; `reset(io)`, if there is one, when the simulation starts over. Everyth
     io.later(seconds, id, **cmd)  the same, after a delay
     io.note(id, **values)         show values in that element's live block (a phase, a count)
     io.memory                     a dict kept between scans (cleared on reset)
-    io.log(*text)                 a line in the controller's log (the panel shows the last ones)
+    io.log(*text, level="info")   a line in the controller's log (its details card shows it, filtered by level);
+    io.debug / io.info / io.warn / io.error(*text)    the same at that level
 
 The blocks below are such logic, packaged: list them in the controller and step them all:
 
