@@ -20,7 +20,6 @@
         <div id="project-meta" class="project-meta"></div>
       </div>
       <div class="top-actions">
-        <button id="btn-reset" class="btn ghost" title="joints back to the initial pose">Reset joints</button>
         <button id="btn-reload" class="btn ghost" title="re-read the project file and rebuild">Reload</button>
       </div>
     </header>
@@ -44,9 +43,6 @@
       <span id="sim-time" class="simtime">t = 0.00 s</span>
       <label class="switch mini" title="gravity on/off"><input type="checkbox" id="sim-gravity"><span></span>gravity</label>
       <input id="sim-g" class="num tiny" type="number" step="0.01" min="0" title="m/s²"><span class="hint">m/s²</span>
-      <label class="switch mini" title="hold the joints at their targets with a PD on each joint; off: limp"><input type="checkbox" id="sim-hold"><span></span>hold joints</label>
-      <span class="hint">kp</span><input id="sim-kp" class="num tiny" type="number" step="10" min="0">
-      <span class="hint">kd</span><input id="sim-kd" class="num tiny" type="number" step="1" min="0">
       <span id="sim-contacts" class="hint"></span>
       <span id="sim-flow" class="hint"></span>
     </div>
@@ -179,8 +175,9 @@
       <div class="card hidden" id="lay-command">
         <div class="tool-row">
           <input id="lay-input" class="text" type="text" spellcheck="false" placeholder="type a point: x,y · @dx,dy · length<angle · a radius" style="flex:1" title="Enter: the point, as if clicked">
-          <button id="tool-finish" class="btn small" title="close the polygon / end the line chain">✓ Finish</button>
-          <button id="tool-stop" class="btn small" title="stop the tool (Esc)">■ Stop</button>
+          <button id="tool-finish" class="btn small" title="end the line chain / close the polygon (Enter)">✓ Finish</button>
+          <button id="tool-close" class="btn small" title="a line back to where the chain started: a closed shape (C)">⟲ Close</button>
+          <button id="tool-stop" class="btn small" title="stop the tool (Esc: cancel the piece in progress; again: leave Sketch or Place)">■ Stop</button>
         </div>
         <div id="tool-status" class="hint" style="margin-top:4px"></div>
         <div id="tool-hover" class="hint mono"></div>

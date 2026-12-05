@@ -303,20 +303,23 @@ class Flow:
     """Everything above for one scene. Built after the model compiles, from the generator elements and their bodies."""
 
     def __init__(self, m, d, elements: list[dict], parts: dict[str, list[tuple[int, dict]]],
-                 parcels: dict[str, list[dict]], traction: str = "kinematic", controller: str | None = None):
+                 parcels: dict[str, list[dict]], traction: str = "kinematic", controllers: list[str] | None = None):
         """parts: element id -> [(body id, shape)]; parcels: source id -> [{"body", "size", "mass"}];
-        controller: a Python file with step(io) (studio/workers/controls.py)."""
+        controllers: Python files with step(io) (studio/workers/controls.py), run in order every frame, each with its
+        own io.memory (the log and the commands are shared)."""
         self.m, self.d = m, d
         self.traction = traction
         self.io = ControllerIO(self)
-        self.controller_file, self.controller, self.controller_error = controller, None, None
-        if controller:
+        self.ctrls: list[dict] = []
+        for f in controllers or []:
+            c = {"file": f, "mod": None, "error": None, "memory": {}}
             try:
-                self.controller = load_controller(controller)
+                c["mod"] = load_controller(f)
             except Exception as e:  # a broken controller must not stop the scene: say why
                 import traceback
 
-                self.controller_error = "".join(traceback.format_exception_only(type(e), e)).strip()
+                c["error"] = "".join(traceback.format_exception_only(type(e), e)).strip()
+            self.ctrls.append(c)
         self.machine = np.zeros(m.ngeom, bool)  # geoms of moving machines that push (a diverter's plate)
         self.units: dict[str, Unit] = {}
         ngeom = m.ngeom
@@ -368,12 +371,16 @@ class Flow:
         for s in self.parcels:
             self._park(s)
         self.io.reset()
-        if self.controller is not None:
-            self._call("reset")
+        for c in self.ctrls:
+            c["memory"].clear()
+            self._call(c, "reset")
 
-    def _call(self, name: str) -> None:
-        """Run the controller's reset or step; an error stops it (until the next build) and is shown."""
-        mod = self.controller
+    def _call(self, c: dict, name: str) -> None:
+        """Run a controller's reset or step; an error stops it (until the next build) and is shown."""
+        mod = c["mod"]
+        if mod is None:
+            return
+        self.io.memory = c["memory"]
         try:
             fn = getattr(mod, name, None)
             if fn is not None:
@@ -385,8 +392,8 @@ class Flow:
         except Exception:
             import traceback
 
-            self.controller_error = traceback.format_exc(limit=4)
-            self.controller = None
+            c["error"] = traceback.format_exc(limit=4)
+            c["mod"] = None
 
     def _park(self, s: dict) -> None:
         m, d = self.m, self.d
@@ -522,8 +529,8 @@ class Flow:
             elif u.kind == "ir_sensor" or (u.kind == "laser_banner" and u.p["mount"] != "top"):
                 self._sense(u)
         self.io._due()  # commands the controller asked for earlier
-        if self.controller is not None:  # the controller's scan, after the sensors
-            self._call("step")
+        for c in self.ctrls:  # the controllers' scan, after the sensors
+            self._call(c, "step")
         for s in self.parcels:  # fell off the world
             if s["active"] and d.qpos[s["q"] + 2] < -2.0:
                 self._park(s)
@@ -680,6 +687,8 @@ class Flow:
     def state(self) -> dict:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),
                 "units": {u.id: u.state() for u in self.order},
-                "controller": {"file": self.controller_file, "running": self.controller is not None,
-                               "error": self.controller_error, "log": self.io.lines[-12:]}
-                if self.controller_file else None}
+                "controllers": [{"file": c["file"], "running": c["mod"] is not None, "error": c["error"]} for c in self.ctrls],
+                "log": self.io.lines[-12:],
+                # the first one, as before the list (scripts read it)
+                "controller": ({"file": self.ctrls[0]["file"], "running": self.ctrls[0]["mod"] is not None,
+                                "error": self.ctrls[0]["error"], "log": self.io.lines[-12:]} if self.ctrls else None)}

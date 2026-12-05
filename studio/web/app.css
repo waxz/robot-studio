@@ -341,3 +341,9 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .el-group { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #f3f5f8; padding: 3px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; }
 .ent-row .picks { display: inline-flex; gap: 3px; align-items: center; margin-left: 6px; flex-wrap: wrap; }
 .form .seg { flex-wrap: wrap; }
+.ctrl-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+.ctrl-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
+.ctrl-row.off { opacity: .6; }
+.ctrl-row .name { font-weight: 600; }
+.ctrl-row .xyz input { width: 52px; }
+.ctrl-row { gap: 6px; }

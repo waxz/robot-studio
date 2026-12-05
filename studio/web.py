@@ -30,8 +30,11 @@ URL, so /viser/ works without changes to viser.
     POST /api/tool               the Designer tab's click tools: {mode: select|line|rect|circle|arc|trim|extend|erase
                                  (sketch), pick (with target {sketch, kind, index, which}: move one point),
                                  place|conveyor|curve|along|polygon|shape (equipment, with kind, yaw, reverse), point};
-                                 {input: "x,y" | "@dx,dy" | "len<angle"}: a typed point; {finish}; {snaps, grid};
+                                 {input: "x,y" | "@dx,dy" | "len<angle"}: a typed point; {finish, close?} (close: a
+                                 line chain back to its start); {cancel}: drop the piece in progress; {snaps, grid};
                                  {} stops it
+    POST /api/controllers        the controllers to choose from: built in (joint hold), the project's step(io) files,
+                                 the workspace's controllers/ folder; and which the project uses
     POST /api/hover              {u, v}: the pointer over the 3D view (0..1) while a tool is on: the snapped point,
                                  drawn live with its guide lines and a preview
     POST /api/view               {view: top|front|side|iso|fit|focus}: every browser's camera (focus: the selection)
@@ -308,8 +311,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/tool":  # the Layout tab: a click tool in the 3D view, typed points, snaps; {} stops it
                 if data.get("finish"):
-                    app.finish_tool()
+                    app.finish_tool(close=bool(data.get("close")))
                     return self._json({"ok": True, "tool": app.tool})
+                if data.get("cancel"):
+                    return self._json({"ok": True, "cancelled": app.cancel_tool(), "tool": app.tool})
                 if data.get("input") is not None:
                     return self._json({"ok": True, "tool": app.tool_input(str(data["input"]))})
                 if "snaps" in data or "grid" in data:
@@ -322,6 +327,8 @@ class _Handler(BaseHTTPRequestHandler):
                                                                          target=data.get("target"))})
                 app.stop_tool()
                 return self._json({"ok": True, "tool": None})
+            if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
+                return self._json({"ok": True, **app.controllers_available()})
             if path == "/api/hover":  # the pointer over the 3D view while a tool is on: the snapped point
                 return self._json({"ok": True, "hit": app.hover(float(data["u"]), float(data["v"]))})
             if path == "/api/command":

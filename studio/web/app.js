@@ -315,7 +315,8 @@ function robotDetails(eid) {
   const lk = e.looks || {};
   const rep = st().report && st().report.robots[eid];
   return [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "robot"), h("span", { class: "d-title" }, eid)),
-    h("div", { class: "d-actions" }, isolateButton(), designerButton(eid)),
+    h("div", { class: "d-actions" }, isolateButton(), designerButton(eid),
+      h("button", { class: "btn small", title: "every robot's joints back to the initial pose (and the physics to time 0)", onclick: () => api("/api/reset", {}) }, "⟲ Reset joints")),
     kv([["base", d.base === "fixed" ? "fixed to the world" : "floating (free to fall and move)"], ["pose", poseText(d)],
       ["mass", `${fmt(e.mass)} kg (asset ${fmt(e.source_mass)} kg)`], ["links · joints", `${e.nbody} · ${e.njoint}`],
       ["nq · nv · actuators", `${e.nq} · ${e.nv} · ${e.nu}`],
@@ -424,8 +425,8 @@ function jointDetails(e, n) {
         h("span", { class: "hint" }, isHinge(j) ? "deg" : "m")),
       slider, h("div", { class: "limits" }, h("span", {}, fmtJ(lo, j)), h("span", {}, fmtJ(hi, j))),
       h("div", { id: "j-alert" }, limit ? limitAlert(limit, j) : null),
-      s.sim && s.sim.playing ? h("div", { class: "alert info" }, s.sim.hold ? "Physics running: the slider sets this joint's target; the joint hold drives it there."
-        : "Physics running with the joints limp: switch on “hold joints” to drive them with the slider.") : null,
+      s.sim && s.sim.playing ? h("div", { class: "alert info" }, s.sim.hold ? "Physics running: the slider sets this joint's target; the joint hold controller drives it there."
+        : "Physics running with the joints limp: add or switch on the joint hold controller (Project tab) to drive them with the slider.") : null,
       free ? h("div", { class: "alert info" }, `contact-free ${fmtJ(free.lo, j)} (${why(free.blocked_lo)}) … ${fmtJ(free.hi, j)} (${why(free.blocked_hi)})`) : null),
     h("div", { class: "d-actions" }, isolateButton(),
       h("button", { class: "btn small", disabled: !s.capabilities.collision, title: "sweep to each limit; stop at the first new contact",
@@ -762,9 +763,9 @@ function renderSim() {
   play.classList.toggle("playing", !!sim.playing);
   $("#sim-time").textContent = `t = ${(sim.time || 0).toFixed(2)} s`;
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
-  $("#sim-gravity").checked = !!sim.gravity; $("#sim-hold").checked = !!sim.hold;
-  set("#sim-g", sim.g); set("#sim-kp", sim.kp); set("#sim-kd", sim.kd);
-  ["#sim-gravity", "#sim-hold", "#sim-g", "#sim-kp", "#sim-kd"].forEach((q) => { $(q).disabled = !can; });
+  $("#sim-gravity").checked = !!sim.gravity;
+  set("#sim-g", sim.g);
+  ["#sim-gravity", "#sim-g"].forEach((q) => { $(q).disabled = !can; });
 }
 
 // ---------- scene tab ----------
@@ -1112,22 +1113,51 @@ function updateFlowLive() {
   box.replaceChildren(h("table", { class: "t" }, h("tbody", {}, ...out.map(([k, v, x]) => h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
 }
 
-function renderController() {     // the project's controller (its PLC program): file, state, log
+function renderController() {     // the project's controllers: built in (joint hold) and files (a line's logic)
   const box = $("#controller-card");
-  if (!box) return;
-  const d = doc(), c = st().flow && st().flow.controller;
-  const rows = [];
-  const row = (label, input) => rows.push(h("label", {}, label), input);
-  row("file", h("span", { class: "xyz" }, h("input", { class: "text", type: "text", value: d.controller || "", placeholder: "none: the motors run at their set speeds",
-    spellcheck: "false", title: "a Python file with step(io), relative to the project: the line's logic, once per frame (studio/workers/controls.py)",
-    onchange: (ev) => edit({ action: "project", changes: { controller: ev.target.value.trim() || null } }) }),
-    h("button", { class: "btn small", title: "write controller.py from the template into the project folder and use it", onclick: async () => {
-      const r = await api("/api/new_controller", {}); if (r.ok) toast("info", `Wrote ${r.path}: edit it, then Reload`); } }, "New…")));
-  if (c) row("state", c.error ? h("span", { class: "pill bad" }, "stopped: error") : h("span", { class: "pill good" }, c.running ? "running" : "loaded"));
-  box.replaceChildren(h("div", { class: "card-title" }, "Controller ", h("span", { class: "hint" }, "the line's logic (MuJoCo): reads sensors, commands motors, once per frame")),
-    h("div", { class: "form" }, ...rows),
-    ...(c && c.error ? [h("pre", { class: "log err" }, c.error)] : []),
-    ...(c && c.log && c.log.length ? [h("pre", { class: "log" }, c.log.join("\n"))] : []));
+  if (!box || !doc()) return;
+  const d = doc(), flow = st().flow || {}, avail = S.ctrlAvail;
+  if (!avail && !S.ctrlLoading) loadControllers();
+  const ctrls = d.controllers || [];
+  const setAll = (list) => edit({ action: "project", changes: { controllers: list } });
+  const info = (use) => ((avail && avail.controllers) || []).find((c) => c.use === use);
+  const live = (use) => (flow.controllers || []).find((c) => c.file.endsWith("/" + use) || c.file === use);
+  const rows = ctrls.map((c, k) => {
+    const meta = info(c.use) || {}, builtin = meta.kind === "builtin" || c.use === "joint_hold";
+    const l = live(c.use);
+    const state = !c.enabled ? pill("off", "neutral") : builtin ? pill(c.use === "joint_hold" && st().sim && st().sim.playing ? "holding" : "on", "good")
+      : l ? (l.error ? pill("stopped: error", "bad") : pill(l.running ? "running" : "loaded", "good")) : pill(doc().simulator !== "mujoco" ? "MuJoCo only" : st().flow ? "not loaded" : "runs on Play", "neutral");
+    const params = builtin ? Object.entries({ ...(meta.params || { kp: 300, kd: 8 }), ...c.params }).map(([pk, pv]) => [h("span", { class: "hint" }, pk),
+      numInput(pv, (v) => setAll(ctrls.map((x, j) => (j === k ? { ...x, params: { ...x.params, [pk]: v } } : x))), { step: pk === "kp" ? 10 : 1, min: 0 })]).flat() : [];
+    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") },
+      h("label", { class: "switch mini", title: "on / off (kept in the project)" }, h("input", { type: "checkbox", checked: c.enabled,
+        onchange: (ev) => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: ev.target.checked } : x))) }), h("span")),
+      h("span", { class: "name", title: meta.description || c.use }, builtin ? meta.name || c.use : c.use),
+      h("span", { class: "xyz" }, ...params),
+      c.use === "joint_hold" ? h("button", { class: "btn small", title: "the robots' joints back to the initial pose (and the physics to time 0)", onclick: () => api("/api/reset", {}) }, "⟲ Reset joints") : null,
+      h("span", { style: "flex:1" }), state,
+      h("button", { class: "btn small ghost", title: "remove it from the project (the file stays)", onclick: () => setAll(ctrls.filter((_, j) => j !== k)) }, "✕"));
+  });
+  const unused = ((avail && avail.controllers) || []).filter((c) => !ctrls.some((x) => x.use === c.use));
+  const group = (kind, label) => { const xs = unused.filter((c) => c.kind === kind); return xs.length ? [h("optgroup", { label }, ...xs.map((c) => h("option", { value: c.use, title: c.description || "" }, c.kind === "builtin" ? c.name : c.use)))] : []; };
+  const sel = h("select", { style: "flex:1;min-width:0" }, ...(unused.length ? [...group("builtin", "Built in"), ...group("project", "In the project folder"), ...group("workspace", "The workspace's controllers/")]
+    : [h("option", { value: "" }, avail ? "nothing more to add: New… writes one" : "…")]));
+  const add = h("div", { class: "file-row" }, sel,
+    h("button", { class: "btn small primary", disabled: !unused.length, onclick: () => sel.value && setAll([...ctrls, { use: sel.value }]) }, "+ Add"),
+    h("button", { class: "btn small", title: "write a controller from the template into the project folder and add it", onclick: async () => {
+      const r = await api("/api/new_controller", {}); if (r.ok) { S.ctrlAvail = null; toast("info", `Wrote ${r.path}: edit it, then Reload`); } } }, "New…"),
+    h("button", { class: "btn small ghost", title: "look for controller files again", onclick: () => { S.ctrlAvail = null; renderController(); } }, "↻"));
+  const errs = (flow.controllers || []).filter((c) => c.error);
+  box.replaceChildren(h("div", { class: "card-title" }, "Controllers ", h("span", { class: "hint" }, "run together while the physics plays: the joint hold drives the robots' joints; a file's step(io) is a line's logic (MuJoCo), once per frame")),
+    h("div", { class: "ctrl-list" }, ...(rows.length ? rows : [h("div", { class: "hint" }, "None: the joints are limp and the motors run at their set speeds.")])),
+    add,
+    ...errs.map((c) => h("pre", { class: "log err" }, `${c.file.split("/").pop()}: ${c.error}`)),
+    ...(flow.log && flow.log.length ? [h("pre", { class: "log" }, flow.log.join("\n"))] : []));
+}
+async function loadControllers() {
+  S.ctrlLoading = true;
+  try { const r = await api("/api/controllers", {}); if (r.ok) S.ctrlAvail = r; } finally { S.ctrlLoading = false; }
+  renderController();
 }
 
 // ---------- the Layout tab: modes, sketch (CAD-like), place, snaps, views ----------
@@ -1172,8 +1202,31 @@ function applyLock() {
     w.addEventListener("pointermove", swallow, true);
     w.addEventListener("mousemove", swallow, true);
     w.addEventListener("pointermove", (e) => hoverAt(w, e), { passive: true });
+    w.addEventListener("keydown", toolKeys, true);   // after a click in the 3D view the keys go there
   }
   $("#lay-lock").checked = !!S.viewLock;
+}
+// keys while sketching or placing (the panel or the 3D view focused): Esc drops the piece in progress, a second Esc
+// leaves Sketch or Place (or stops a one-off tool); Enter finishes (ends a line chain, closes a polygon belt); C closes
+// a line chain back to its start (a triangle, any outline)
+function toolKeys(ev) {
+  if (!st()) return;
+  const active = st().tool || (S.tab === "designer" && S.layoutMode !== "view");
+  if (!active || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  const tag = (ev.target && ev.target.tagName) || "";
+  if (ev.key === "Escape") { ev.preventDefault(); escTool(); return; }
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || !st().tool) return;
+  if (ev.key === "Enter") { ev.preventDefault(); toolApi({ finish: true }); }
+  else if (ev.key === "c" || ev.key === "C") { ev.preventDefault(); toolApi({ finish: true, close: true }); }
+}
+async function escTool() {
+  const t = st().tool;
+  if (t && ((t.points && t.points.length) || t.chain)) {
+    const r = await api("/api/tool", { cancel: true });
+    if (r.ok && r.cancelled) { st().tool = r.tool; renderToolStatus(); return; }
+  }
+  if (S.layoutMode !== "view") { S.placeKind = null; await setLayoutMode("view"); toast("info", "Left the edit mode (View)"); }
+  else if (t) { await stopTool(); renderLayoutTab(); }
 }
 // CAD's live snap: while a tool is on, where the pointer would land (snapped, with its guide lines) is drawn in the
 // 3D view as it moves. One request at a time; the latest position wins.
@@ -1292,6 +1345,7 @@ function renderToolStatus() {
   if (!box) return;
   $("#tool-stop").disabled = !t;
   $("#tool-finish").classList.toggle("hidden", !(t && (t.mode === "polygon" || t.mode === "line")));
+  $("#tool-close").classList.toggle("hidden", !(t && t.mode === "line"));
   document.body.classList.toggle("tool-on", !!t);
   $$("#lay-sketch-tools button").forEach((b) => b.classList.toggle("on", !!t && t.mode === b.dataset.t));
   $$("#lay-place-grid .add-btn").forEach((b, k) => b.classList.toggle("on", !!t && t.kind === PLACEABLE[k]));
@@ -2014,13 +2068,13 @@ function wire() {
     S.tab = t.dataset.tab;
     if (left === "designer" && S.tab !== "designer" && (S.layoutMode !== "view" || (st() && st().tool))) setLayoutMode("view");   // no sketch or place tool outside the Designer
     if (S.tab === "checks") resizeCharts();
+    if (S.tab === "project") { S.ctrlAvail = null; renderController(); }
     renderRobotBar();
     if (S.tab === "kin") kinRefresh();
   }));
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
   $("#el-search").addEventListener("input", (e) => { S.elSearch = e.target.value; renderProject(); });
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderTree(); });
-  $("#btn-reset").addEventListener("click", () => api("/api/reset", {}));
   $("#btn-reload").addEventListener("click", async (e) => { e.target.disabled = true; await api("/api/reload", {}); e.target.disabled = false; });
   $("#btn-checks").addEventListener("click", async (e) => {
     const b = e.target; b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Checking…");
@@ -2037,9 +2091,7 @@ function wire() {
   $("#sim-play").addEventListener("click", () => api("/api/sim", { action: st().sim.playing ? "pause" : "play" }));
   $("#sim-step").addEventListener("click", () => api("/api/sim", { action: "step" }));
   $("#sim-gravity").addEventListener("change", (e) => api("/api/sim", { gravity: e.target.checked }));
-  $("#sim-hold").addEventListener("change", (e) => api("/api/sim", { hold: e.target.checked }));
-  for (const [id, key] of [["#sim-g", "g"], ["#sim-kp", "kp"], ["#sim-kd", "kd"]])
-    $(id).addEventListener("change", (e) => api("/api/sim", { [key]: Number(e.target.value) }));
+  $("#sim-g").addEventListener("change", (e) => api("/api/sim", { g: Number(e.target.value) }));
   wireKin();
   wireSwitcher();
   wireDesign();
@@ -2083,7 +2135,8 @@ function wire() {
     const r = await toolApi({ input: ev.target.value.trim() });
     if (r.ok) ev.target.value = "";
   });
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st() && st().tool) { if (S.layoutMode === "place") S.placeKind = null; stopTool(); } });
+  document.addEventListener("keydown", toolKeys);
+  $("#tool-close").addEventListener("click", () => toolApi({ finish: true, close: true }));
   $("#layout-cancel").addEventListener("click", () => $("#add-layout-row").classList.add("hidden"));
   $("#layout-file").addEventListener("keydown", (ev) => { if (ev.key === "Enter") addLayout(); });
   document.addEventListener("keydown", (e) => {

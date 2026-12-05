@@ -3,12 +3,14 @@
 # 30 degrees (they run 1/cos 30 faster), each holding its parcel at a gate eye until the main belt is clear where it
 # joins, over a triangular merge piece flush with its edge; a wheel sorter sends every second parcel over a wedge and
 # down a branch to a chute, the rest go round a curve to the end
-# chute. The logic is controller.py. Extend it in the Project tab: Place and draw, click to place.
+# chute. The logic is controller.py. Extend it in the Designer tab: Sketch and Place.
 #   ~/.venv-studio/bin/studio serve examples --project merge_demo        then Play
 schema_version: 1
 name: Merge line
 simulator: mujoco
-controller: controller.py
+controllers:
+  - {use: joint_hold}
+  - {use: controller.py}
 elements:
   - {id: ground, type: ground}
   # main line

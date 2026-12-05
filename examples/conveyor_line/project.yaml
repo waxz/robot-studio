@@ -8,7 +8,9 @@
 schema_version: 1
 name: Conveyor line
 simulator: mujoco
-controller: controller.py
+controllers:
+  - {use: joint_hold}
+  - {use: controller.py}
 elements:
   - {id: ground, type: ground}
   - {id: source_1, type: generator, kind: source, pose: {pos: [0.1, 0, 0]},

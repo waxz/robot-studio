@@ -213,3 +213,29 @@ def test_polygon_belt_carries_along_its_travel():
         b = _parcels(scene, _run(w, 0.6))[0]
         v = (b - a)[:2] / 0.6
         assert np.degrees(np.arctan2(v[1], v[0])) == pytest.approx(30, abs=4) and np.hypot(*v) == pytest.approx(0.5, rel=0.1)
+
+
+@needs_mujoco
+def test_several_controllers_run_together(tmp_path):
+    """The project's controllers run in order each frame, each with its own io.memory; a broken one stops alone; a
+    switched-off one is not loaded; the joint hold is a built-in entry, not a file."""
+    for name, body in (("a.py", "def step(io):\n    io.memory['n'] = io.memory.get('n', 0) + 1\n"
+                                "    io.note('belt', a=io.memory['n'])\n"),
+                       ("b.py", "def step(io):\n    io.memory['n'] = io.memory.get('n', 0) + 10\n"
+                                "    io.note('belt', b=io.memory['n'])\n"),
+                       ("bad.py", "def step(io):\n    raise RuntimeError('boom')\n"),
+                       ("off.py", "def step(io):\n    raise RuntimeError('should not run')\n")):
+        (tmp_path / name).write_text(body)
+    p = Project.model_validate({"name": "c", "simulator": "mujoco", "controllers": [
+        {"use": "joint_hold", "params": {"kp": 100}}, {"use": "a.py"}, {"use": "bad.py"}, {"use": "b.py"},
+        {"use": "off.py", "enabled": False}],
+        "elements": [{"id": "ground", "type": "ground"}, _gen("belt", "belt", length=1.0)]})
+    assert p.hold() == {"kp": 100, "kd": 8.0} and p.controller_files() == ["a.py", "bad.py", "b.py"]
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": worker_payload(p, tmp_path)})
+        r = _run(w, 0.2)
+        ctrls = r["flow"]["controllers"]
+        assert [Path(c["file"]).name for c in ctrls] == ["a.py", "bad.py", "b.py"]
+        assert [c["running"] for c in ctrls] == [True, False, True] and "boom" in ctrls[1]["error"]
+        notes = r["flow"]["units"]["belt"]["notes"]
+        assert notes["b"] == 10 * notes["a"]  # each its own memory

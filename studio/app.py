@@ -20,7 +20,9 @@ import viser
 
 from studio.config import AppConfig
 from studio.editing import apply_edit, quat_to_rpy_deg
-from studio.project import Project, load_project, save_project, worker_payload
+from studio.project import BUILTIN_CONTROLLERS, Project, load_project, save_project, worker_payload
+
+BUILTIN_USES = set(BUILTIN_CONTROLLERS)
 from studio.workers.shapes import CONVEYOR_KINDS, GENERATOR_CHOICES, GENERATOR_DEFAULTS, rpy_quat
 from studio.worker_client import WorkerClient, WorkerError
 
@@ -66,6 +68,37 @@ def _point_in_polygon(p, poly) -> bool:
         if (y1 > p[1]) != (y2 > p[1]) and p[0] < (x2 - x1) * (p[1] - y1) / (y2 - y1) + x1:
             inside = not inside
     return inside
+
+
+def _snap_glyph(snap: str, x: float, y: float, r: float):
+    """A snap's mark as line segments at height 0.03 (as CAD draws them): a square on an endpoint (and an equipment
+    end, a block, the first corner), a triangle on a midpoint, a circle on a centre, an X on an intersection, an
+    hourglass on a point of a line; None for the grid, a free point and tracking."""
+    kind = {"first corner": "endpoint", "block": "endpoint"}.get(snap, snap)
+    if kind.startswith("end of"):
+        kind = "endpoint"
+    if kind == "endpoint":
+        pts = [(-r, -r), (r, -r), (r, r), (-r, r)]
+    elif kind == "midpoint":
+        pts = [(-r, -0.7 * r), (r, -0.7 * r), (0, r)]
+    elif kind == "center":
+        pts = [(r * np.cos(a), r * np.sin(a)) for a in np.linspace(0, 2 * np.pi, 20, endpoint=False)]
+    elif kind == "intersection":
+        segs = [[(-r, -r), (r, r)], [(-r, r), (r, -r)]]
+        return np.array([[[x + a, y + b, 0.03] for a, b in s_] for s_ in segs], np.float32)
+    elif kind == "on a line":
+        pts = [(-r, r), (r, r), (-r, -r), (r, -r)]
+    else:
+        return None
+    return np.array([[[x + pts[i][0], y + pts[i][1], 0.03], [x + pts[(i + 1) % len(pts)][0], y + pts[(i + 1) % len(pts)][1], 0.03]]
+                     for i in range(len(pts))], np.float32)
+
+
+def _same_but_builtin_controllers(a, b) -> bool:
+    """Two projects that differ at most in their built-in controllers (the joint hold): the scene stays."""
+    da, db = a.model_dump(mode="json"), b.model_dump(mode="json")
+    files = lambda d: [c for c in d.pop("controllers") if not c["use"] in BUILTIN_USES]  # noqa: E731
+    return files(da) == files(db) and da == db
 
 
 def _poly_dist(p, poly) -> float:
@@ -358,6 +391,7 @@ class StudioApp:
         self.ik_target = None  # {"element", "frame", "orientation", "check"} while the 3D target is shown
         self.display["check"] = self.can_collide
         self.sim.update(playing=False, time=0.0)
+        self._sync_hold()
         gz = float((self.scene.get("physics") or {}).get("gravity", [0, 0, -self.sim["g"]])[2])
         if gz:
             self.sim["g"] = abs(gz)
@@ -407,8 +441,14 @@ class StudioApp:
         self._switch(new, focus)
 
     def _switch(self, new: Project, focus: str | None) -> None:
+        old = self.project
         self.project = new
         self.dirty = True
+        if self.scene is not None and _same_but_builtin_controllers(old, new):  # kp, kd, hold on/off: no rebuild
+            self._sync_hold()
+            self.emit("sim", sim=self.sim)
+            self.emit("state")
+            return
         self.load()
         if focus and self.scene and focus in self.scene["elements"] and self.scene["elements"][focus]["type"] != "ground":
             self.select(("robot", focus))
@@ -748,7 +788,8 @@ class StudioApp:
         text = hints[min(n, len(hints) - 1)]
         if mode == "polygon" and n >= 3:
             text += " · click the first corner again (or Finish) to close it"
-        return text + " · or type a point: x,y · @dx,dy · length<angle"
+        keys = " · Enter: finish · C: close · Esc: cancel" if mode in ("line", "polygon") else " · Esc: cancel, again: exit"
+        return text + " · or type a point: x,y · @dx,dy · length<angle" + keys
 
     def _sketches(self) -> list:
         return [e for e in self.project.elements if e.type == "layout" and not e.file]
@@ -904,7 +945,7 @@ class StudioApp:
                 continue
             dist = np.linalg.norm(arr - p, axis=1)
             k = int(np.argmin(dist))
-            rank = 1 if kind == "midpoint" else 0
+            rank = 1 if kind == "midpoint" else 0.5 if kind == "intersection" else 0  # an end over a crossing there
             if dist[k] < radius and (best is None or (rank, dist[k]) < (best[0], best[1])):
                 best = (rank, float(dist[k]), arr[k], kind)
         out = {"raw": [float(p[0]), float(p[1])], "radius": radius}
@@ -1048,7 +1089,11 @@ class StudioApp:
         x, y = hit["point"]
         snap = hit["snap"]
         color = (120, 120, 130) if snap in ("grid", "free") else (234, 88, 12) if hit.get("track") else (37, 99, 235)
-        sc.add_icosphere("/tool/hover", radius=0.035, color=color, position=(x, y, 0.025))
+        glyph = _snap_glyph(snap, x, y, 0.75 * float(hit.get("radius", 0.05)))
+        if glyph is not None:  # CAD's marks: what it caught, around the target point, in green
+            sc.add_line_segments("/tool/hover", points=glyph, colors=(22, 163, 74), thickness=3.0, thickness_units="screen")
+        else:
+            sc.add_icosphere("/tool/hover", radius=0.035, color=color, position=(x, y, 0.025))
         if hit.get("track"):
             pts = np.array([[[*a, 0.022], [*b, 0.022]] for a, b in hit["track"]], np.float32)
             sc.add_line_segments("/tool/track", points=pts, colors=(234, 88, 12), thickness=1.5, thickness_units="screen")
@@ -1216,6 +1261,8 @@ class StudioApp:
                     rect = [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]]
                     self._sketch_update(lines=[*(sk.lines if sk else []), *rect])
                 tool["points"] = []
+            elif mode == "line" and len(pts) == 1:
+                tool["chain"] = list(pts[0])  # a new chain: where Close returns to
             elif mode == "line" and len(pts) >= 2:
                 (x0, y0), (x1, y1) = pts[-2:]
                 if np.hypot(x1 - x0, y1 - y0) > 1e-4:
@@ -1291,12 +1338,34 @@ class StudioApp:
         self._sketch_update(lines=lines, arcs=arcs)
         self.sketch_action({"select": {"sketch": sk.id, "kind": t["kind"], "index": k}})
 
-    def finish_tool(self) -> None:
+    def cancel_tool(self) -> bool:
+        """Esc: drop the piece in progress (its points so far). False when there was none (the panel then leaves the
+        mode)."""
+        tool = self.tool
+        if not tool or not (tool["points"] or tool.get("chain")):
+            return False
+        tool["points"], tool["chain"] = [], None
+        tool["message"] = self._tool_hint(tool["mode"], tool["kind"], 0)
+        tool["note"] = "cancelled"
+        self._draw_tool()
+        self._draw_hover()
+        self.emit("tool", tool=tool)
+        return True
+
+    def finish_tool(self, close: bool = False) -> None:
         """Polygon: close it (a polygon belt with these corners, carrying along the first edge, or the turn set).
-        Line: end the chain (the next click starts a new one)."""
+        Line: end the chain (the next click starts a new one); with `close`, first a line back to where the chain
+        started (an open outline becomes a closed shape: a triangle, a polygon)."""
         tool = self.tool
         if not tool:
             return
+        if close and tool["mode"] == "line" and tool.get("chain") and tool["points"]:
+            (x0, y0), (x1, y1) = tool["points"][-1], tool["chain"]
+            if np.hypot(x1 - x0, y1 - y0) > 1e-4:
+                sk = self._sketch()
+                self._sketch_update(lines=[*(sk.lines if sk else []), [x0, y0, x1, y1]])
+                tool["note"] = "closed"
+        tool["chain"] = None
         if tool["mode"] == "polygon":
             pts = np.array(tool["points"], float)
             if len(pts) >= 3:
@@ -2086,7 +2155,8 @@ class StudioApp:
         while path.exists():
             path, k = base / f"controller_{k}.py", k + 1
         path.write_text((Path(__file__).parent / "workers" / "controller_template.py").read_text())
-        self.edit({"action": "project", "changes": {"controller": path.name}})
+        ctrls = [c.model_dump() for c in self.project.controllers] + [{"use": path.name}]
+        self.edit({"action": "project", "changes": {"controllers": ctrls}})
         return path
 
     def compare_arms(self, n: int = 30) -> list[dict]:
@@ -2600,19 +2670,59 @@ class StudioApp:
                 if other in rel:
                     add(eid, "triggered_by" if key == "trigger" else "infeed", other)
                     add(other, "triggers" if key == "trigger" else "infeed_of", eid)
-        ctrl = self._controller_text()
-        if ctrl:
+        for f in self.project.controller_files():
+            text = self._controller_text(f)
             for eid in rel:
-                if f'"{eid}"' in ctrl or f"'{eid}'" in ctrl:
-                    rel[eid]["controller"] = [self.project.controller]
+                if f'"{eid}"' in text or f"'{eid}'" in text:
+                    rel[eid].setdefault("controller", []).append(f)
         return rel
 
-    def _controller_text(self) -> str:
-        path = self._project_dir() / self.project.controller if self.project.controller and self._project_dir() else None
+    def _controller_text(self, name: str) -> str:
+        path = self._project_dir() / name if self._project_dir() else None
         try:
             return path.read_text() if path and path.is_file() else ""
         except OSError:
             return ""
+
+    def controllers_available(self) -> dict:
+        """What the Project tab's controller menu offers: the built-in ones, the project folder's Python files with a
+        step(io), and the workspace's shared `controllers/` folder (relative to the project when inside it)."""
+        from studio.project import BUILTIN_CONTROLLERS
+
+        out = [{"use": k, "name": v["name"], "description": v["description"], "kind": "builtin", "params": v["params"]}
+               for k, v in BUILTIN_CONTROLLERS.items()]
+        base = self._project_dir()
+        seen = set()
+        dirs = ([("project", base)] if base else []) + [("workspace", Path(w) / "controllers") for w in self.workspaces]
+        for kind, d in dirs:
+            if not d or not d.is_dir():
+                continue
+            for f in sorted(d.glob("*.py")):
+                try:
+                    text = f.read_text()
+                except OSError:
+                    continue
+                if f.name.startswith("_") or "def step(" not in text:
+                    continue
+                try:
+                    use = str(f.resolve().relative_to(base.resolve())) if base else str(f.resolve())
+                except ValueError:
+                    import os
+
+                    use = os.path.relpath(f.resolve(), base.resolve()) if base else str(f.resolve())
+                if use in seen:
+                    continue
+                seen.add(use)
+                doc = text.split('"""')[1].strip().splitlines()[0] if text.lstrip().startswith('"""') else ""
+                out.append({"use": use, "name": f.stem, "description": doc, "kind": kind})
+        return {"controllers": out, "in_use": [c.use for c in self.project.controllers]}
+
+    def _sync_hold(self) -> None:
+        """The physics' joint hold follows the project's joint-hold controller (on, kp, kd)."""
+        hold = self.project.hold()
+        self.sim["hold"] = hold is not None
+        if hold:
+            self.sim["kp"], self.sim["kd"] = float(hold["kp"]), float(hold["kd"])
 
     # ---- state for the web panel -------------------------------------------------------------------------------------
     def state(self) -> dict:

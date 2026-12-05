@@ -135,7 +135,7 @@ def apply_edit(project: Project, edit: dict) -> Project:
             raise ValueError(f"no physics settings for '{sim}'")
         data["physics"][sim] = _merge(data["physics"][sim], edit.get("changes") or {})
     elif action == "project":
-        changes = {k: v for k, v in (edit.get("changes") or {}).items() if k in ("name", "simulator", "controller")}
+        changes = {k: v for k, v in (edit.get("changes") or {}).items() if k in ("name", "simulator", "controllers")}
         data.update(changes)
     else:
         raise ValueError(f"unknown edit action '{action}'")

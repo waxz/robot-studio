@@ -267,9 +267,10 @@ class MujocoWorker(SimWorker, ContactLimits):
             self.flow = Flow(m, d, project["elements"],
                              {e: [(bid(n), sh) for n, sh in parts] for e, parts in flow_parts.items()},
                              {e: [{"body": bid(x["name"]), **x} for x in slots] for e, slots in flow_parcels.items()},
-                             traction=opts.get("traction", "kinematic"), controller=project.get("controller"))
-            if self.flow.controller_error:
-                warnings.append({"element": None, "message": f"controller: {self.flow.controller_error}"})
+                             traction=opts.get("traction", "kinematic"), controllers=project.get("controller_files") or [])
+            for c in self.flow.ctrls:
+                if c["error"]:
+                    warnings.append({"element": None, "message": f"controller {Path(c['file']).name}: {c['error']}"})
         mujoco.mj_forward(m, d)
         self.m, self.d, self.qpos0 = m, d, d.qpos.copy()
         # contacts between a robot's own bodies in the initial pose are allowed (URDF collision shapes often overlap

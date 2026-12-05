@@ -126,14 +126,18 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
 - Every click snaps to what is switched on: endpoints and block references, ends of equipment, midpoints, centres,
   intersections, a point on a line, alignment (x or y lined up with any of those points or the last one: CAD's object
   tracking, with an orange guide line), polar (15° steps from the last point), the grid (its size set). The snapped
-  point follows the pointer live, with a preview of the line, rectangle, circle or arc being drawn. Or type the
+  point follows the pointer live, marked as CAD marks it (a square on an end, a triangle on a midpoint, a circle on
+  a centre, an X on a crossing), with a preview of the line, rectangle, circle or arc being drawn. Or type the
   point: `x,y`, `@dx,dy` (from the last point), `length<angle`, or a radius.
+- Keys, in the panel or the 3D view: Esc drops the piece in progress and, pressed again, leaves Sketch or Place;
+  Enter ends a line chain (or closes a polygon belt); C closes a line chain back to its start (a triangle, any
+  outline).
 - A sketch line's ends, or an arc's centre, start and end, can be picked in the 3D view (they snap like any click)
   instead of typed. A conveyor drawn from another one takes its height, so a line stays level.
 - Where conveyors meet, their side frames are cut back automatically (no frame stands over another conveyor), and
   belts run full length (no seam at a joint).
 
-The Project tab keeps the project's own settings: the file, the simulator, physics, the controller, the display
+The Project tab keeps the project's own settings: the file, the simulator, physics, the controllers, the display
 options and the mass table.
 
 Explore lists robots (links and joints) and equipment (filtered by kind). The details card shows how a part hangs
@@ -156,10 +160,14 @@ the simulation bar clears all parcels and switches the sources. Chutes can have 
 and a diverter's discharge side (or a wheel sorter's, or any belt's, or gaps in it where conveyors merge) has no frame
 in the way. A laser banner mounted on top, over the gap between two conveyors, measures each parcel's length and width.
 
-The line's logic is the project's controller: a Python file whose `step(io)` runs once per frame, like a PLC scan,
+A project runs a list of controllers, chosen from a menu like the IK solvers: the built-in joint hold (a PD on every
+robot joint, its kp and kd; off: the joints are limp; with Reset joints) and Python files, several at once, each on
+or off. Changing the hold's gains or switching it off does not restart the simulation. A line's logic is such a
+file: its `step(io)` runs once per frame, like a PLC scan,
 reading sensors and commanding motors (`studio/workers/controls.py` lists what `io` offers and has ready-made blocks:
-push on a sensor, steer on a sensor, an elevator cycle, a zipper merge gate, an interlock). The Project tab shows its
-state and log; "New..." writes one from a template. `examples/conveyor_line` and `examples/merge_demo` run whole
+push on a sensor, steer on a sensor, an elevator cycle, a zipper merge gate, an interlock), each with its own
+`io.memory`. The menu lists the project folder's files with a `step(io)` and the workspace's shared `controllers/`
+folder; the Project tab shows each one's state and the log; "New..." writes one from a template. `examples/conveyor_line` and `examples/merge_demo` run whole
 lines.
 
 ![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)

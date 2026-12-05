@@ -344,3 +344,50 @@ def test_tracking_pick_move_height_and_relations(tmp_path):
         assert app.error is None
     finally:
         app.close()
+
+
+def test_controllers_list_hold_without_rebuild_and_sketch_keys(tmp_path):
+    """Old files' `controller:` becomes the joint hold and that file; changing the hold's gains or switching it off is
+    no rebuild; the controller menu lists the project's step(io) files. In the sketch: Esc drops the piece in
+    progress, Close (C) closes a line chain; the snap marks."""
+    from studio.app import StudioApp, _snap_glyph
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    old = Project.model_validate({"name": "o", "controller": "line.py"})
+    assert [c.use for c in old.controllers] == ["joint_hold", "line.py"] and "controller" not in old.model_dump()
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="k", elements=[{"id": "ground", "type": "ground"}]), path)
+    (tmp_path / "line.py").write_text('"""A line."""\ndef step(io):\n    pass\n')
+    (tmp_path / "helper.py").write_text("X = 1\n")
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        avail = app.controllers_available()
+        assert [c["use"] for c in avail["controllers"]] == ["joint_hold", "line.py"] and avail["in_use"] == ["joint_hold"]
+        scene = app.scene
+        app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold", "params": {"kp": 50}}]}})
+        assert app.scene is scene and app.sim["kp"] == 50 and app.sim["hold"]  # the same scene: no rebuild
+        app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold", "enabled": False}]}})
+        assert app.scene is scene and not app.sim["hold"]
+        app.undo()
+        assert app.sim["hold"] and app.sim["kp"] == 50
+        app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold"}, {"use": "line.py"}]}})
+        assert app.scene is not scene  # a file added: rebuilt
+        # sketch keys: a triangle closed with C; Esc drops a started chain, then reports nothing left to drop
+        app.start_tool("line")
+        for pt in ("0,0", "2,0", "1,1.5"):
+            app.tool_input(pt)
+        app.finish_tool(close=True)
+        lines = app._sketch().lines
+        assert len(lines) == 3 and lines[-1] == pytest.approx((1.0, 1.5, 0.0, 0.0)) and app.tool["points"] == []
+        app.tool_input("5,5")
+        assert app.cancel_tool() and app.tool["points"] == [] and not app.cancel_tool()
+        assert app._snap_point([0.01, 0.01], 0.1)["snap"] == "endpoint"  # an end, not the crossing there
+        assert len(_snap_glyph("endpoint", 0, 0, 0.1)) == 4 and len(_snap_glyph("intersection", 0, 0, 0.1)) == 2
+        assert _snap_glyph("grid", 0, 0, 0.1) is None
+        app.stop_tool()
+    finally:
+        app.close()

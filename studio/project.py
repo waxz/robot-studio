@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Union
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from studio.config import SimulatorName
 from studio.cad.dxf import DEFAULT_SKIP, UNITS  # numpy only at import (ezdxf when a drawing is read)
@@ -130,6 +130,27 @@ class Visual(_Strict):
     lights: list[Light] = Field(default_factory=lambda: [Light(), Light(type="ambient", intensity=0.4)])
 
 
+# Built-in controllers (by name in `use`); anything else in `use` is a Python file with step(io) next to the project.
+BUILTIN_CONTROLLERS = {
+    "joint_hold": {"name": "Joint hold (PD)", "params": {"kp": 300.0, "kd": 8.0},
+                   "description": "every robot joint held at its target by a PD (kp N·m/rad, kd N·m·s/rad) while the "
+                                  "physics runs; off: the joints are limp. The joint sliders set the targets."},
+}
+
+
+class ControllerRef(_Strict):
+    """One of the project's controllers: a built-in one (BUILTIN_CONTROLLERS) or a Python file with step(io), relative
+    to the project: a line's logic, run once per frame in MuJoCo (studio/workers/controls.py). Several run together,
+    in order; `enabled` switches one off without removing it."""
+    use: str
+    enabled: bool = True
+    params: dict[str, float] = Field(default_factory=dict)
+
+    @property
+    def builtin(self) -> bool:
+        return self.use in BUILTIN_CONTROLLERS
+
+
 class Project(_Strict):
     schema_version: int = SCHEMA_VERSION
     name: str
@@ -138,7 +159,31 @@ class Project(_Strict):
     physics: Physics = Field(default_factory=Physics)
     elements: list[Element] = Field(default_factory=list)
     constraints: list[dict[str, Any]] = Field(default_factory=list)  # M3
-    controller: str | None = None  # the line's logic: a Python file with step(io), relative to the project (MuJoCo)
+    controllers: list[ControllerRef] = Field(default_factory=lambda: [ControllerRef(use="joint_hold")])
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_controller(cls, data):
+        """Files written before the list had `controller: FILE`: the joint hold and that file."""
+        if isinstance(data, dict) and "controller" in data:
+            data = dict(data)
+            old = data.pop("controller")
+            if old:
+                ctrls = list(data.get("controllers") or [{"use": "joint_hold"}])
+                uses = [c["use"] if isinstance(c, dict) else c.use for c in ctrls]
+                if old not in uses:
+                    ctrls.append({"use": old})
+                data["controllers"] = ctrls
+        return data
+
+    def controller_files(self) -> list[str]:
+        """The enabled controller files, in order (relative to the project)."""
+        return [c.use for c in self.controllers if c.enabled and not c.builtin]
+
+    def hold(self) -> dict | None:
+        """The joint hold's gains when it is on, else None (the joints limp)."""
+        c = next((c for c in self.controllers if c.use == "joint_hold" and c.enabled), None)
+        return None if c is None else {**BUILTIN_CONTROLLERS["joint_hold"]["params"], **c.params}
 
     @field_validator("elements")
     @classmethod
@@ -214,8 +259,7 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
         library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
     _frame_cuts(data["elements"])
-    if data.get("controller"):
-        data["controller"] = str((base / Path(data["controller"]).expanduser()).resolve())
+    data["controller_files"] = [str((base / Path(f).expanduser()).resolve()) for f in project.controller_files()]
     for el in data["elements"]:
         if el["type"] == "layout":  # read here (ezdxf is the studio's): the workers get plain boxes
             if el.get("file"):

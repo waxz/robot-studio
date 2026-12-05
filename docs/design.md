@@ -791,7 +791,7 @@ a bare number: a radius, or a length along the last direction).
   end), `along` (the straight run of drawing lines through the clicked one). A sensor or source on a conveyor takes
   its direction (the tangent on a curve), height and width.
 - Snaps, each switched on or off, grid size set: endpoints, block references and equipment ends (rank 0), centres and
-  intersections (rank 0; crossings of the lines passing near the click and the sketch's true arcs), midpoints (rank
+  intersections (rank 0.5, so an end wins where lines meet; crossings of the lines passing near the click and the sketch's true arcs), midpoints (rank
   1), the nearest point on a line, then tracking (`_track`): align (x or y within 0.6 radius of a feature point or the
   last point, the nearest such point; both: their crossing; with polar: where the polar ray meets the alignment line;
   the free coordinate on the grid) and polar (from the last point, a multiple of 15° when the pointer is within 0.6
@@ -808,6 +808,26 @@ a bare number: a radius, or a length along the last direction).
   {element}`): the next click moves the element there (height and turn kept), then the tool ends.
 - Height: a conveyor added by a tool whose ends or corners lie on another conveyor takes that one's height.
 - Leaving the Designer tab ends Sketch and Place (a tool swallows 3D clicks, so selecting in Explore would not work).
+- Snap marks (`_snap_glyph`): green line segments around the target, as CAD draws them: a square (an end, an
+  equipment end, a block, the first corner), a triangle (a midpoint), a circle (a centre), an X (an intersection), an
+  hourglass (a point on a line); the grid and tracking keep the ball.
+- Keys (panel and 3D view; the panel listens in the view's window too, since a click there takes the focus): Esc:
+  `{cancel}` drops the points so far (`cancel_tool`), and when there were none the panel leaves Sketch or Place (or
+  stops a one-off tool); Enter: `{finish}`; C: `{finish, close}` adds a line from the chain's last point back to its
+  first (`tool["chain"]`, set on a chain's first click).
+
+### 3.19 Controllers
+
+`Project.controllers`: a list of `{use, enabled, params}`. `use` is a built-in (`BUILTIN_CONTROLLERS`: `joint_hold`,
+params kp, kd) or a Python file with `step(io)` relative to the project. A file written before the list (`controller:
+FILE`) loads as the joint hold and that file; a new project starts with the joint hold. The app's joint hold
+(`sim.hold`, kp, kd, sent with every physics step) follows the project (`_sync_hold`); `/api/sim` still overrides it
+for the session. An edit that changes only built-in controllers does not rebuild the scene
+(`_same_but_builtin_controllers`): the physics keeps running. The worker gets the enabled files' absolute paths
+(`controller_files`); the flow loads each (an error stops only that one), runs them in order after the sensors, each
+with its own `io.memory`, and reports `controllers` [{file, running, error}] and the shared `log` (and `controller`,
+the first, as before). `POST /api/controllers` lists the menu: built in, the project folder's `*.py` with a
+`step(`, the workspace's `controllers/`.
 - Views: every browser's camera framed on the scene (bodies and drawings): top (straight down, +y up on screen; the
   up direction is set first, setting it re-aims the camera), front (from -y), side (from +x), iso, fit (the same
   direction), focus (the same direction, framed on the selected sketch line or arc, else the selected element, else
