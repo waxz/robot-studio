@@ -1285,9 +1285,9 @@ In this order:
 5. **Housekeeping.**
    - The README screenshots predate the Designer's previews, the controller cards and the crop dialog: regenerate
      them (`tools/readme_screenshots.sh`) and add those three.
-   - `tests/test_library.py` expects examples/robots/microduck, which is not committed (a git clone with its own
-     .git): vendor it (`tools/vendor_model.py`, its robot.yaml fixed: floating base, its own tip) or drop it from the
-     test.
+   - examples/robots/microduck is a local git clone, not committed (`tests/test_library.py` takes whatever folders
+     examples/robots holds): vendor it (`tools/vendor_model.py`, its robot.yaml fixed: floating base, its own tip)
+     if it should ship.
    - `studio/app.py` holds 3,400 lines: move the Designer's tools (snaps, hover, previews, sketch actions) into
      their own module.
    - The hover's click calibration (3.17) waits for a check in a browser with a real GPU and page zoom: its
