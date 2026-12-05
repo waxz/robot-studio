@@ -326,4 +326,5 @@ pre.log.err { background: #fdecec; color: #a51d1d; }
 a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .tool-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
 .tool-row .num { width: 56px; }
-body.tool-on #place-card { outline: 2px solid #2563eb55; }
+.btn.on, .add-btn.on { outline: 2px solid #2563eb; background: #eff5ff; }
+.tool-row .sep { color: var(--faint); }

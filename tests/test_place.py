@@ -52,8 +52,9 @@ def test_click_tools(tmp_path):
         last = lambda: app.project.elements[-1]  # noqa: E731
         assert app._snap((1.52, 3.49, 10), (0, 0, -1))["point"] == pytest.approx([1.5, 3.5])  # an equipment end
         assert app._snap((5.0, 10.52, 10), (0, 0, -1))["snap"] == "on a line"
-        assert app._snap((3.03, 6.02, 10), (0, 0, -1)) == {"point": pytest.approx([3.05, 6.0]), "snap": "grid"}
-        app.start_tool("line", "belt")
+        hit = app._snap((3.03, 6.02, 10), (0, 0, -1))
+        assert hit["snap"] == "grid" and hit["point"] == pytest.approx([3.05, 6.0]) and hit["raw"] == [3.03, 6.02]
+        app.start_tool("conveyor", "belt")
         click(1.52, 3.49)
         click(9.0, 3.51)
         e = last()
@@ -127,3 +128,74 @@ def test_polygon_tool_and_builtin_collision(tmp_path):
         assert app._snap((2.02, 1.98, 10), (0, 0, -1))["snap"].startswith("end of")  # its corners snap
     finally:
         app.close()
+
+
+def test_sketch_tools_typed_points(tmp_path):
+    """The Layout tab's sketch: typed points (x,y · @dx,dy · length<angle · a radius), rectangle, circle, arc,
+    snapping to intersections and centres, trim, extend, erase; snaps switched off fall back to free points."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="s", elements=[{"id": "ground", "type": "ground"}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        sk = lambda: next(e for e in app.project.elements if e.type == "layout")  # noqa: E731
+        app.start_tool("line")
+        for text in ("0,0", "@4,0", "2<90"):  # a chain: (0,0) -> (4,0) -> (4,2)
+            app.tool_input(text)
+        assert sk().lines == [(0, 0, 4, 0), (4, 0, pytest.approx(4), pytest.approx(2))]
+        app.finish_tool()
+        app.start_tool("rect")
+        app.tool_input("1,-1")
+        app.tool_input("2,1")
+        assert len(sk().lines) == 6
+        app.start_tool("circle")
+        app.tool_input("6,0")
+        app.tool_input("1")  # a radius
+        assert sk().arcs == [(6, 0, 1, 0, 0)]
+        app.start_tool("arc")
+        for text in ("0,3", "1,3", "0,4"):  # centre, start, end: a quarter, counter-clockwise
+            app.tool_input(text)
+        assert sk().arcs[1] == (0, 3, 1, 0, 90)
+        assert app._snap_point([1.02, 0.01], 0.1)["snap"] == "intersection"  # the rectangle's side crosses the line
+        assert app._snap_point([6.02, 0.02], 0.1)["snap"] == "center"
+        app.start_tool("trim")  # the line between the rectangle's sides: cut away
+        app._tool_point(app._snap_point([1.5, 0.0], 0.05))
+        assert not any(abs(y0) < 1e-9 and abs(y1) < 1e-9 and min(x0, x1) < 1.5 < max(x0, x1) for x0, y0, x1, y1 in sk().lines)
+        app.start_tool("extend")  # the vertical (4,0)-(4,2) up to ... nothing ahead: says so
+        app._tool_point(app._snap_point([4.0, 1.95], 0.05))
+        assert "nothing" in app.tool["note"]
+        n = len(sk().arcs)
+        app.start_tool("erase")
+        app._tool_point(app._snap_point([7.0, 0.0], 0.05))
+        assert len(sk().arcs) == n - 1
+        app.set_snaps(snaps=[], grid=0.5)
+        assert app._snap_point([0.33, 0.27], 0.05) == {"raw": [0.33, 0.27], "radius": 0.05, "point": [0.33, 0.27], "snap": "free"}
+        app.set_snaps(snaps=["grid"])
+        assert app._snap_point([0.33, 0.27], 0.05)["point"] == [0.5, 0.5]
+        with pytest.raises(ValueError):
+            app.tool_input("nonsense")
+        app.set_view("top")  # no browser: nothing to move, no error
+        app.stop_tool()
+    finally:
+        app.close()
+
+
+def test_frames_trimmed_where_conveyors_meet():
+    from studio.project import Project, worker_payload
+
+    p = Project.model_validate({"name": "t", "elements": [
+        {"id": "main", "type": "generator", "kind": "belt", "params": {"length": 4.0, "width": 0.5}, "pose": {"pos": [0, 0, 0]}},
+        {"id": "side", "type": "generator", "kind": "belt", "params": {"length": 1.5, "width": 0.5},
+         "pose": {"pos": [0.8, 1.4, 0], "rpy_deg": [0, 0, -60]}}]})
+    els = {e["id"]: e for e in worker_payload(p, ROOT)["elements"]}
+    main = [q for q in expand(els["main"]) if q["name"].split("/")[1].startswith("frame") and q["pos"][1] > 0.2
+            and q["pos"][2] > 0.6]
+    assert len(main) == 2  # the left frame, cut where the side belt lies over it
+    side = [q for q in expand(els["side"]) if q["name"].split("/")[1].startswith("frame") and q["pos"][2] > 0.6]
+    assert sum(q["size"][0] for q in side) < 2 * 1.5 - 0.3  # the side belt's frames stop at the main belt

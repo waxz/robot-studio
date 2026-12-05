@@ -104,7 +104,7 @@ def apply_edit(project: Project, edit: dict) -> Project:
     if action == "add":
         if edit.get("kind") == "sketch":  # a drawing made in the studio: a layout with lines and no file
             els.append({"id": unique_id("sketch", ids), "type": "layout", "lines": edit.get("lines") or [],
-                        "origin": "drawing"})
+                        "arcs": edit.get("arcs") or [], "origin": "drawing"})
         else:
             el = new_element(edit.get("kind", "box"), ids, edit.get("asset"), edit.get("pos"), edit.get("base"),
                              edit.get("name"))

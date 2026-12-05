@@ -53,6 +53,7 @@
     <nav class="tabs">
       <button data-tab="explore" class="tab active">Explore</button>
       <button data-tab="project" class="tab">Project <span id="tab-dirty" class="count"></span></button>
+      <button data-tab="layout" class="tab">Layout <span id="tab-mode" class="count"></span></button>
       <button data-tab="checks" class="tab">Checks <span id="tab-issues" class="count"></span></button>
       <button data-tab="kin" class="tab">Kinematics</button>
       <button data-tab="scene" class="tab">Scene</button>
@@ -96,22 +97,6 @@
           <label>simulator</label><span id="proj-sim" class="seg small"><button data-sim="builtin" title="plain Python: kinematics, collision check, checks; no physics">Built-in</button><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
         </div>
       </div>
-      <div class="card" id="place-card">
-        <div class="card-title">Place and draw <span class="hint">click in the 3D view; snaps to the drawing, equipment ends, the grid</span></div>
-        <div class="tool-row">
-          <label class="switch mini" title="the Add buttons below become click tools: a conveyor from its start to its end click, a curve from centre, start and end, the rest where you click"><input type="checkbox" id="place-click"><span></span></label><i class="hint">click to place</i>
-          <label class="chk" title="a conveyor along the straight drawing line you click (Click to place on)"><input type="checkbox" id="place-along"> along a drawing line</label>
-          <label class="chk" title="the conveyor runs the other way along the line"><input type="checkbox" id="place-reverse"> reverse</label>
-          <span class="hint">turn</span><input type="number" class="num" id="place-yaw" value="0" step="15" style="width:56px" title="rotation (°) of what one click places; sensors and sources on a conveyor turn with it">
-        </div>
-        <div class="tool-row">
-          <button id="tool-sketch" class="btn small" title="draw lines like a CAD sketch: each click a line from the last point; they can become walls">✎ Sketch</button>
-          <button id="tool-point" class="btn small" title="click a point: its coordinates and what it snaps to">⌖ Pick point</button>
-          <button id="tool-finish" class="btn small hidden" title="close the polygon: a polygon belt with these corners">✓ Finish</button>
-          <button id="tool-stop" class="btn small" title="stop the tool (Esc)">■ Stop</button>
-          <span id="tool-status" class="hint"></span>
-        </div>
-      </div>
       <div class="card">
         <div class="card-title">Add</div>
         <div id="add-grid" class="add-grid"></div>
@@ -136,6 +121,55 @@
       <div id="physics-form" class="card"></div>
     </section>
 
+    <section id="tab-layout" class="tabpane">
+      <div class="card">
+        <div class="card-title">Mode <span class="hint">sketch and place in the 3D view; View is the normal selecting and moving</span></div>
+        <div class="tool-row">
+          <span id="lay-mode" class="seg"><button data-m="view" class="active">View</button><button data-m="sketch">✎ Sketch</button><button data-m="place">▦ Place</button></span>
+          <span style="flex:1"></span>
+          <span class="seg small" id="lay-views" title="the camera"><button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="iso">Iso</button><button data-v="fit">Fit</button></span>
+        </div>
+      </div>
+      <div class="card hidden" id="lay-sketch">
+        <div class="card-title">Sketch <span class="hint">lines and arcs kept in the project; they can become walls and guide conveyors</span></div>
+        <div class="tool-row" id="lay-sketch-tools">
+          <button class="btn small" data-t="line" title="a chain of lines: each click a line from the last point; Finish ends the chain">╱ Line</button>
+          <button class="btn small" data-t="rect" title="two opposite corners">▭ Rect</button>
+          <button class="btn small" data-t="circle" title="the centre, then a point on it (or type the radius)">◯ Circle</button>
+          <button class="btn small" data-t="arc" title="the centre, the start (the radius), the end (the shorter way round)">◠ Arc</button>
+          <span class="sep">|</span>
+          <button class="btn small" data-t="trim" title="click the piece of a line or arc to cut away, between the ones crossing it">✂ Trim</button>
+          <button class="btn small" data-t="extend" title="click near the end of a line: it grows to the first line or arc ahead">⇥ Extend</button>
+          <button class="btn small" data-t="erase" title="click a line or arc to remove it">⌫ Erase</button>
+        </div>
+        <div class="tool-row">
+          <button class="btn small" id="lay-undo" title="undo the last edit (Ctrl+Z)">↶ Undo</button>
+          <button class="btn small" id="lay-clear" title="remove the whole sketch">Clear sketch</button>
+          <span id="lay-sketch-info" class="hint"></span>
+        </div>
+      </div>
+      <div class="card hidden" id="lay-place">
+        <div class="card-title">Place <span class="hint">a conveyor from its start click to its end click; a curve from centre, start, end; a polygon belt from its corners; the rest where you click</span></div>
+        <div id="lay-place-grid" class="add-grid"></div>
+        <div class="tool-row">
+          <label class="chk" title="a conveyor along the straight drawing line you click"><input type="checkbox" id="place-along"> along a drawing line</label>
+          <label class="chk" title="the conveyor runs the other way along the line"><input type="checkbox" id="place-reverse"> reverse</label>
+          <span class="hint">turn</span><input type="number" class="num" id="place-yaw" value="0" step="15" title="rotation (°) of what one click places (a polygon belt: its travel); sensors and sources on a conveyor turn with it">
+        </div>
+      </div>
+      <div class="card hidden" id="lay-snap">
+        <div class="card-title">Snap <span class="hint">where a click lands</span></div>
+        <div class="tool-row" id="lay-snaps"></div>
+      </div>
+      <div class="card hidden" id="lay-command">
+        <div class="tool-row">
+          <input id="lay-input" class="text" type="text" spellcheck="false" placeholder="type a point: x,y · @dx,dy · length<angle · a radius" style="flex:1" title="Enter: the point, as if clicked">
+          <button id="tool-finish" class="btn small" title="close the polygon / end the line chain">✓ Finish</button>
+          <button id="tool-stop" class="btn small" title="stop the tool (Esc)">■ Stop</button>
+        </div>
+        <div id="tool-status" class="hint" style="margin-top:4px"></div>
+      </div>
+    </section>
     <section id="tab-checks" class="tabpane">
 
       <div class="run-row">

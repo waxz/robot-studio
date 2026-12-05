@@ -107,15 +107,21 @@ Belts come straight, curved, or of any outline: a polygon belt (its corners, the
 on the edges you choose) is the triangular merge piece where a side induction meets the main line flush, or the
 wedge after a wheel sorter.
 
-Lay the equipment out in the 3D view: with "Click to place" on (Project tab, Place and draw), a conveyor goes from
-its start click to its end click (the next one starts where it ended), a polygon belt from its corners (closed on
-the first one again; it carries along the first edge), a curve from its centre, start and end, a
-conveyor "along a drawing line" follows the line of the plan you click, and the rest goes where you click (a sensor
-or a source on a conveyor turns with it and takes its height). Every click snaps to the drawing's endpoints and
-block references, to the ends of the equipment already placed, to midpoints, onto a line, or to a 5 cm grid. Sketch
-draws lines like a CAD sketch, kept in the project, that can become walls.
+The Layout tab lays a line out in the 3D view, like a CAD tool, in an explicit mode: View (selecting and moving as
+usual), Sketch or Place, with Top, Front, Side, Iso and Fit views.
 
-![Place and draw: a belt from its start click to its end click, snapping to the plan](docs/images/place_tools.jpg)
+- Sketch: lines (a chain), rectangles, circles, arcs; trim (the piece between crossings), extend (to the next line or
+  arc), erase. The sketch is kept in the project, can become walls, and conveyors snap to it.
+- Place: a conveyor from its start click to its end click (the next one starts where it ended), a polygon belt from
+  its corners, a curve from its centre, start and end, a conveyor along a drawing line, the rest where you click (a
+  sensor or source on a conveyor turns with it and takes its height).
+- Every click snaps to what is switched on: endpoints and block references, ends of equipment, midpoints, centres,
+  intersections, a point on a line, the grid (its size set). Or type the point: `x,y`, `@dx,dy` (from the last
+  point), `length<angle`, or a radius.
+- Where conveyors meet, their side frames are cut back automatically (no frame stands over another conveyor), and
+  belts run full length (no seam at a joint).
+
+![The Layout tab: sketch mode, a rectangle, circle and line typed in, the top view](docs/images/layout_tab.jpg)
 
 With MuJoCo the line runs. Sources drop parcels (random sizes and masses in a range, every interval, when their area is
 clear), conveyors carry them at their motors' speeds (straight and curved belts and rollers, a wheel sorter with a

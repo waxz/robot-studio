@@ -27,8 +27,11 @@ URL, so /viser/ works without changes to viser.
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
     GET  /api/drawings           DXF / DWG files in the project folder (for a layout)
-    POST /api/tool               {mode: place|line|curve|along|sketch|point, kind, yaw, reverse}: a click tool in the
-                                 3D view (snapping to the drawing, equipment ends, the grid); {} stops it
+    POST /api/tool               the Layout tab's click tools: {mode: line|rect|circle|arc|trim|extend|erase (sketch),
+                                 place|conveyor|curve|along|polygon (equipment, with kind, yaw, reverse), point};
+                                 {input: "x,y" | "@dx,dy" | "len<angle"}: a typed point; {finish}; {snaps, grid};
+                                 {} stops it
+    POST /api/view               {view: top|front|side|iso|fit}: every browser's camera
     POST /api/command            equipment (MuJoCo flow): {element, speed|run|push|stroke|level|steer|wheel_speed (row)|on|
                                  interval|empty|reset_count}, or {clear: true}
     POST /api/place              {element, layout, index, rotate}: move an element onto a block reference of a layout
@@ -293,10 +296,19 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/reload":
                 app.reload()
                 return self._json({"ok": True})
-            if path == "/api/tool":  # place and draw: start a click tool in the 3D view, or stop it
+            if path == "/api/view":
+                app.set_view(data.get("view", "fit"))
+                return self._json({"ok": True})
+            if path == "/api/tool":  # the Layout tab: a click tool in the 3D view, typed points, snaps; {} stops it
                 if data.get("finish"):
                     app.finish_tool()
                     return self._json({"ok": True, "tool": app.tool})
+                if data.get("input") is not None:
+                    return self._json({"ok": True, "tool": app.tool_input(str(data["input"]))})
+                if "snaps" in data or "grid" in data:
+                    settings = app.set_snaps(data.get("snaps"), data.get("grid"))
+                    if not data.get("mode"):
+                        return self._json({"ok": True, "tool": app.tool, "settings": settings})
                 if data.get("mode"):
                     return self._json({"ok": True, "tool": app.start_tool(data["mode"], data.get("kind"),
                                                                          float(data.get("yaw") or 0), bool(data.get("reverse")))})

@@ -772,19 +772,32 @@ convex shapes (built-in: FCL convex hull; MuJoCo: a mesh geom, its hull; Isaac: 
 demo's induction ends where its first side corner reaches the main belt's edge, and a triangle fills the rest flush
 along that edge; its branch starts with a wedge flush against the deck's open side: 90 s, 75 parcels, none lost.
 
-### 3.17 Place and draw
+### 3.17 The Layout tab: sketch, place, snap, views
 
-Click tools in the 3D view (viser's scene click: a ray, met with the floor): `POST /api/tool {mode, kind}`.
-`place` (one click), `line` (start, end; the next starts at the end, so a run of conveyors is a polyline), `polygon`
-(corners; closed on the first corner again or with Finish; the frame at the first corner, x along the first edge),
-`curve`
-(centre, start, end; the shorter way round), `along` (the straight run of drawing lines through the clicked one:
-pieces on the same line that touch), `sketch` (lines kept in the project as a layout with no file), `point`. A click
-snaps, in order, to drawing endpoints and block references and to equipment ends (start and end of straight
-conveyors, ends and centre of curves), then midpoints, then the nearest point on a drawing line, then a 5 cm grid;
-the snap radius grows with the distance to the camera. A sensor or source placed on a conveyor takes its direction
-(the tangent on a curve), height and width. Every placement is an edit (undo). Clicks on parts do not select while a
-tool is active; Esc stops it.
+Explicit modes (View, Sketch, Place); a tool is a click handler on viser's scene click (a ray met with the floor),
+`POST /api/tool`. Every point goes through one path, clicked or typed (`tool_input`: `x,y`, `@dx,dy`, `length<angle`,
+a bare number: a radius, or a length along the last direction).
+
+- Sketch (`studio/cad/sketch.py`, numpy): lines `[x0, y0, x1, y1]` and arcs `[cx, cy, r, a0, a1]` (degrees,
+  counter-clockwise; a circle 0 -> 0) in a layout element with no file. Tools: line (a chain; Finish ends it), rect,
+  circle (centre and a point or radius), arc (centre, start, end the shorter way), trim (the entity under the click
+  cut at its crossings with the others, the piece under the click removed; a circle needs two cuts), extend (the line
+  end nearest the click grown to the first line or arc ahead), erase. The sketch is drawn and snapped like a drawing
+  (arcs as 3 degree pieces) and can become walls.
+- Place: `place` (one click), `conveyor` (start, end; the next starts at the end), `polygon` (corners; closed on the
+  first corner again or with Finish; the frame at the first corner, x along the first edge), `curve` (centre, start,
+  end), `along` (the straight run of drawing lines through the clicked one). A sensor or source on a conveyor takes
+  its direction (the tangent on a curve), height and width.
+- Snaps, each switched on or off, grid size set: endpoints, block references and equipment ends (rank 0), centres and
+  intersections (rank 0; crossings of the lines passing near the click and the sketch's true arcs), midpoints (rank
+  1), the nearest point on a line, the grid; else the free point. The radius grows with the distance to the camera.
+- Views: every browser's camera framed on the scene (bodies and drawings): top (straight down, +y up on screen; the
+  up direction is set first, setting it re-aims the camera), front (from -y), side (from +x), iso, fit (the same
+  direction).
+- Automatic frame joins (`project._frame_cuts`, `shapes._trim_frame`): each conveyor gets the nearby conveyors'
+  surfaces (convex footprints: rectangles, a curve's 5 degree pieces, a polygon belt's pieces) and its side frames
+  are cut where they would stand over them (Cyrus-Beck, the footprints shrunk 4 mm so touching ends do not cut).
+  Belts run their full length (the drums under the slab): no seam where conveyors meet.
 
 ## 4. Configuration
 

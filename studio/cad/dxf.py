@@ -196,8 +196,12 @@ def read(path: Path | str, units: str = "auto", skip=DEFAULT_SKIP, origin: str =
     return d
 
 
-def from_lines(lines, layer: str = "SKETCH") -> Drawing:
-    """A drawing made in the studio (a sketch): line pieces [x0, y0, x1, y1] in metres, the layout's own frame."""
+def from_lines(lines, arcs=(), layer: str = "SKETCH") -> Drawing:
+    """A drawing made in the studio (a sketch): line pieces [x0, y0, x1, y1] and arcs [cx, cy, r, a0, a1] in metres,
+    the layout's own frame (arcs drawn as short pieces)."""
+    from studio.cad.sketch import flatten
+
+    lines = [*lines, *flatten(arcs)]
     segs = np.asarray(lines, np.float32).reshape(-1, 2, 2) if len(lines) else np.zeros((0, 2, 2), np.float32)
     lo = segs.reshape(-1, 2).min(0) if len(segs) else np.zeros(2)
     hi = segs.reshape(-1, 2).max(0) if len(segs) else np.zeros(2)

@@ -84,6 +84,7 @@ class LayoutElement(_Strict):
     type: Literal["layout"] = "layout"
     file: str | None = None  # relative to the project folder; none: a sketch drawn in the studio (`lines`)
     lines: list[tuple[float, float, float, float]] = Field(default_factory=list)  # sketch: x0, y0, x1, y1 (m)
+    arcs: list[tuple[float, float, float, float, float]] = Field(default_factory=list)  # sketch: cx, cy, r, a0, a1 (deg, CCW)
     units: Literal["auto", *UNITS] = "auto"
     origin: Literal["lower_left", "drawing"] = "lower_left"
     pose: Pose = Field(default_factory=Pose)
@@ -177,6 +178,30 @@ def quick_project(asset: Path | str, name: str | None = None, simulator: Simulat
     )
 
 
+def _frame_cuts(elements: list[dict]) -> None:
+    """Where conveyors meet, a side frame must not stand over the other conveyor's surface (CAD-like automatic joins):
+    each conveyor gets the nearby surfaces of the others as `cuts`; studio.workers.shapes.expand trims its frames."""
+    import numpy as np
+
+    from studio.workers.shapes import footprint
+
+    prints = {e["id"]: footprint(e) for e in elements}
+    boxes = {k: (np.min(np.vstack(v), 0), np.max(np.vstack(v), 0)) for k, v in prints.items() if v}
+    for e in elements:
+        if e["id"] not in boxes:
+            continue
+        lo, hi = boxes[e["id"]]
+        cuts = []
+        for k, v in prints.items():
+            if k == e["id"] or k not in boxes:
+                continue
+            olo, ohi = boxes[k]
+            if np.all(olo <= hi + 0.2) and np.all(ohi >= lo - 0.2):
+                cuts += [poly.tolist() for poly in v]
+        if cuts:
+            e["cuts"] = cuts
+
+
 def worker_payload(project: Project, project_dir: Path | str | None, package_paths: list[str] | None = None,
                    warnings: list | None = None, library: list | None = None) -> dict:
     """What a worker receives: plain data, asset paths made absolute. A URDF or xacro robot is prepared here
@@ -188,6 +213,7 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
     if library is None:
         library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
+    _frame_cuts(data["elements"])
     if data.get("controller"):
         data["controller"] = str((base / Path(data["controller"]).expanduser()).resolve())
     for el in data["elements"]:
@@ -199,7 +225,7 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
                 from studio.cad import dxf
 
                 d = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
-                     else dxf.from_lines(el.get("lines") or []))
+                     else dxf.from_lines(el.get("lines") or [], el.get("arcs") or []))
                 el["boxes"], msgs = dxf.walls(d, el["walls"], el["wall_thickness"], el["hidden_layers"])
             except Exception as e:  # a missing or unreadable drawing must not stop the rest of the project
                 msgs = [str(e)]

@@ -140,9 +140,9 @@ def _side_frames(length, hw, top, frame_h, frame, p, open_sides=()) -> list[dict
 def _belt_section(length, width, height, frame_h, leg_pitch, drum_d, frame=None, open_sides=(), p=None) -> list[dict]:
     r = drum_d / 2
     hw = width / 2 + 0.03
-    parts = [_box([max(length - drum_d, 0.01), width, BELT_T], [length / 2, 0, height - BELT_T / 2], BELT, name="belt",
-                  role="surface")]
-    parts += [_cyl(r, width, [x, 0, height - r], name="drum", role="surface") for x in (r, length - r)]
+    # the slab runs the full length (no seam where conveyors meet); the drums sit just under it
+    parts = [_box([length, width, BELT_T], [length / 2, 0, height - BELT_T / 2], BELT, name="belt", role="surface")]
+    parts += [_cyl(r, width, [x, 0, height - r - 0.004], name="drum") for x in (r, length - r)]
     parts += _side_frames(length, hw, height + 0.02, frame_h, frame, p or {}, open_sides)
     # an open side keeps a frame rail below the belt (no bump for a parcel leaving there)
     parts += [_box([length, 0.04, frame_h], [length / 2, y, height - BELT_T - frame_h / 2], frame, name="frame")
@@ -497,6 +497,97 @@ def _parts(kind: str, p: dict) -> list[dict]:
     return _equipment(kind, p)
 
 
+CONVEYOR_KINDS = ("belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator")
+
+
+def footprint(el: dict) -> list[np.ndarray]:
+    """A conveyor's carrying surface on the floor: convex polygons (world x, y), for trimming its neighbours' frames."""
+    if el.get("type") != "generator" or el.get("kind") not in CONVEYOR_KINDS:
+        return []
+    p = {**GENERATOR_DEFAULTS[el["kind"]], **(el.get("params") or {})}
+    pose = el.get("pose") or {}
+    x, y = (pose.get("pos") or [0, 0, 0])[:2]
+    yaw = np.radians((pose.get("rpy_deg") or [0, 0, 0])[2])
+    R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+    world = lambda pts: np.asarray(pts, float) @ R.T + [x, y]  # noqa: E731
+    kind = el["kind"]
+    if kind in ("curved_belt", "curved_roller"):
+        rc, w = max(p["radius"], p["width"] / 2 + 0.05), p["width"]
+        a0, sweep, _ = arc_sweep(p)
+        n = max(2, int(np.ceil(abs(np.degrees(sweep)) / 5)))
+        out = []
+        for k in range(n):
+            a, b = a0 + sweep * k / n, a0 + sweep * (k + 1) / n
+            out.append(world([[r * np.cos(t), r * np.sin(t)] for r, t in ((rc - w / 2, a), (rc + w / 2, a), (rc + w / 2, b), (rc - w / 2, b))]))
+        return out
+    if kind == "polygon_belt":
+        poly = parse_outline(p["outline"])
+        pieces = [poly] if _is_convex(poly) else [[poly[i] for i in t] for t in triangulate(poly)]
+        return [world(piece) for piece in pieces]
+    L, W = p["length"], p["width"]
+    return [world([[0, -W / 2], [L, -W / 2], [L, W / 2], [0, W / 2]])]
+
+
+def _inside_interval(p0, p1, poly, shrink: float = 0.004):
+    """The part [t0, t1] of segment p0 -> p1 inside a convex polygon (Cyrus-Beck), or None; the polygon shrunk a
+    little, so conveyors that only touch do not cut each other's frames."""
+    poly = np.asarray(poly, float)
+    if _area(poly) < 0:
+        poly = poly[::-1]
+    d = p1 - p0
+    t0, t1 = 0.0, 1.0
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        e = b - a
+        n = np.array([e[1], -e[0]]) / max(np.linalg.norm(e), 1e-12)  # outward (counter-clockwise polygon)
+        num = shrink - (p0 - a) @ n
+        den = d @ n
+        if abs(den) < 1e-12:
+            if num < 0:
+                return None
+            continue
+        t = num / den
+        if den < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return None
+    return (t0, t1)
+
+
+def _trim_frame(part: dict, cuts: list) -> list[dict]:
+    """A side frame (a box, world pose) without the stretches standing over another conveyor's surface."""
+    q = part["quat"]
+    axis = _quat_rot(q, [1.0, 0.0, 0.0])[:2]
+    half = part["size"][0] / 2
+    c = np.asarray(part["pos"][:2], float)
+    p0, p1 = c - axis * half, c + axis * half
+    gaps = []
+    for poly in cuts:
+        iv = _inside_interval(p0, p1, poly)
+        if iv is not None:
+            gaps.append(iv)
+    if not gaps:
+        return [part]
+    keep, t = [], 0.0
+    for a, b in sorted(gaps):
+        if a > t:
+            keep.append((t, a))
+        t = max(t, b)
+    if t < 1.0:
+        keep.append((t, 1.0))
+    out = []
+    for k, (a, b) in enumerate(keep):
+        length = (b - a) * 2 * half
+        if length < 0.02:
+            continue
+        mid = p0 + (p1 - p0) * (a + b) / 2
+        out.append({**part, "name": f"{part['name']}_{k}", "size": [length, *part["size"][1:]],
+                    "pos": [float(mid[0]), float(mid[1]), part["pos"][2]]})
+    return out
+
+
 def expand(el: dict) -> list[dict]:
     pose = el.get("pose") or {}
     pos, quat = np.asarray(pose.get("pos", [0, 0, 0]), float), rpy_quat(pose.get("rpy_deg", [0, 0, 0]))
@@ -523,5 +614,9 @@ def expand(el: dict) -> list[dict]:
                         "role": part.get("role"), "group": part.get("group"), "collide": part.get("collide", True),
                         **({"verts": part["verts"]} if "verts" in part else {}),
                         "local": {"pos": part["centre"], "quat": part["quat"]}})
+        cuts = el.get("cuts") or []  # other conveyors' surfaces (studio.project.worker_payload): trim frames over them
+        if cuts:
+            out = [q for part in out for q in (_trim_frame(part, cuts) if part["name"].split("/")[-1].startswith("frame")
+                                                and part["type"] == "box" else [part])]
         return out
     return []
