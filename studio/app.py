@@ -639,8 +639,11 @@ class StudioApp:
             if el["type"] != "layout":
                 continue
             try:
-                self._layouts[el["id"]] = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
-                                           else dxf.from_lines(el.get("lines") or [], el.get("arcs") or []))
+                d = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
+                     else dxf.from_lines(el.get("lines") or [], el.get("arcs") or []))
+                if el.get("file") and el.get("crop"):
+                    d = dxf.crop(d, el["crop"], el["origin"] == "lower_left")
+                self._layouts[el["id"]] = d
             except Exception as e:
                 self._layouts[el["id"]] = e
 
@@ -934,6 +937,29 @@ class StudioApp:
         inside = base is not None and (start == base.resolve() or base.resolve() in start.parents)
         return {"path": str(start), "parent": str(start.parent) if start.parent != start else None, "dirs": dirs[:500],
                 "files": files[:500], "places": places, "in_project": inside}
+
+    def layout_preview(self, eid: str, units: str | None = None, limit: int = 40000) -> dict:
+        """The whole drawing of a layout, uncropped (for its crop and placement dialog): its line pieces in metres as
+        read (at most `limit`, the longest kept), the layer colours, its extents, and the crop and pose now."""
+        from studio.cad import dxf
+
+        el = next((e for e in self.project.elements if e.id == eid and e.type == "layout" and e.file), None)
+        if el is None:
+            raise ValueError(f"no imported drawing '{eid}'")
+        path = (self._project_dir() or Path.cwd()) / el.file
+        d = dxf.read(path, units or el.units, el.skip, el.origin)
+        vis, lay = d.visible(el.hidden_layers)
+        segs = np.asarray(vis, float).reshape(-1, 2, 2)
+        if len(segs) > limit:  # a huge plan: the longest pieces carry its shape
+            keep = np.argsort(-np.linalg.norm(segs[:, 1] - segs[:, 0], axis=1))[:limit]
+            segs, lay = segs[keep], lay[keep]
+        lo = segs.reshape(-1, 2).min(axis=0) if len(segs) else np.zeros(2)
+        hi = segs.reshape(-1, 2).max(axis=0) if len(segs) else np.ones(2)
+        return {"id": eid, "file": el.file, "units": d.units, "units_setting": units or el.units,
+                "segments": np.round(segs.reshape(-1, 4), 4).tolist(), "layer": lay.tolist(),
+                "colors": [list(d.colors.get(n, (90, 90, 90))) for n in d.layers], "bounds": [*lo.tolist(), *hi.tolist()],
+                "crop": list(el.crop) if el.crop else None, "origin": el.origin, "pose": el.pose.model_dump(),
+                "count": int(len(d.segments)), "shown": int(len(segs)), "inserts": len(d.inserts)}
 
     def upload_drawing(self, name: str, data: bytes) -> str:
         """A drawing sent from the browser (its bytes): saved in the project's drawings/ folder (a different file of

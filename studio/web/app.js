@@ -1515,6 +1515,7 @@ function renderSketchManager() {
       h("span", { class: "name" }, e.id), h("span", { class: "hint" }, sk ? `${e.lines.length} lines · ${(e.arcs || []).length} arcs` : e.file),
       sk ? h("label", { class: "chk", title: "show it" }, h("input", { type: "checkbox", checked: !hidden,
         onchange: (ev) => update(e.id, { hidden_layers: ev.target.checked ? [] : ["SKETCH"] }) }), "shown") : null,
+      sk ? null : h("button", { class: "btn small", title: "crop it and place it (the whole drawing shown)", onclick: () => openLayoutSetup(e.id, false) }, "✂ crop / place"),
       h("button", { class: "btn small ghost", title: sk ? "delete this sketch (asks first)" : "remove this drawing (asks first)", onclick: () => removeElement(e.id) }, "✕"));
   });
   box.replaceChildren(...(rows.length ? rows : [h("div", { class: "hint" }, "No sketch or drawing yet: draw with the tools below (a sketch is made), or import a DXF.")]));
@@ -1617,6 +1618,91 @@ function renderToolStatus() {
 const layoutOf = (id) => ((st().elements || []).find((x) => x.id === id) || {}).layout || null;
 const SKIPPABLE = [["DIMENSION", "dimensions"], ["HATCH", "hatches"], ["LEADER", "leaders"]];
 
+// ---- a drawing's crop and placement: the whole drawing shown, a rectangle dragged (or typed) to keep part of it, and
+// where it goes on the floor (the crop's lower-left corner) and its turn; first after an import, any time later ----
+const LS = { open: false };
+const SVG_NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}) => { const e = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+async function openLayoutSetup(id, first, units) {
+  const r = await api("/api/layout_preview", units ? { id, units } : { id });
+  if (!r.ok) return;
+  const keep = LS.open && LS.id === id;
+  Object.assign(LS, { open: true, id, first, data: r, units: r.units_setting,
+    crop: keep && !units ? LS.crop : r.crop, pos: keep ? LS.pos : [...r.pose.pos], yaw: keep ? LS.yaw : r.pose.rpy_deg[2],
+    pick: keep ? LS.pick : first });
+  if (units) LS.crop = null;   // other units: other numbers; start from the whole drawing
+  renderLayoutSetup();
+}
+function closeLayoutSetup() { LS.open = false; const m = $("#layout-setup"); if (m) m.remove(); }
+async function applyLayoutSetup() {
+  const id = LS.id, crop = LS.crop ? LS.crop.map((v) => +Number(v).toFixed(4)) : null;
+  const r = await update(id, { crop, units: LS.units, pose: { pos: [+LS.pos[0], +LS.pos[1], +LS.pos[2] || 0], rpy_deg: [0, 0, +LS.yaw || 0] } });
+  const pick = LS.pick;
+  closeLayoutSetup();
+  if (r && r.ok !== false && pick) moveByClick(id);   // then where it goes: a click in the 3D view (it snaps)
+}
+function renderLayoutSetup() {
+  const d = LS.data, [bx0, by0, bx1, by1] = d.bounds;
+  const W = Math.max(bx1 - bx0, 1e-3), H = Math.max(by1 - by0, 1e-3), m = 0.03 * Math.max(W, H);
+  const view = [bx0 - m, -(by1 + m), W + 2 * m, H + 2 * m];   // y up: the drawing is drawn with y negated
+  const el = svg("svg", { viewBox: view.join(" "), class: "ls-svg", preserveAspectRatio: "xMidYMid meet" });
+  const byColor = {};
+  d.segments.forEach((q, k) => { const c = d.colors[d.layer[k]] || [90, 90, 90]; const key = c.join(","); (byColor[key] = byColor[key] || []).push(`M${q[0]} ${-q[1]}L${q[2]} ${-q[3]}`); });
+  for (const [c, parts] of Object.entries(byColor)) {
+    const [r, g, b] = c.split(",").map(Number), dark = r + g + b > 600 ? "90,90,90" : c;   // white layers on white: grey
+    el.append(svg("path", { d: parts.join(""), stroke: `rgb(${dark})`, "stroke-width": 1.2, fill: "none", "vector-effect": "non-scaling-stroke" }));
+  }
+  const shade = svg("path", { fill: "rgba(15,23,42,0.28)", "fill-rule": "evenodd" });
+  const rect = svg("rect", { fill: "rgba(37,99,235,0.06)", stroke: "#2563eb", "stroke-width": 2, "stroke-dasharray": "6 4", "vector-effect": "non-scaling-stroke" });
+  el.append(shade, rect);
+  const draw = () => {
+    const c = LS.crop;
+    rect.style.display = c ? "" : "none";
+    if (!c) { shade.setAttribute("d", ""); }
+    else {
+      const [x0, x1] = [Math.min(c[0], c[2]), Math.max(c[0], c[2])], [y0, y1] = [Math.min(c[1], c[3]), Math.max(c[1], c[3])];
+      rect.setAttribute("x", x0); rect.setAttribute("y", -y1); rect.setAttribute("width", x1 - x0); rect.setAttribute("height", y1 - y0);
+      const [vx, vy, vw, vh] = view;
+      shade.setAttribute("d", `M${vx} ${vy}h${vw}v${vh}h${-vw}Z M${x0} ${-y1}v${y1 - y0}h${x1 - x0}v${-(y1 - y0)}Z`);
+    }
+    const info = $("#ls-crop-info");
+    if (info) info.textContent = c ? `${Math.abs(c[2] - c[0]).toFixed(2)} × ${Math.abs(c[3] - c[1]).toFixed(2)} m` : `all: ${W.toFixed(2)} × ${H.toFixed(2)} m`;
+    $$("#ls-crop input").forEach((inp, k) => { if (document.activeElement !== inp) inp.value = c ? Number(c[k]).toFixed(3) : ""; });
+  };
+  const toDrawing = (ev) => { const pt = el.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; const q = pt.matrixTransform(el.getScreenCTM().inverse()); return [q.x, -q.y]; };
+  const clamp = (p) => [Math.min(Math.max(p[0], bx0 - m), bx1 + m), Math.min(Math.max(p[1], by0 - m), by1 + m)];
+  el.addEventListener("pointerdown", (ev) => { el.setPointerCapture(ev.pointerId); const a = clamp(toDrawing(ev)); LS.drag = a; LS.crop = [...a, ...a]; draw(); });
+  el.addEventListener("pointermove", (ev) => { if (!LS.drag) return; const b = clamp(toDrawing(ev)); LS.crop = [Math.min(LS.drag[0], b[0]), Math.min(LS.drag[1], b[1]), Math.max(LS.drag[0], b[0]), Math.max(LS.drag[1], b[1])]; draw(); });
+  el.addEventListener("pointerup", () => { LS.drag = null; if (LS.crop && (LS.crop[2] - LS.crop[0] < 0.01 * W || LS.crop[3] - LS.crop[1] < 0.01 * H)) LS.crop = null; draw(); });
+  const num = (v, on, step = 0.1) => h("input", { type: "number", class: "num", step, value: v === null || v === undefined ? "" : Number(v).toFixed(3), onchange: (ev) => on(Number(ev.target.value)) });
+  const cropIn = (k) => num(LS.crop ? LS.crop[k] : null, (v) => { if (!Number.isFinite(v)) return; LS.crop = LS.crop ? [...LS.crop] : [bx0, by0, bx1, by1]; LS.crop[k] = v; draw(); });
+  const anchor = d.origin === "lower_left" ? "the crop's lower-left corner (or the drawing's, uncropped)" : "the drawing's own 0,0";
+  const modal = h("div", { class: "modal-back", id: "layout-setup" },
+    h("div", { class: "modal ls-modal", role: "dialog" },
+      h("div", { class: "modal-title" }, LS.first ? `Imported ${d.file}: crop it and place it` : `${LS.id}: crop and placement`),
+      h("div", { class: "hint" }, `${d.count} line pieces${d.shown < d.count ? ` (the ${d.shown} longest shown)` : ""} · ${d.inserts} block references · units ${d.units}. Drag a rectangle over the part to keep; the rest is left out (its walls and blocks too).`),
+      h("div", { class: "ls-body" }, h("div", { class: "ls-view" }, el),
+        h("div", { class: "ls-form" },
+          h("div", { class: "h" }, "Crop"),
+          h("div", { id: "ls-crop", class: "ls-grid" }, h("span", { class: "ax" }, "x0"), cropIn(0), h("span", { class: "ax" }, "y0"), cropIn(1),
+            h("span", { class: "ax" }, "x1"), cropIn(2), h("span", { class: "ax" }, "y1"), cropIn(3)),
+          h("div", { class: "xyz" }, h("span", { id: "ls-crop-info", class: "hint" }), h("span", { style: "flex:1" }),
+            h("button", { class: "btn small", title: "keep all of the drawing", onclick: () => { LS.crop = null; draw(); } }, "Whole drawing")),
+          h("div", { class: "h" }, "Units"),
+          seg([["auto", "auto"], ["mm", "mm"], ["cm", "cm"], ["m", "m"], ["inch", "in"], ["ft", "ft"]], LS.units, (v) => openLayoutSetup(LS.id, LS.first, v)),
+          h("div", { class: "h" }, "Placement"),
+          h("div", { class: "hint" }, `where ${anchor} goes on the floor, and its turn`),
+          h("div", { class: "ls-grid" }, h("span", { class: "ax" }, "x"), num(LS.pos[0], (v) => { LS.pos[0] = v; }), h("span", { class: "ax" }, "y"), num(LS.pos[1], (v) => { LS.pos[1] = v; }),
+            h("span", { class: "ax" }, "turn °"), num(LS.yaw, (v) => { LS.yaw = v; }, 15)),
+          h("label", { class: "chk", title: "after Apply: click in the 3D view where it goes (it snaps)" }, h("input", { type: "checkbox", checked: LS.pick, onchange: (ev) => { LS.pick = ev.target.checked; } }), " then pick the position in the 3D view"))),
+      h("div", { class: "modal-actions" }, h("span", { class: "hint", style: "margin-right:auto" }, "You can change both later: the drawing's ✂ Crop and place."),
+        h("button", { class: "btn small", onclick: closeLayoutSetup }, LS.first ? "Keep it whole, here" : "Cancel"),
+        h("button", { class: "btn small primary", onclick: applyLayoutSetup }, "Apply"))));
+  const old = $("#layout-setup");
+  if (old) old.replaceWith(modal); else document.body.append(modal);
+  draw();
+}
+
 // ---- importing a drawing: browse the disk for a DXF / DWG (studio/app.py browse, import_drawing) ----
 const FB = { path: null, data: null, pick: null, copy: true };
 async function showLayoutRow() {   // the import dialog (in the sketch manager)
@@ -1668,12 +1754,12 @@ async function uploadDrawing(file) {   // the browser's file, its bytes to the s
   if (!/\.(dxf|dwg)$/i.test(file.name)) { toast("error", `${file.name}: not a DXF or DWG file`); return; }
   toast("info", `Uploading ${file.name} (${Math.max(1, Math.round(file.size / 1e3))} kB)…`);
   const r = await fetch(`/api/upload_drawing?name=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file }).then((x) => x.json());
-  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); } else toast("error", r.error || "upload failed");
+  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); openLayoutSetup(r.id, true); } else toast("error", r.error || "upload failed");
 }
 async function importPicked() {
   if (!FB.pick || !FB.data) return;
   const r = await api("/api/import_drawing", { path: `${FB.data.path}/${FB.pick}`, copy: FB.copy });
-  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); }
+  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); openLayoutSetup(r.id, true); }
 }
 
 function layoutForm(e, row) {
@@ -1688,6 +1774,8 @@ function layoutForm(e, row) {
       : h("span", { class: "hint" }, "walls are elements: select a line or arc in the sketch manager (Sketch mode), or Place → Wall from the sketch"));
     return;
   }
+  row("crop and place", h("span", { class: "xyz" }, h("button", { class: "btn small primary", onclick: () => openLayoutSetup(e.id, false) }, "✂ Crop and place…"),
+    h("i", { class: "hint" }, e.crop ? `cropped to ${(e.crop[2] - e.crop[0]).toFixed(2)} × ${(e.crop[3] - e.crop[1]).toFixed(2)} m` : "all of the drawing")));
   row("drawing", h("input", { class: "text", type: "text", value: e.file, spellcheck: "false", list: "drawing-files", title: "a DXF (or DWG) file, relative to the project folder",
     onfocus: async () => { const r = await api("/api/drawings"); $("#drawing-files").replaceChildren(...(r.files || []).map((f) => h("option", { value: f }))); },
     onchange: (ev) => update(e.id, { file: ev.target.value.trim() }) }));
@@ -1731,7 +1819,8 @@ function layoutDetails(eid) {
   if (!S.placeWhat || !placeable.some((x) => x.id === S.placeWhat)) S.placeWhat = (placeable.find((x) => x.type === "robot") || placeable[0] || {}).id;
   if (S.placeRotate === undefined) S.placeRotate = true;
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "layout"), h("span", { class: "d-title" }, eid)),
-    h("div", { class: "d-actions" }, h("button", { class: "btn small", onclick: () => openInDesigner(eid) }, "✎ Layers and units (Designer)"))];
+    h("div", { class: "d-actions" }, h("button", { class: "btn small", onclick: () => openInDesigner(eid) }, "✎ Layers and units (Designer)"),
+      d.file ? h("button", { class: "btn small", onclick: () => openLayoutSetup(eid, false) }, "✂ Crop and place…") : null)];
   if (info.error) return [...out, h("div", { class: "msg error" }, info.error)];
   out.push(kv([["drawing", d.file || "sketch (drawn here)"], ["units", info.units], ["size", `${info.size[0].toFixed(2)} × ${info.size[1].toFixed(2)} m`],
     ["lines", `${info.segments} pieces on ${info.layers.filter((l) => !l.hidden).length} of ${info.layers.length} layers`],
@@ -2439,6 +2528,7 @@ function wire() {
   $("#tool-close").addEventListener("click", () => toolApi({ finish: true, close: true }));
   $("#rect-angle").addEventListener("change", () => { if (st().tool && st().tool.mode === "rect") sketchTool("rect"); });
   document.addEventListener("keydown", editKeys);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#layout-setup")) { e.stopPropagation(); closeLayoutSetup(); } }, true);
   $("#lay-redo").addEventListener("click", () => undoRedo(true));
   $("#tool-undo").addEventListener("click", () => undoRedo(false));
   $("#tool-redo").addEventListener("click", () => undoRedo(true));

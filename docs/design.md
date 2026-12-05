@@ -831,6 +831,13 @@ a bare number: a radius, or a length along the last direction).
   elsewhere: copied into drawings/, a different file of the same name gets _1 ...).
 - Upload: `POST /api/upload_drawing?name=FILE` with the file's bytes (the panel's file picker): saved in drawings/
   (the same bytes again: the same file; different ones: _1 ...), added as a layout.
+- Crop and placement: a layout's `crop` [x0, y0, x1, y1] (m, the drawing as read) is applied where it is read, in
+  the app and for the workers' walls (`dxf.crop`: Liang-Barsky clipping, block references outside dropped; with the
+  lower_left origin the crop's corner becomes 0,0, so the pose places that corner). `POST /api/layout_preview` gives
+  the uncropped drawing (the longest 40000 pieces of a huge one) for the dialog: an SVG with y up, a rectangle
+  dragged or typed, the units (changing them re-reads the drawing and drops the crop), position and turn, optionally
+  a click in 3D afterwards (the move tool). It opens after an import (upload or browse) and from the drawing's
+  form, its sketch-manager row and Explore.
 - Copy and paste: Ctrl+C keeps the selected element's id in the panel; Ctrl+V or Duplicate… starts the `paste` tool
   (target: the element): a click previews the copy (`_element_outline`: a generator's footprint, a prop's size, the
   box around a robot's links; at the click, turned), R adds a quarter turn, Create runs `paste` (a duplicate then

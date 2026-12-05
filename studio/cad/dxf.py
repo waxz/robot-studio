@@ -196,6 +196,41 @@ def read(path: Path | str, units: str = "auto", skip=DEFAULT_SKIP, origin: str =
     return d
 
 
+def crop(d: Drawing, box, rebase: bool = True) -> Drawing:
+    """The drawing cut to a rectangle [x0, y0, x1, y1] (metres, in the drawing as read): line pieces clipped to it
+    (Liang-Barsky), block references outside it left out. `rebase`: the rectangle's lower-left corner becomes 0,0 (the
+    layout's "lower_left" origin then puts the crop's corner at the pose)."""
+    from dataclasses import replace
+
+    x0, x1 = sorted((float(box[0]), float(box[2])))
+    y0, y1 = sorted((float(box[1]), float(box[3])))
+    if x1 - x0 < 1e-6 or y1 - y0 < 1e-6:
+        raise ValueError("the crop rectangle has no area")
+    seg = d.segments.astype(float).reshape(-1, 2, 2)
+    p, dvec = seg[:, 0], seg[:, 1] - seg[:, 0]
+    t0, t1 = np.zeros(len(seg)), np.ones(len(seg))
+    ok = np.ones(len(seg), bool)
+    for pk, qk in ((-dvec[:, 0], p[:, 0] - x0), (dvec[:, 0], x1 - p[:, 0]), (-dvec[:, 1], p[:, 1] - y0), (dvec[:, 1], y1 - p[:, 1])):
+        par = np.abs(pk) < 1e-12
+        ok &= ~(par & (qk < 0))  # parallel to this edge and outside it
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.where(par, 0.0, qk / np.where(par, 1.0, pk))
+        t0 = np.where(~par & (pk < 0), np.maximum(t0, r), t0)
+        t1 = np.where(~par & (pk > 0), np.minimum(t1, r), t1)
+    ok &= t0 <= t1
+    out = np.stack([p + t0[:, None] * dvec, p + t1[:, None] * dvec], axis=1)[ok]
+    keep_len = np.linalg.norm(out[:, 1] - out[:, 0], axis=1) > 1e-9
+    out, layer_of = out[keep_len], d.layer_of[ok][keep_len]
+    inserts = [i for i in d.inserts if x0 <= i["pos"][0] <= x1 and y0 <= i["pos"][1] <= y1]
+    shift = d.shift
+    if rebase:
+        out = out - [x0, y0]
+        inserts = [{**i, "pos": [i["pos"][0] - x0, i["pos"][1] - y0]} for i in inserts]
+        shift = (d.shift[0] + x0, d.shift[1] + y0)
+    return replace(d, segments=out.astype(np.float32), layer_of=layer_of.astype(np.int32), inserts=inserts,
+                   size=(x1 - x0, y1 - y0), shift=shift)
+
+
 def from_lines(lines, arcs=(), layer: str = "SKETCH") -> Drawing:
     """A drawing made in the studio (a sketch): line pieces [x0, y0, x1, y1] and arcs [cx, cy, r, a0, a1] in metres,
     the layout's own frame (arcs drawn as short pieces)."""

@@ -87,6 +87,9 @@ class LayoutElement(_Strict):
     arcs: list[tuple[float, float, float, float, float]] = Field(default_factory=list)  # sketch: cx, cy, r, a0, a1 (deg, CCW)
     units: Literal["auto", *UNITS] = "auto"
     origin: Literal["lower_left", "drawing"] = "lower_left"
+    # a part of the drawing only: [x0, y0, x1, y1] m in the drawing as read (after units and origin); with the
+    # lower_left origin the crop's lower-left corner is what the pose places. None: all of it
+    crop: tuple[float, float, float, float] | None = None
     pose: Pose = Field(default_factory=Pose)
     hidden_layers: list[str] = Field(default_factory=list)
     skip: list[str] = Field(default_factory=lambda: list(DEFAULT_SKIP))  # DXF entity types left out
@@ -280,6 +283,8 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
 
                 d = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
                      else dxf.from_lines(el.get("lines") or [], el.get("arcs") or []))
+                if el.get("file") and el.get("crop"):
+                    d = dxf.crop(d, el["crop"], el["origin"] == "lower_left")
                 el["boxes"], msgs = dxf.walls(d, el["walls"], el["wall_thickness"], el["hidden_layers"])
             except Exception as e:  # a missing or unreadable drawing must not stop the rest of the project
                 msgs = [str(e)]

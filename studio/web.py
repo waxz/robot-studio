@@ -38,6 +38,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/walls              {sketch, items?: [{kind: line|arc, index}], height, thickness}: walls on sketch
                                  lines (wall) and arcs (curved_wall), all of the sketch without items; one undo step
     POST /api/browse             {path?}: a folder's subfolders and DXF / DWG files (the import dialog)
+    POST /api/layout_preview     {id, units?}: an imported drawing uncropped (line pieces, colours, extents), its crop
+                                 and pose: its crop and placement dialog
     POST /api/upload_drawing?name=FILE  the file's bytes from the browser: saved in drawings/, added as a layout
     POST /api/import_drawing     {path, copy}: a floor plan as a layout; from outside the project copied into drawings/
     POST /api/hover              {u, v}: the pointer over the 3D view (0..1) while a tool is on: the snapped point,
@@ -274,7 +276,8 @@ class _Handler(BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length") or 0)
                 if n > 200 * 1024 * 1024:
                     raise ValueError("a drawing over 200 MB: copy it into the project folder instead")
-                return self._json({"ok": True, "file": app.upload_drawing(name, self.rfile.read(n))})
+                rel = app.upload_drawing(name, self.rfile.read(n))
+                return self._json({"ok": True, "file": rel, "id": app.project.elements[-1].id})
             data = self._body()
             if path == "/api/select":
                 app.select(app.selection_from_json(data.get("selection")))
@@ -348,6 +351,8 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/paste_at":  # a copy of an element at a point (no preview): {element, x, y, turn?}
                 return self._json({"ok": True, "id": app.paste(data["element"], [float(data["x"]), float(data["y"])],
                                                             float(data.get("turn", 0.0)))})
+            if path == "/api/layout_preview":  # a drawing's dialog: all of it, its crop and pose
+                return self._json({"ok": True, **app.layout_preview(data["id"], data.get("units"))})
             if path == "/api/walls":  # walls on sketch lines and arcs: {sketch, items?: [{kind, index}], height, thickness}
                 n = app.walls_from_sketch(data["sketch"], data.get("items"), float(data.get("height", 1.0)),
                                           float(data.get("thickness", 0.1)))
@@ -355,7 +360,8 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/browse":  # the import dialog: a folder's subfolders and DXF / DWG files
                 return self._json({"ok": True, **app.browse(data.get("path"))})
             if path == "/api/import_drawing":  # {path, copy}: a floor plan as a layout (copied into the project)
-                return self._json({"ok": True, "file": app.import_drawing(data["path"], bool(data.get("copy", True)))})
+                rel = app.import_drawing(data["path"], bool(data.get("copy", True)))
+                return self._json({"ok": True, "file": rel, "id": app.project.elements[-1].id})
             if path == "/api/hover" and data.get("down"):  # the pointer went down: pairs with viser's click
                 app.pointer_down(float(data["u"]), float(data["v"]), data.get("size"))
                 return self._json({"ok": True})

@@ -573,3 +573,51 @@ def test_paste_where_clicked_and_upload_a_drawing(tmp_path):
         assert app.error is None
     finally:
         app.close()
+
+
+def test_drawing_crop_and_placement(tmp_path):
+    """A drawing cropped to a rectangle: pieces clipped at its edges, blocks outside left out, its lower-left corner
+    the layout's origin; the dialog's preview is the whole drawing; walls only from what is kept."""
+    import shutil
+
+    import numpy as np
+
+    from studio.app import StudioApp
+    from studio.cad import dxf
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    d = dxf.Drawing("x", np.array([[[0, 0], [10, 0]], [[0, 0], [0, 10]], [[20, 20], [30, 30]]], np.float32),
+                    np.zeros(3, np.int32), ["A"], {"A": (0, 0, 0)}, 1.0, "m", (0.0, 0.0), (30.0, 30.0),
+                    [{"block": "B", "layer": "A", "pos": [5.0, 5.0], "rot_deg": 0.0},
+                     {"block": "B", "layer": "A", "pos": [25.0, 25.0], "rot_deg": 0.0}])
+    c = dxf.crop(d, [2, -1, 8, 6])
+    assert c.segments.tolist() == [[[0.0, 1.0], [6.0, 1.0]]]  # x 2..8 of the first, shifted by the corner (2, -1)
+    assert [i["pos"] for i in c.inserts] == [[3.0, 6.0]]  # (5, 5) less the corner; (25, 25) is outside
+    assert c.size == (6.0, 7.0) and dxf.crop(d, [2, -1, 8, 6], rebase=False).inserts[0]["pos"] == [5.0, 5.0]
+    with pytest.raises(ValueError):
+        dxf.crop(d, [1, 1, 1, 5])
+    path = tmp_path / "project.yaml"
+    shutil.copy(ROOT / "examples" / "factory_layout" / "plan.dxf", tmp_path / "plan.dxf")
+    save_project(Project(name="c", elements=[{"id": "ground", "type": "ground"},
+                                             {"id": "plan", "type": "layout", "file": "plan.dxf", "walls": {"WALLS": 2.0}}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        whole = app._layouts["plan"]
+        prev = app.layout_preview("plan")
+        assert prev["crop"] is None and prev["count"] == len(whole.segments) and prev["bounds"][2] > 10
+        walls_before = app.scene["elements"]["plan"]["bodies"]
+        app.edit({"action": "update", "id": "plan", "changes": {"crop": [0, 0, 8, 6], "pose": {"pos": [1, 2, 0], "rpy_deg": [0, 0, 90]}}})
+        cut = app._layouts["plan"]
+        assert len(cut.segments) < len(whole.segments) and cut.size == (8.0, 6.0)
+        assert cut.segments.min() >= -1e-4 and cut.segments[:, :, 0].max() <= 8 + 1e-4 and cut.segments[:, :, 1].max() <= 6 + 1e-4
+        assert len(app.scene["elements"]["plan"]["bodies"]) <= len(walls_before)  # walls from the kept part only
+        assert app.layout_preview("plan")["count"] == len(whole.segments)  # the dialog still shows all of it
+        assert app.layout_preview("plan")["crop"] == [0, 0, 8, 6]
+        app.edit({"action": "update", "id": "plan", "changes": {"crop": None}})  # the whole drawing again
+        assert len(app._layouts["plan"].segments) == len(whole.segments) and app.error is None
+    finally:
+        app.close()
