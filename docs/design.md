@@ -409,10 +409,12 @@ own control panel is minimized. Everything else is the studio's own page (`studi
 - New elements get defaults that do not start inside the floor (a box rests on it). Ids stay unique (`box`, `box1`).
 - Save writes `project.yaml`; "save as" into another folder rewrites relative robot asset paths for the new folder.
   Open reads another file and clears the undo history; a file that does not read leaves the current project.
-- The panel's Project tab: file actions (undo, redo, save, save as, open; Ctrl+Z, Ctrl+Shift+Z, Ctrl+S), name and
-  simulator, an "Add" button matrix, the element list, a form for the selected element (pose, shape and size,
-  dynamic and mass, generator numbers with their defaults, colour, friction; a robot's asset and base), and the
-  active simulator's physics settings (MuJoCo: timestep, integrator, gravity; Isaac: dt, gravity magnitude).
+- The panel's Project tab: the project's own settings: file actions (undo, redo, save, save as, open; Ctrl+Z,
+  Ctrl+Shift+Z, Ctrl+S), name and simulator, the controller, the active simulator's physics settings (MuJoCo:
+  timestep, integrator, gravity; Isaac: dt, gravity magnitude), the display switches and the mass table (the old
+  Scene tab). The Designer tab holds adding robots (library), the element list grouped by kind and searchable, and a
+  form for the selected element (pose, "Move to a click", shape and size, dynamic and mass, generator numbers with
+  their defaults, a polygon belt's edges, colour, friction; a robot's asset and base).
 - Move handle: selecting an element (robot, prop, generated shape) shows a viser transform handle at its pose; while
   dragging, the element's parts follow it (drawing only); on release the pose goes into the project (one undo step)
   and the scene rebuilds. Hidden while the physics plays. A click on one step of the stairs selects the whole stairs.
@@ -772,7 +774,7 @@ convex shapes (built-in: FCL convex hull; MuJoCo: a mesh geom, its hull; Isaac: 
 demo's induction ends where its first side corner reaches the main belt's edge, and a triangle fills the rest flush
 along that edge; its branch starts with a wedge flush against the deck's open side: 90 s, 75 parcels, none lost.
 
-### 3.17 The Layout tab: sketch, place, snap, views
+### 3.17 The Designer tab: sketch, place, snap, views (formerly the Layout tab)
 
 Explicit modes (View, Sketch, Place); a tool is a click handler on viser's scene click (a ray met with the floor),
 `POST /api/tool`. Every point goes through one path, clicked or typed (`tool_input`: `x,y`, `@dx,dy`, `length<angle`,
@@ -790,7 +792,22 @@ a bare number: a radius, or a length along the last direction).
   its direction (the tangent on a curve), height and width.
 - Snaps, each switched on or off, grid size set: endpoints, block references and equipment ends (rank 0), centres and
   intersections (rank 0; crossings of the lines passing near the click and the sketch's true arcs), midpoints (rank
-  1), the nearest point on a line, the grid; else the free point. The radius grows with the distance to the camera.
+  1), the nearest point on a line, then tracking (`_track`): align (x or y within 0.6 radius of a feature point or the
+  last point, the nearest such point; both: their crossing; with polar: where the polar ray meets the alignment line;
+  the free coordinate on the grid) and polar (from the last point, a multiple of 15° when the pointer is within 0.6
+  radius of that ray; the length on the grid), each with guide lines; then the grid; else the free point. The radius
+  grows with the distance to the camera. Align and polar are off unless the panel asks (scripts keep plain snaps).
+- Hover (`POST /api/hover {u, v}`, `app.hover`): the panel listens to pointer moves in the 3D view (same origin) and
+  sends the position over the canvas, one request at a time; the server makes the ray from the camera of the browser
+  that moved last (viser: position, wxyz, fov, aspect; +z forward, +y down), snaps it like a click and draws the
+  marker (blue: a point, orange: tracking, grey: grid), the guide lines and a preview of the piece being drawn (a
+  line from the last point, the rectangle, the circle, the arc, a picked point's line or arc). Checked in a browser:
+  the hover ray and the click ray met the floor 1 cm apart (one pixel).
+- Pick (`mode: pick`, `target {sketch, kind, index, which}`): the next click (snapped) moves a line's start or end,
+  or an arc's centre, start or end (radius kept); then Select again with it selected. Move (`mode: move`, `target
+  {element}`): the next click moves the element there (height and turn kept), then the tool ends.
+- Height: a conveyor added by a tool whose ends or corners lie on another conveyor takes that one's height.
+- Leaving the Designer tab ends Sketch and Place (a tool swallows 3D clicks, so selecting in Explore would not work).
 - Views: every browser's camera framed on the scene (bodies and drawings): top (straight down, +y up on screen; the
   up direction is set first, setting it re-aims the camera), front (from -y), side (from +x), iso, fit (the same
   direction), focus (the same direction, framed on the selected sketch line or arc, else the selected element, else
@@ -801,7 +818,22 @@ a bare number: a radius, or a length along the last direction).
   and Place. Checked in a browser: an unlocked drag moved the camera 5.7 m, a locked one 0, a locked click placed.
 - Sketch manager: several sketches (layouts without a file); the active one (chosen, else the first) takes the
   tools; select a line or arc (list or Select tool: nearest within the snap radius; drawn orange, 6 px) to edit its
-  numbers or delete it; show or hide a sketch; DXF import lives here.
+  numbers, pick its points in 3D, or delete it; show or hide a sketch; DXF import lives here.
+- Polygon belts: an edges table (length, angle; carry along the edge either way, which sets `travel_deg`; a guide rail
+  on it, which sets `frame_edges`). Rails stand `frame` above the belt (from under the slab), as guides, where a
+  straight belt's side frame hangs from just above the belt down.
+
+### 3.18 Explore: equipment, relations
+
+- Type filter: All, Robots, Equipment (by category: conveyors, sources and chutes, sensors, shapes, layouts; grouped,
+  with live speed or beam state), Links, Joints. The robot bar holds robots only; clicking one also selects it.
+- `app.relations()` (in the state as `relations`), from the project so it holds in every simulator: `on`/`carries`
+  (a sensor's position or a source's centre on a conveyor's footprint), `feeds`/`fed_by` (a conveyor's exit points,
+  8 cm past its end, a curve's end along the tangent, a polygon belt's edges facing its travel without a rail, a
+  diverter's push side, a wheel sorter's sides, on another conveyor's footprint or in a chute), `triggered_by`/
+  `triggers` (a `trigger` param), `infeed`/`infeed_of`, `controller` (the controller file names the element).
+- The details card: an owner row (a link's or joint's robot; a robot's or equipment's project), the relations as
+  chips, a conveyor's motor (live in MuJoCo; otherwise its set speed and on/off, saved), "Edit in Designer".
 - From the sketch: `along` (a straight conveyor along a sketch line as drawn, else a drawing's straight run; a curved
   conveyor along a sketch arc, counter-clockwise as drawn), `shape` (a polygon belt filling the closed loop through
   the clicked line, followed turning as far left as possible at each corner, carrying along that line); reverse

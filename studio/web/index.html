@@ -52,11 +52,10 @@
     </div>
     <nav class="tabs">
       <button data-tab="explore" class="tab active">Explore</button>
-      <button data-tab="project" class="tab">Project <span id="tab-dirty" class="count"></span></button>
-      <button data-tab="layout" class="tab">Layout <span id="tab-mode" class="count"></span></button>
+      <button data-tab="designer" class="tab" title="robots, equipment and the layout: add, place, sketch, edit">Designer <span id="tab-mode" class="count"></span></button>
+      <button data-tab="project" class="tab" title="the project's settings: file, simulator, physics, controller, display">Project <span id="tab-dirty" class="count"></span></button>
       <button data-tab="checks" class="tab">Checks <span id="tab-issues" class="count"></span></button>
       <button data-tab="kin" class="tab">Kinematics</button>
-      <button data-tab="scene" class="tab">Scene</button>
     </nav>
     <div id="robot-bar" class="chips robot-bar" title="the robot the tabs show; or click a robot in the 3D view"></div>
 
@@ -66,11 +65,14 @@
         <div class="filter-row">
           <div id="type-seg" class="seg">
             <button data-type="all" class="active">All</button>
+            <button data-type="robot" title="robots only (their links and joints)">Robots</button>
+            <button data-type="equipment" title="conveyors, sources, chutes, sensors, shapes and layouts">Equipment</button>
             <button data-type="link">Links</button>
             <button data-type="joint">Joints</button>
           </div>
-          <input id="search" class="search" type="search" placeholder="Search links and joints…">
+          <input id="search" class="search" type="search" placeholder="Search…">
         </div>
+        <div id="eq-cats" class="chips hidden"></div>
       </div>
       <div id="tree" class="tree"></div>
       <div id="details" class="details"></div>
@@ -97,28 +99,29 @@
           <label>simulator</label><span id="proj-sim" class="seg small"><button data-sim="builtin" title="plain Python: kinematics, collision check, checks; no physics">Built-in</button><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
         </div>
       </div>
-      <div class="card">
-        <div class="card-title">Add <span class="hint">robots here; equipment, shapes, sketches and drawings in the Layout tab</span></div>
-        <div id="add-grid" class="add-grid"></div>
-        <div id="robot-library" class="lib-list hidden"></div>
-        <div id="add-robot-row" class="file-row hidden">
-          <input id="robot-asset" class="text" type="text" placeholder="or a file: URDF, xacro, MJCF, USD (relative to the project folder)" spellcheck="false" list="lib-ids">
-          <button id="robot-go" class="btn small primary">Add</button>
-          <button id="robot-cancel" class="btn small ghost">Cancel</button>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title">Elements <span class="hint">click to edit · select in the 3D view to move</span></div>
-        <div id="el-list" class="el-list"></div>
-      </div>
-      <div id="el-form" class="card"></div>
       <div id="controller-card" class="card"></div>
       <div id="physics-form" class="card"></div>
+      <div class="card">
+        <div class="card-title">Display</div>
+        <label class="switch"><input type="checkbox" data-flag="visual"><span></span>Visual geometry</label>
+        <label class="switch"><input type="checkbox" data-flag="collision"><span></span>Collision geometry</label>
+        <label class="switch"><input type="checkbox" data-flag="frames"><span></span>Link frames</label>
+        <label class="switch"><input type="checkbox" data-flag="joint_axes"><span></span>Joint axes (all joints: axis and positive direction)</label>
+        <label class="switch"><input type="checkbox" data-flag="ring"><span></span>Drag ring on the selected joint</label>
+        <label class="switch"><input type="checkbox" data-flag="check"><span></span>Collision check on joint moves</label>
+        <label class="switch"><input type="checkbox" data-flag="move"><span></span>Move handle on the selected element</label>
+        <div id="capability-note" class="hint"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Mass and warnings</div>
+        <div id="mass-table"></div>
+        <div id="warnings"></div>
+      </div>
     </section>
 
-    <section id="tab-layout" class="tabpane">
+    <section id="tab-designer" class="tabpane">
       <div class="card">
-        <div class="card-title">Mode <span class="hint">sketch and place in the 3D view; View is the normal selecting and moving</span></div>
+        <div class="card-title">Mode <span class="hint">View: select and edit · Sketch: draw the layout · Place: put equipment on it (both in the 3D view; they end when you leave this tab)</span></div>
         <div class="tool-row">
           <span id="lay-mode" class="seg"><button data-m="view" class="active">View</button><button data-m="sketch">✎ Sketch</button><button data-m="place">▦ Place</button></span>
           <span style="flex:1"></span>
@@ -180,7 +183,21 @@
           <button id="tool-stop" class="btn small" title="stop the tool (Esc)">■ Stop</button>
         </div>
         <div id="tool-status" class="hint" style="margin-top:4px"></div>
+        <div id="tool-hover" class="hint mono"></div>
       </div>
+      <div class="card" id="des-elements">
+        <div class="card-title">Robots and equipment <span class="hint">click one to edit it below · or click it in the 3D view</span></div>
+        <div id="add-grid" class="add-grid"></div>
+        <div id="robot-library" class="lib-list hidden"></div>
+        <div id="add-robot-row" class="file-row hidden">
+          <input id="robot-asset" class="text" type="text" placeholder="or a file: URDF, xacro, MJCF, USD (relative to the project folder)" spellcheck="false" list="lib-ids">
+          <button id="robot-go" class="btn small primary">Add</button>
+          <button id="robot-cancel" class="btn small ghost">Cancel</button>
+        </div>
+        <input id="el-search" class="search" type="search" placeholder="Search elements…" style="margin:6px 0;width:100%">
+        <div id="el-list" class="el-list"></div>
+      </div>
+      <div id="el-form" class="card"></div>
     </section>
     <section id="tab-checks" class="tabpane">
 
@@ -271,24 +288,6 @@
       </div>
     </section>
 
-    <section id="tab-scene" class="tabpane">
-      <div class="card">
-        <div class="card-title">Display</div>
-        <label class="switch"><input type="checkbox" data-flag="visual"><span></span>Visual geometry</label>
-        <label class="switch"><input type="checkbox" data-flag="collision"><span></span>Collision geometry</label>
-        <label class="switch"><input type="checkbox" data-flag="frames"><span></span>Link frames</label>
-        <label class="switch"><input type="checkbox" data-flag="joint_axes"><span></span>Joint axes (all joints: axis and positive direction)</label>
-        <label class="switch"><input type="checkbox" data-flag="ring"><span></span>Drag ring on the selected joint</label>
-        <label class="switch"><input type="checkbox" data-flag="check"><span></span>Collision check on joint moves</label>
-        <label class="switch"><input type="checkbox" data-flag="move"><span></span>Move handle on the selected element</label>
-        <div id="capability-note" class="hint"></div>
-      </div>
-      <div class="card">
-        <div class="card-title">Mass and warnings</div>
-        <div id="mass-table"></div>
-        <div id="warnings"></div>
-      </div>
-    </section>
   </aside>
   <div id="toasts"></div>
   <datalist id="lib-ids"></datalist>

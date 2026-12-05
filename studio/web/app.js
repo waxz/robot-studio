@@ -107,16 +107,27 @@ function renderHeader() {
 
 // ---------- explore: filters and tree ----------
 // ---------- the shared robot selector (Explore, Checks, Kinematics) ----------
-// S.robot: an element id, or "*" (all; not in Kinematics, which shows one robot). A click on a robot in the 3D view
-// selects it. Explore also lists props and generated shapes after the robots.
+// S.robot: a robot's id, or "*" (all; not in Kinematics, which shows one robot). A click on a robot in the 3D view
+// selects it. Explore lists the equipment (props, generated shapes, layouts) through its Equipment filter.
 function currentRobot() {
-  const els = (st() && st().elements) || [];
-  if (!S.robot || (S.robot !== "*" && !els.find((e) => e.id === S.robot))) {
-    const robots = els.filter((e) => e.type === "robot");
-    S.robot = els.length === 1 ? els[0].id : robots.length === 1 && els.length === robots.length ? robots[0].id : "*";
-  }
+  const robots = ((st() && st().elements) || []).filter((e) => e.type === "robot");
+  if (!S.robot || (S.robot !== "*" && !robots.find((e) => e.id === S.robot))) S.robot = robots.length === 1 ? robots[0].id : "*";
   return S.robot;
 }
+// the equipment's categories (the Explore filter, the Designer list)
+const EQ_CATS = [["conveyor", "Conveyors"], ["flow", "Sources and chutes"], ["sensor", "Sensors"], ["shape", "Shapes"], ["layout", "Layouts"]];
+const CONVEYOR_SET = new Set(["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"]);
+function categoryOf(id) {
+  const d = docEl(id) || {};
+  if (d.type === "robot") return "robot";
+  if (d.type === "layout") return "layout";
+  if (d.type === "generator") return CONVEYOR_SET.has(d.kind) ? "conveyor" : ["source", "chute"].includes(d.kind) ? "flow"
+    : ["ir_sensor", "laser_banner"].includes(d.kind) ? "sensor" : "shape";
+  return "shape";
+}
+const kindOf = (id) => { const d = docEl(id) || {}; return d.type === "prop" ? d.shape : d.type === "generator" ? d.kind : d.type || ""; };
+const glyphOf = (id) => { const d = docEl(id) || {}; const k = d.type === "layout" ? "layout" : d.type === "robot" ? "robot" : kindOf(id);
+  return (ADD.find((a) => a[0] === k) || [0, "■"])[1]; };
 
 function setRobot(id, quiet) {
   if (id === S.robot) return;
@@ -133,8 +144,8 @@ function setRobot(id, quiet) {
 
 function renderRobotBar() {
   const bar = $("#robot-bar");
-  const els = (st() && st().elements) || [];
-  const shown = ["explore", "checks", "kin"].includes(S.tab) && els.length;
+  const els = ((st() && st().elements) || []).filter((e) => e.type === "robot");
+  const shown = ["explore", "checks", "kin"].includes(S.tab) && els.length && !(S.tab === "explore" && S.type === "equipment");
   bar.classList.toggle("hidden", !shown);
   if (!shown) return;
   const cur = currentRobot();
@@ -144,31 +155,55 @@ function renderRobotBar() {
   const rep = st().report;
   const count = (id) => (rep ? rep.issues.filter((i) => issueElement(i) === id && i.severity !== "info").length : 0);
   const chip = (e) => h("span", { class: "chip robot " + (kinCur === e.id ? "active" : ""), title: rep && e.type === "robot" ? `${count(e.id)} errors and warnings in the checks` : e.type,
-    onclick: () => setRobot(e.id) }, e.type === "layout" ? `${e.id} · layout` : e.type === "robot" || e.dynamic ? (e.mass > 1e-6 ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · no mass`) : `${e.id} · static`,
+    onclick: () => { setRobot(e.id); if (S.tab === "explore") select(selRobot(e.id)); } }, e.type === "layout" ? `${e.id} · layout` : e.type === "robot" || e.dynamic ? (e.mass > 1e-6 ? `${e.id} · ${e.mass.toFixed(2)} kg` : `${e.id} · no mass`) : `${e.id} · static`,
     rep && count(e.id) ? h("span", { class: "count warn", style: "margin-left:4px" }, count(e.id)) : null);
   bar.replaceChildren(
     ...(!kin && els.length > 1 ? [h("span", { class: "chip " + (cur === "*" ? "active" : ""), onclick: () => setRobot("*") }, "All")] : []),
-    ...robots.map(chip),
-    ...(S.tab === "explore" && others.length ? [h("span", { class: "sep" }, "|"), ...others.map(chip)] : []));
+    ...robots.map(chip));
 }
 
 function renderFilters() {
   S.element = currentRobot();
   renderRobotBar();
   $$("#type-seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === S.type));
+  const box = $("#eq-cats"), eq = S.type === "equipment";
+  box.classList.toggle("hidden", !eq);
+  if (!eq) return;
+  const others = (st().elements || []).filter((e) => e.type !== "robot");
+  const n = (c) => others.filter((e) => categoryOf(e.id) === c).length;
+  box.replaceChildren(h("span", { class: "chip " + (!S.eqCat ? "active" : ""), onclick: () => { S.eqCat = null; renderAllExplore(); } }, `All ${others.length}`),
+    ...EQ_CATS.filter(([c]) => n(c)).map(([c, label]) => h("span", { class: "chip " + (S.eqCat === c ? "active" : ""), onclick: () => { S.eqCat = c; renderAllExplore(); } }, `${label} ${n(c)}`)));
+}
+
+function equipmentMeta(el) {
+  const k = kindOf(el.id).replace(/_/g, " ");
+  if (el.type === "layout") return `layout · ${(el.layout && el.layout.segments) || 0} lines · ${el.nbody} walls`;
+  const u = st().flow && st().flow.units && st().flow.units[el.id];
+  const live = u ? (u.speed !== undefined ? ` · ${Number(u.speed).toFixed(2)} m/s` : u.blocked !== undefined ? (u.blocked ? " · blocked" : " · clear") : u.count !== undefined ? ` · ${u.count} in` : "") : "";
+  return `${k}${el.dynamic ? " · dynamic" : ""}${live}`;
 }
 
 function treeRows() {
   const s = st(), rows = [];
   const iss = issuesByBody();
   const text = S.search.trim().toLowerCase();
-  const els = (s.elements || []).filter((e) => S.element === "*" || e.id === S.element);
-  for (const el of els) {
+  const showRobots = S.type !== "equipment", showEq = S.type === "all" || S.type === "equipment";
+  const robots = (s.elements || []).filter((e) => e.type === "robot" && (S.element === "*" || e.id === S.element));
+  const equipment = (s.elements || []).filter((e) => e.type !== "robot" && (!S.eqCat || S.type !== "equipment" || categoryOf(e.id) === S.eqCat)
+    && (!text || `${e.id} ${kindOf(e.id)}`.toLowerCase().includes(text)));
+  if (S.type === "equipment") {   // grouped by category
+    for (const [c, label] of EQ_CATS) {
+      const mine = equipment.filter((e) => categoryOf(e.id) === c);
+      if (!mine.length) continue;
+      rows.push({ kind: "group", name: label, meta: `${mine.length}` });
+      for (const el of mine) rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 1, shape: true, glyph: glyphOf(el.id), meta: equipmentMeta(el) });
+    }
+    return rows;
+  }
+  for (const el of showRobots ? robots : []) {
     const depth = depthMap(el);
-    if (!text && S.type === "all") rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 0, shape: el.type !== "robot",
-      meta: el.type === "robot" ? `${el.nbody} links · ${el.njoint} joints` : el.type === "layout" ? `${(el.layout && el.layout.segments) || 0} lines · ${el.nbody} walls`
-        : `${el.nbody} part${el.nbody === 1 ? "" : "s"}${el.dynamic ? " · dynamic" : ""}` });
-    if (el.type !== "robot") continue;   // a prop's parts are the element itself
+    if ((!text || el.id.toLowerCase().includes(text)) && (S.type === "all" || S.type === "robot")) rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 0,
+      meta: `${el.nbody} links · ${el.njoint} joints` });
     const hidden = new Set();
     for (const i of el.tree) {
       const b = body(i);
@@ -189,6 +224,10 @@ function treeRows() {
         body: i, meta: b.mass > 0.001 ? `${b.mass.toFixed(3)} kg` : "", issue: iss[i], mirror: s.mirror && s.mirror.frame === i });
     }
   }
+  if (showEq && equipment.length) {
+    if (rows.length) rows.push({ kind: "group", name: "Equipment", meta: `${equipment.length}` });
+    for (const el of equipment) rows.push({ kind: "robot", sel: selRobot(el.id), name: el.id, depth: 0, shape: true, glyph: glyphOf(el.id), meta: equipmentMeta(el) });
+  }
   return rows;
 }
 
@@ -200,7 +239,8 @@ function renderTree() {
     h("span", {}, h("a", { onclick: () => { S.collapsed.clear(); renderTree(); } }, "expand all"),
       h("a", { onclick: () => { for (const b of st().bodies) if (b.index && childrenOf(b.index).length) S.collapsed.add(b.index); for (const e of st().elements) S.collapsed.delete(e.root_body); renderTree(); } }, "collapse")));
   const els = rows.map((r) => {
-    const icon = r.shape ? "■" : r.kind === "robot" ? "◆" : r.kind === "joint" ? "⟳" : "▣";
+    if (r.kind === "group") return h("div", { class: "row group" }, h("span", { class: "name" }, r.name), h("span", { class: "meta" }, r.meta));
+    const icon = r.glyph || (r.shape ? "■" : r.kind === "robot" ? "◆" : r.kind === "joint" ? "⟳" : "▣");
     const row = h("div", { class: `row ${r.kind} ${sameSel(r.sel, sel) ? "selected" : ""}`, style: `padding-left:${10 + 14 * r.depth}px`,
       onclick: () => select(r.sel) },
       h("span", { class: "twisty", onclick: (ev) => { if (r.kind === "link" && r.twisty) { ev.stopPropagation(); S.collapsed.has(r.body) ? S.collapsed.delete(r.body) : S.collapsed.add(r.body); renderTree(); } } }, r.twisty || ""),
@@ -250,31 +290,70 @@ function renderDetails() {
   box.replaceChildren(...parts.filter((x) => x));
 }
 
+// ---- the details card's shared parts: the owner and relations, the jump to the Designer
+function switchTab(name) { const t = $$(".tab").find((x) => x.dataset.tab === name); if (t) t.click(); }
+function openInDesigner(eid) {
+  S.editId = eid;
+  switchTab("designer");
+  renderProject();
+  requestAnimationFrame(() => { const f = $("#el-form"); if (f) f.scrollIntoView({ block: "start", behavior: "smooth" }); });
+}
+const designerButton = (eid) => h("button", { class: "btn small", title: "edit its position and properties in the Designer tab", onclick: () => openInDesigner(eid) }, "✎ Edit in Designer");
+const ownerChip = () => h("span", { class: "chip", title: "the project (its settings: the Project tab)", onclick: () => switchTab("project") }, `project · ${st().project.name}`);
+function relationRows(eid) {   // how an element hangs together with the others (studio/app.py relations)
+  const r = (st().relations || {})[eid] || {};
+  const chips = (ids) => (ids || []).map((id) => (docEl(id) ? chipFor(selRobot(id)) : h("span", { class: "chip" }, id)));
+  return [["Placed on", chips(r.on)], ["Carries", chips(r.carries)], ["Fed by", chips(r.fed_by)], ["Feeds", chips(r.feeds)],
+    ["Triggered by", chips(r.triggered_by)], ["Triggers", chips(r.triggers)], ["Infeed", chips(r.infeed)], ["Infeed of", chips(r.infeed_of)],
+    ["Controller", (r.controller || []).map((f) => h("span", { class: "chip", title: "the controller (Project tab) names it: it reads or commands it", onclick: () => switchTab("project") }, f))]];
+}
+const poseText = (d) => `${vec(d.pose && d.pose.pos, 3)} m · yaw ${fmt(d.pose && d.pose.rpy_deg && d.pose.rpy_deg[2], 1)}°`;
+
 function robotDetails(eid) {
   const e = st().elements.find((x) => x.id === eid);
+  const d = docEl(eid) || {};
   const lk = e.looks || {};
   const rep = st().report && st().report.robots[eid];
   return [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "robot"), h("span", { class: "d-title" }, eid)),
-    h("div", { class: "d-actions" }, isolateButton()),
-    kv([["mass", `${fmt(e.mass)} kg (asset ${fmt(e.source_mass)} kg)`], ["links · joints", `${e.nbody} · ${e.njoint}`],
+    h("div", { class: "d-actions" }, isolateButton(), designerButton(eid)),
+    kv([["base", d.base === "fixed" ? "fixed to the world" : "floating (free to fall and move)"], ["pose", poseText(d)],
+      ["mass", `${fmt(e.mass)} kg (asset ${fmt(e.source_mass)} kg)`], ["links · joints", `${e.nbody} · ${e.njoint}`],
       ["nq · nv · actuators", `${e.nq} · ${e.nv} · ${e.nu}`],
       ["visual geoms", `${lk.visual || 0}: ${lk.textured || 0} textured, ${lk.colored || 0} coloured, ${lk.default || 0} grey`],
       ["asset", e.asset], ...(rep ? [["centre of mass", vec(rep.com) + " m"]] : [])]),
     h("div", { class: "h" }, "Structure"),
-    rel([["Root link", [chipFor(selLink(e.root_body))]], ["Joints", st().joints.filter((j) => j.element === eid).map((j) => chipFor(selJoint(eid, j.name)))]])];
+    rel([["Owner", [ownerChip()]], ["Root link", [chipFor(selLink(e.root_body))]], ["Joints", st().joints.filter((j) => j.element === eid).map((j) => chipFor(selJoint(eid, j.name)))],
+      ...relationRows(eid)])];
 }
 
+const MAIN_PARAMS = ["length", "width", "radius", "start_deg", "end_deg", "height", "levels", "rows", "columns", "interval", "mode", "capacity", "span", "mount"];
 function shapeDetails(eid) {     // a prop or a generated shape
   const e = st().elements.find((x) => x.id === eid);
   if (e.type === "layout") return layoutDetails(eid);
   const d = docEl(eid) || {};
   const what = d.type === "prop" ? d.shape : d.kind;
+  const p = d.type === "generator" ? { ...st().project.generator_defaults[d.kind], ...d.params } : {};
+  const main = MAIN_PARAMS.filter((k) => k in p).map((k) => `${k.replace("_deg", "").replace(/_/g, " ")} ${typeof p[k] === "number" ? +Number(p[k]).toFixed(3) : p[k]}${typeof p[k] === "number" ? (PARAM_UNITS[k] ?? PARAM_UNITS_MORE[k] ?? "") : ""}`).join(" · ");
   return [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, what || e.type), h("span", { class: "d-title" }, eid)),
-    h("div", { class: "d-actions" }, isolateButton(), h("button", { class: "btn small", onclick: () => { S.editId = eid; $$(".tab").find((t) => t.dataset.tab === "project").click(); } }, "✎ Edit")),
-    kv([["type", e.type === "prop" ? `prop · ${e.dynamic ? "dynamic, " + fmt(e.mass) + " kg" : "static"}` : `generated ${what.replace("_", " ")} · ${e.nbody} parts`],
-      ["position", vec(d.pose && d.pose.pos) + " m"], ["rotation", vec(d.pose && d.pose.rpy_deg, 1) + " °"], ["friction", fmt(d.friction, 2)]]),
-    d.type === "generator" && FLOW_KINDS.has(d.kind) ? flowBlock(eid, d) : null,
-    h("div", { class: "hint" }, "Drag the handle in the 3D view to move it, or edit it in the Project tab.")];
+    h("div", { class: "d-actions" }, isolateButton(), designerButton(eid)),
+    kv([["type", e.type === "prop" ? `prop · ${e.dynamic ? "dynamic, " + fmt(e.mass) + " kg" : "static"}` : `${categoryOf(eid)} · ${what.replace(/_/g, " ")} · ${e.nbody} parts`],
+      ["pose", poseText(d)], ...(main ? [["size", main]] : []), ["friction", fmt(d.friction, 2)]]),
+    h("div", { class: "h" }, "Structure"),
+    rel([["Owner", [ownerChip()]], ...relationRows(eid)]),
+    d.type === "generator" && FLOW_KINDS.has(d.kind) ? equipmentControls(eid, d) : null,
+    h("div", { class: "hint", style: "margin-top:6px" }, "Drag the handle in the 3D view to move it, or edit it in the Designer tab.")];
+}
+
+function equipmentControls(eid, d) {   // MuJoCo: live (motors, counts); otherwise the set speed, kept in the project
+  if ((st().flow_kinds || {})[eid]) return flowBlock(eid, d);
+  if (!BELTED.has(d.kind) && d.kind !== "wheel_sorter") return h("div", { class: "hint", style: "margin-top:8px" }, "It runs in MuJoCo: switch the project's simulator to MuJoCo (Project tab) and press Play.");
+  const p = { ...st().project.generator_defaults[d.kind], ...d.params };
+  return h("div", {}, h("div", { class: "h" }, "Motor"),
+    h("div", { class: "form" }, h("label", {}, "set speed m/s"), h("span", { class: "xyz" },
+      numInput(p.speed, (v) => update(eid, { params: { ...d.params, speed: v } }), { step: 0.1, title: "the speed it starts with (negative: reverse); saved in the project" }),
+      h("button", { class: "btn small", title: "stopped when the simulation starts", onclick: () => update(eid, { params: { ...d.params, speed: 0 } }) }, "■ Off"),
+      h("button", { class: "btn small", title: "running at 0.5 m/s when the simulation starts", onclick: () => update(eid, { params: { ...d.params, speed: Math.abs(p.speed) > 1e-6 ? p.speed : 0.5 } }) }, "▶ On"))),
+    h("div", { class: "hint" }, "Saved in the project. Run, stop and the live speed work while it runs in MuJoCo (Project tab: simulator)."));
 }
 
 function linkDetails(i) {
@@ -288,7 +367,7 @@ function linkDetails(i) {
     kv([["mass", `${fmt(b.mass, 4)} kg`], ["with children", `${fmt(b.subtree_mass, 4)} kg`], ["centre of mass", vec(b.com, 4) + " m"],
       ["inertia", vec(b.inertia, 5) + " kg·m²"], ["world position", vec(b.position, 3) + " m"]]),
     h("div", { class: "h" }, "Structure"),
-    rel([["Robot", [chipFor(selRobot(b.element))]], ["Joint", jointsOfBody(i).map((j) => chipFor(selJoint(j.element, j.name)))],
+    rel([["Owner", [chipFor(selRobot(b.element))]], ["Joint", jointsOfBody(i).map((j) => chipFor(selJoint(j.element, j.name)))],
       ["Parent", body(b.parent).element === b.element ? [chipFor(selLink(b.parent))] : []],
       ["Children", kids.map((k) => chipFor(selLink(k.index)))],
       ["Child joints", kids.flatMap((k) => jointsOfBody(k.index).map((j) => chipFor(selJoint(j.element, j.name))))]])];
@@ -354,7 +433,7 @@ function jointDetails(e, n) {
     dragModeRow(),
     kv([["type", j.type], ["axis", vec(j.axis, 3) + " (child link frame)"], ["limits", j.range ? `${fmtJ(j.range[0], j)} … ${fmtJ(j.range[1], j)}` : "none"]]),
     h("div", { class: "h" }, "Structure"),
-    rel([["Robot", [chipFor(selRobot(e))]], ["Parent link", body(parent).element === e ? [chipFor(selLink(parent))] : []], ["Child link", [chipFor(selLink(j.body))]]]),
+    rel([["Owner", [chipFor(selRobot(e))]], ["Parent link", body(parent).element === e ? [chipFor(selLink(parent))] : []], ["Child link", [chipFor(selLink(j.body))]]]),
     s.capabilities.collision ? null : h("div", { class: "alert info" }, "No collision check: " + (s.capabilities.note || ""))];
 }
 
@@ -730,7 +809,8 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   interval: "between two parcels (± jitter)", pool: "parcels out at once at most", mode: "delete: removed and counted; keep: they pile up, full at capacity",
   capacity: "full at this many parcels (keep)", span: "beam length, across the belt", beam_height: "above the floor",
   outline: "its corners, x,y in metres in its own frame (x,y x,y x,y ...): draw it with Click to place", travel_deg: "the direction it carries, in its frame (0 = +x)",
-  frame_edges: "edges with a side frame: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open" };
+  frame_edges: "edges with a guide rail: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open (set them in the edges table)" };
+const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" } };
 const PARAM_UNITS_MORE = { radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
@@ -791,17 +871,26 @@ function renderProject() {
     ...(p.doc.elements.some((e) => e.type === "ground") ? [] : [h("button", { class: "add-btn", onclick: () => edit({ action: "add", kind: "ground" }) }, h("span", { class: "glyph" }, "▁"), "Ground")]));
 
   const target = editTarget();
-  $("#el-list").replaceChildren(...p.doc.elements.map((e) => {
+  const q = (S.elSearch || "").trim().toLowerCase();
+  const listed = p.doc.elements.filter((e) => !q || `${e.id} ${e.type} ${e.kind || e.shape || ""}`.toLowerCase().includes(q));
+  const groups = [["robot", "Robots"], ...EQ_CATS, ["ground", "Ground"]];
+  const catOf = (e) => (e.type === "ground" ? "ground" : categoryOf(e.id));
+  $("#el-list").replaceChildren(...groups.flatMap(([c, label]) => {
+    const mine = listed.filter((e) => catOf(e) === c);
+    return mine.length ? [h("div", { class: "el-group" }, `${label} · ${mine.length}`), ...mine.map(elRow)] : [];
+  }));
+  function elRow(e) {
     const icon = e.type === "robot" ? "◆" : e.type === "ground" ? "▁" : e.type === "layout" ? "▦" : e.type === "generator" ? (ADD.find((a) => a[0] === e.kind) || [0, "▣"])[1] : ADD.find((a) => a[0] === e.shape)[1];
     const what = e.type === "prop" ? e.shape : e.type === "generator" ? e.kind : e.type === "robot" ? e.asset.split("/").pop() : e.type === "layout" ? (e.file ? e.file.split("/").pop() : `sketch · ${e.lines.length} lines`) : "plane";
     const sc = s.elements && s.elements.find((x) => x.id === e.id);
-    return h("div", { class: "el-row " + (e.id === target ? "selected" : ""), onclick: () => { S.editId = e.id; if (e.type !== "ground" && s.bodies) select(selRobot(e.id)); renderProject(); } },
+    return h("div", { class: "el-row " + (e.id === target ? "selected" : ""), "data-id": e.id, onclick: () => { S.editId = e.id; if (e.type !== "ground" && s.bodies) select(selRobot(e.id)); renderProject(); } },
       h("span", { class: "icon" }, icon),
       e.color && e.type !== "layout" ? h("span", { class: "swatch", style: `background:${hex(e.color)}` }) : null,
       h("span", { class: "name" }, e.id), h("span", { class: "hint" }, what),
       e.dynamic ? h("span", { class: "tag dyn" }, "dynamic") : null,
+      e.type === "robot" ? h("span", { class: "tag" }, e.base) : null,
       h("span", { class: "meta" }, sc && sc.mass ? `${sc.mass.toFixed(2)} kg` : ""));
-  }));
+  }
   renderElementForm(target);
   renderPhysicsForm();
   renderController();
@@ -836,7 +925,7 @@ function renderElementForm(id) {
       const v = e.params[k] ?? d, int = INTEGER_PARAMS.has(k);
       const step = int || k === "side" ? 1 : k === "stroke" || k === "platform" ? 0.1 : k.endsWith("_deg") ? 5 : 0.05;
       const lo = SIGNED_PARAMS.has(k) ? undefined : 0;
-      const label = h("span", { title: PARAM_HELP[k] || "" }, `${k.replace("_deg", "").replace(/_/g, " ")} ${PARAM_UNITS[k] ?? PARAM_UNITS_MORE[k] ?? ""}`);
+      const label = h("span", { title: (PARAM_HELP_KIND[e.kind] || {})[k] || PARAM_HELP[k] || "" }, `${k === "frame" && e.kind === "polygon_belt" ? "rail" : k.replace("_deg", "").replace(/_/g, " ")} ${PARAM_UNITS[k] ?? PARAM_UNITS_MORE[k] ?? ""}`);
       const setP = (x) => update(e.id, { params: { ...e.params, [k]: x } });
       const input = typeof d === "string"
         ? (choices[k] ? seg(choices[k].map((c) => [c, c]), v, setP)
@@ -847,6 +936,7 @@ function renderElementForm(id) {
         e.params[k] !== undefined ? h("a", { class: "hint", style: "cursor:pointer", title: `default ${d}`, onclick: () => { const q = { ...e.params }; delete q[k]; update(e.id, { params: q }); } }, "default") : null));
     }
   }
+  if (e.type === "generator" && e.kind === "polygon_belt") row(h("span", { title: "edge i runs from corner i to corner i + 1 (the outline's order)" }, "edges"), polygonEdges(e));
   if (e.type === "prop" || e.type === "generator") {
     row("colour", h("input", { type: "color", value: hex(e.color), onchange: (ev) => update(e.id, { color: unhex(ev.target.value) }) }));
     row("friction", numInput(e.friction, (v) => update(e.id, { friction: v }), { step: 0.05, min: 0 }));
@@ -855,7 +945,9 @@ function renderElementForm(id) {
   if (e.type === "robot") {
     row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", list: "lib-ids", title: "lib://NAME (the robot library) or a file path",
       onfocus: loadLibraryIds, onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
-    row("base", seg([["floating", "floating"], ["fixed", "fixed"]], e.base, (v) => update(e.id, { base: v })));
+    row(h("span", { title: "fixed: bolted to the world (an arm on a table); floating: a free body that falls, stands and walks (a legged robot)" }, "base"),
+      h("span", { class: "xyz" }, seg([["fixed", "fixed"], ["floating", "floating"]], e.base, (v) => update(e.id, { base: v })),
+        h("i", { class: "hint" }, e.base === "fixed" ? "bolted to the world" : "free: falls and moves under physics")));
     const argText = Object.entries(e.xacro_args || {}).map(([k, v]) => `${k}:=${v}`).join(" ");
     if (/\.xacro$/i.test(e.asset) || argText)
       row("xacro args", h("input", { class: "text", type: "text", value: argText, placeholder: "name:=value …", spellcheck: "false",
@@ -872,7 +964,8 @@ function renderElementForm(id) {
     row("initial joints", h("span", { class: "hint" }, n ? `${n} set in the file` : "from the model"));
   }
   const actions = h("div", { class: "form-actions" },
-    e.type !== "ground" && st().bodies ? h("button", { class: "btn small", onclick: () => { select(selRobot(e.id)); $$(".tab").find((t) => t.dataset.tab === "explore").click(); } }, "Show in explorer") : null,
+    e.type !== "ground" && st().bodies ? h("button", { class: "btn small", onclick: () => { select(selRobot(e.id)); switchTab("explore"); } }, "Show in explorer") : null,
+    e.pose && e.type !== "layout" ? h("button", { class: "btn small", title: "click in the 3D view where it goes (snaps like the place tools); its height and turn stay", onclick: () => moveByClick(e.id) }, "⌖ Move to a click") : null,
     h("span", { style: "flex:1" }),
     e.type !== "ground" ? h("button", { class: "btn small", onclick: () => edit({ action: "duplicate", id: e.id }) }, "⧉ Duplicate") : null,
     h("button", { class: "btn small danger", onclick: () => { S.editId = null; edit({ action: "remove", id: e.id }); } }, "✕ Remove"));
@@ -883,6 +976,32 @@ function renderElementForm(id) {
     e.pose && st().display && st().display.move ? h("div", { class: "hint", style: "margin-top:6px" }, "Drag the handle in the 3D view to move it; the pose is written when you let go.") : null);
 }
 const SHAPE_OPTS = [["box", "box"], ["sphere", "sphere"], ["cylinder", "cylinder"], ["capsule", "capsule"]];
+
+function parseOutline(text) {
+  return String(text || "").replace(/;/g, " ").trim().split(/\s+/).map((t) => t.split(",").map(Number)).filter((v) => v.length === 2 && v.every(Number.isFinite));
+}
+function polygonEdges(e) {     // per edge: carry along it (either way), a guide rail on it
+  const p = { ...st().project.generator_defaults[e.kind], ...e.params };
+  const pts = parseOutline(p.outline);
+  const rails = new Set(String(p.frame_edges || "").split(/[,;\s]+/).filter((x) => x !== "").map((x) => ((Number(x) % pts.length) + pts.length) % pts.length));
+  const travel = ((Number(p.travel_deg) % 360) + 360) % 360;
+  const setP = (q) => update(e.id, { params: { ...e.params, ...q } });
+  const rows = pts.map((a, i) => {
+    const b = pts[(i + 1) % pts.length];
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const along = (deg) => Math.abs(((travel - ((deg % 360) + 360) % 360 + 540) % 360) - 180) < 0.5;
+    const fwd = along(ang), back = along(ang + 180);
+    return h("tr", {},
+      h("td", { class: "mono" }, i), h("td", { class: "mono r" }, `${len.toFixed(2)} m`), h("td", { class: "mono r" }, `${ang.toFixed(0)}°`),
+      h("td", {}, h("span", { class: "seg small" },
+        h("button", { class: fwd ? "active" : "", title: `carry along edge ${i}: corner ${i} → ${(i + 1) % pts.length}`, onclick: () => setP({ travel_deg: +ang.toFixed(3) }) }, "→"),
+        h("button", { class: back ? "active" : "", title: `carry along edge ${i} the other way`, onclick: () => setP({ travel_deg: +(((ang + 180 + 180) % 360) - 180).toFixed(3) }) }, "←"))),
+      h("td", {}, h("label", { class: "chk", title: "a guide rail on this edge (frame m high above the belt)" }, h("input", { type: "checkbox", checked: rails.has(i),
+        onchange: (ev) => { const r = new Set(rails); ev.target.checked ? r.add(i) : r.delete(i); setP({ frame_edges: [...r].sort((x, y) => x - y).join(",") }); } }), " rail")));
+  });
+  return h("div", {}, h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "edge"), h("th", { class: "r" }, "length"), h("th", { class: "r" }, "angle"), h("th", {}, "carries"), h("th", {}, "rail"))),
+    h("tbody", {}, ...rows)), h("div", { class: "hint" }, `travel ${travel.toFixed(0)}° in its frame: along an edge (→ ←), or type travel_deg above · rails: the edges parcels must not leave by`));
+}
 
 function renderPhysicsForm() {
   const d = doc(), sim = d.simulator, ph = d.physics[sim];
@@ -1018,7 +1137,11 @@ const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 const PLACEABLE = ["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator",
   "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "stairs", "ramp"];
 S.placeFrom = "clicks";
-const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"], ["grid", "grid"]];
+const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"],
+  ["align", "align (tracking)"], ["polar", "polar 15°"], ["grid", "grid"]];
+const SNAP_HELP = { align: "x or y lined up with a point of the layout, the sketch, the equipment or the last point: an orange guide line shows it",
+  polar: "from the last point at a multiple of 15° (the length on the grid)", nearest: "the nearest point on a line of the drawing or the sketch",
+  grid: "the grid's points (the size after it)" };
 S.layoutMode = "view";
 S.snaps = new Set(SNAP_NAMES.map(([k]) => k));
 S.grid = 0.05;
@@ -1036,6 +1159,8 @@ async function placeTool(kind) {
   await toolApi({ mode, kind, yaw: Number($("#place-yaw").value) || 0, reverse: $("#place-reverse").checked, snaps: [...S.snaps], grid: S.grid });
 }
 async function sketchTool(t) { S.sketchTool = t; await toolApi({ mode: t, snaps: [...S.snaps], grid: S.grid }); }
+async function moveByClick(eid) { applyLock(); await toolApi({ mode: "move", target: { element: eid }, snaps: [...S.snaps], grid: S.grid }); renderLayoutTab(); }
+async function pickPoint(target) { await toolApi({ mode: "pick", target, snaps: [...S.snaps], grid: S.grid }); }
 async function stopTool() { await api("/api/tool", {}); st().tool = null; renderToolStatus(); }
 // lock: no rotating in the 3D view (left-button drags are swallowed before the camera controls see them; clicks,
 // right-button panning and the wheel still work). The view is this page's own origin (/viser/), so it can be reached.
@@ -1046,8 +1171,33 @@ function applyLock() {
     const swallow = (e) => { if (S.viewLock && (e.buttons & 1)) e.stopImmediatePropagation(); };
     w.addEventListener("pointermove", swallow, true);
     w.addEventListener("mousemove", swallow, true);
+    w.addEventListener("pointermove", (e) => hoverAt(w, e), { passive: true });
   }
   $("#lay-lock").checked = !!S.viewLock;
+}
+// CAD's live snap: while a tool is on, where the pointer would land (snapped, with its guide lines) is drawn in the
+// 3D view as it moves. One request at a time; the latest position wins.
+function hoverAt(w, e) {
+  if (!st() || !st().tool || (e.buttons & 1)) return;
+  const canvas = [...w.document.querySelectorAll("canvas")].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+  if (!canvas) return;
+  const r = canvas.getBoundingClientRect();
+  const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return;
+  S.hoverNext = { u, v };
+  if (S.hoverBusy) return;
+  const go = async () => {
+    const q = S.hoverNext; S.hoverNext = null;
+    if (!q) { S.hoverBusy = false; return; }
+    S.hoverBusy = true;
+    try {
+      const r2 = await fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(q) }).then((x) => x.json());
+      const hit = r2 && r2.hit, box = $("#tool-hover");
+      if (box) box.textContent = hit ? `↳ ${hit.point[0].toFixed(3)}, ${hit.point[1].toFixed(3)} m · ${hit.snap}` : "";
+    } catch (_) { /* the next move tries again */ }
+    go();
+  };
+  go();
 }
 async function setLayoutMode(m) {
   S.layoutMode = m;
@@ -1068,14 +1218,16 @@ function renderLayoutTab() {
   $$("#place-from button").forEach((b) => b.classList.toggle("active", b.dataset.f === S.placeFrom));
   renderSketchManager();
   $("#lay-place").classList.toggle("hidden", m !== "place");
-  $("#lay-snap").classList.toggle("hidden", m === "view");
-  $("#lay-command").classList.toggle("hidden", m === "view");
+  $("#lay-snap").classList.toggle("hidden", m === "view" && !t);
+  $("#lay-command").classList.toggle("hidden", m === "view" && !t);
+  $("#des-elements").classList.toggle("hidden", m === "sketch");
+  $("#el-form").classList.toggle("hidden", m === "sketch");
   $$("#lay-sketch-tools button").forEach((b) => b.classList.toggle("on", !!t && t.mode === b.dataset.t));
   $("#lay-place-grid").replaceChildren(...PLACEABLE.map((k) => {
     const a = ADD.find((x) => x[0] === k) || [k, "▣", k];
     return h("button", { class: "add-btn " + (t && t.kind === k ? "on" : ""), title: `place a ${k.replace("_", " ")} by clicking`, onclick: () => placeTool(k) }, h("span", { class: "glyph" }, a[1]), a[2].replace("…", ""));
   }));
-  $("#lay-snaps").replaceChildren(...SNAP_NAMES.map(([k, label]) => h("label", { class: "chk" },
+  $("#lay-snaps").replaceChildren(...SNAP_NAMES.map(([k, label]) => h("label", { class: "chk", title: SNAP_HELP[k] || "" },
     h("input", { type: "checkbox", checked: S.snaps.has(k), onchange: (ev) => { ev.target.checked ? S.snaps.add(k) : S.snaps.delete(k); toolApi({ snaps: [...S.snaps] }); } }), " ", label)),
     h("span", { class: "hint" }, "grid m"), numInput(S.grid, (v) => { S.grid = v; toolApi({ grid: v }); }, { step: 0.01, min: 0.001 }));
   const sk = doc() && doc().elements.find((e) => e.type === "layout" && !e.file);
@@ -1120,6 +1272,11 @@ function renderSketchManager() {
       h("span", { class: "hint" }, `${kind === "line" ? "╱" : "◠"} ${k}`),
       on ? h("span", { class: "xyz" }, ...labels.flatMap((l, j) => [h("span", { class: "ax" }, l),
         numInput(Number(vals[j]).toFixed(3), (v) => { const nv = [...vals]; nv[j] = v; setItem(kind, k, nv); }, { step: j > 2 ? 5 : 0.05 })]),
+        h("span", { class: "picks" }, h("span", { class: "hint" }, "pick in 3D:"), ...(kind === "line" ? [["start", 0], ["end", 1]] : [["centre", "center"], ["start", "start"], ["end", "end"]]).map(([label, which]) => {
+          const t = st().tool, busy = t && t.mode === "pick" && t.target && t.target.index === k && t.target.kind === kind && t.target.which === which;
+          return h("button", { class: "btn small " + (busy ? "on" : ""), title: `click in the 3D view where its ${label} goes: it snaps to the grid and the layout's points (endpoints, centres, alignment)`,
+            onclick: (ev) => { ev.stopPropagation(); pickPoint({ sketch: sk.id, kind, index: k, which }); } }, `⌖ ${label}`);
+        })),
         h("button", { class: "btn small ghost", title: "delete it", onclick: (ev) => { ev.stopPropagation(); remove(kind, k); } }, "✕"))
         : h("span", { class: "mono" }, vals.map((v) => Number(v).toFixed(2)).join(", ")),
       h("span", { class: "hint" }, info));
@@ -1138,7 +1295,9 @@ function renderToolStatus() {
   document.body.classList.toggle("tool-on", !!t);
   $$("#lay-sketch-tools button").forEach((b) => b.classList.toggle("on", !!t && t.mode === b.dataset.t));
   $$("#lay-place-grid .add-btn").forEach((b, k) => b.classList.toggle("on", !!t && t.kind === PLACEABLE[k]));
-  if (!t) { box.textContent = S.layoutMode === "place" ? "pick what to place" : S.layoutMode === "sketch" ? "pick a tool" : ""; return; }
+  $("#lay-snap").classList.toggle("hidden", S.layoutMode === "view" && !t);
+  $("#lay-command").classList.toggle("hidden", S.layoutMode === "view" && !t);
+  if (!t) { $("#tool-hover").textContent = ""; box.textContent = S.layoutMode === "place" ? "pick what to place" : S.layoutMode === "sketch" ? "pick a tool" : ""; return; }
   const last = t.last ? ` · last: ${t.last.point.map((v) => v.toFixed(3)).join(", ")} m (${t.last.snap})` : "";
   box.replaceChildren(h("b", {}, t.message), last, t.note ? h("div", {}, t.note) : null);
 }
@@ -1218,11 +1377,11 @@ function layoutDetails(eid) {
   if (!S.placeWhat || !placeable.some((x) => x.id === S.placeWhat)) S.placeWhat = (placeable.find((x) => x.type === "robot") || placeable[0] || {}).id;
   if (S.placeRotate === undefined) S.placeRotate = true;
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "layout"), h("span", { class: "d-title" }, eid)),
-    h("div", { class: "d-actions" }, h("button", { class: "btn small", onclick: () => { S.editId = eid; $$(".tab").find((t) => t.dataset.tab === "project").click(); } }, "✎ Layers and units"))];
+    h("div", { class: "d-actions" }, h("button", { class: "btn small", onclick: () => openInDesigner(eid) }, "✎ Layers and units (Designer)"))];
   if (info.error) return [...out, h("div", { class: "msg error" }, info.error)];
   out.push(kv([["drawing", d.file || "sketch (drawn here)"], ["units", info.units], ["size", `${info.size[0].toFixed(2)} × ${info.size[1].toFixed(2)} m`],
     ["lines", `${info.segments} pieces on ${info.layers.filter((l) => !l.hidden).length} of ${info.layers.length} layers`],
-    ["walls", Object.keys(d.walls || {}).length ? `${e.nbody} boxes from ${Object.entries(d.walls).map(([k, v]) => `${k} ${v} m`).join(", ")}` : "none (give a layer a height in the Project tab)"],
+    ["walls", Object.keys(d.walls || {}).length ? `${e.nbody} boxes from ${Object.entries(d.walls).map(([k, v]) => `${k} ${v} m`).join(", ")}` : "none (give a layer a height in the Designer tab)"],
     ["position", vec(d.pose && d.pose.pos) + " m"], ["rotation", vec(d.pose && d.pose.rpy_deg, 1) + " °"]]));
   out.push(...info.warnings.map((w) => h("div", { class: "msg warn" }, w)));
   out.push(h("div", { class: "h" }, "Place on a block"),
@@ -1803,7 +1962,7 @@ function onEvent(ev) {
       const sel = ev.selection;      // the explorer's element filter follows the selection
       const eid = !sel ? null : sel.kind === "link" ? (body(sel.body) || {}).element : sel.element;
       // the robot selector follows (a click on a robot in the 3D view picks it); Explore's "All" stays all
-      if (eid && eid !== S.robot && !(S.robot === "*" && S.tab === "explore") && (s.elements || []).some((x) => x.id === eid)) setRobot(eid);
+      if (eid && eid !== S.robot && !(S.robot === "*" && S.tab === "explore") && (s.elements || []).some((x) => x.id === eid && x.type === "robot")) setRobot(eid);
       renderTree(); renderDetails(); renderProject(); break;
     }
     case "joints":
@@ -1851,12 +2010,15 @@ function wire() {
   $$(".tab").forEach((t) => t.addEventListener("click", () => {
     $$(".tab").forEach((x) => x.classList.toggle("active", x === t));
     $$(".tabpane").forEach((p) => p.classList.toggle("active", p.id === "tab-" + t.dataset.tab));
+    const left = S.tab;
     S.tab = t.dataset.tab;
+    if (left === "designer" && S.tab !== "designer" && (S.layoutMode !== "view" || (st() && st().tool))) setLayoutMode("view");   // no sketch or place tool outside the Designer
     if (S.tab === "checks") resizeCharts();
     renderRobotBar();
     if (S.tab === "kin") kinRefresh();
   }));
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
+  $("#el-search").addEventListener("input", (e) => { S.elSearch = e.target.value; renderProject(); });
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderTree(); });
   $("#btn-reset").addEventListener("click", () => api("/api/reset", {}));
   $("#btn-reload").addEventListener("click", async (e) => { e.target.disabled = true; await api("/api/reload", {}); e.target.disabled = false; });

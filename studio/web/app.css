@@ -71,7 +71,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); }
 .count.warn { background: var(--warn); } .count.err { background: var(--err); }
 .tabpane { display: none; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
 .tabpane.active { display: flex; }
-#tab-checks.active, #tab-scene.active, #tab-project.active, #tab-kin.active { overflow-y: auto; padding: 10px 12px; display: block; }
+#tab-checks.active, #tab-designer.active, #tab-project.active, #tab-kin.active { overflow-y: auto; padding: 10px 12px; display: block; }
 
 /* explorer */
 .filters { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
@@ -333,3 +333,11 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .ent-row:hover { background: #f6f7f9; }
 .ent-row.on { background: #fff4ea; cursor: default; }
 .ent-row .xyz input { width: 64px; }
+/* explorer: equipment groups; designer: grouped element list, point picks */
+.row.group { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #f3f5f8; cursor: default; padding-left: 10px; }
+.row.group .meta { margin-left: auto; }
+#eq-cats { flex-wrap: wrap; gap: 4px; }
+.el-list { max-height: 320px; }
+.el-group { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #f3f5f8; padding: 3px 8px; border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+.ent-row .picks { display: inline-flex; gap: 3px; align-items: center; margin-left: 6px; flex-wrap: wrap; }
+.form .seg { flex-wrap: wrap; }

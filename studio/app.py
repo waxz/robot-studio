@@ -21,7 +21,7 @@ import viser
 from studio.config import AppConfig
 from studio.editing import apply_edit, quat_to_rpy_deg
 from studio.project import Project, load_project, save_project, worker_payload
-from studio.workers.shapes import GENERATOR_CHOICES, GENERATOR_DEFAULTS, rpy_quat
+from studio.workers.shapes import CONVEYOR_KINDS, GENERATOR_CHOICES, GENERATOR_DEFAULTS, rpy_quat
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
@@ -66,6 +66,24 @@ def _point_in_polygon(p, poly) -> bool:
         if (y1 > p[1]) != (y2 > p[1]) and p[0] < (x2 - x1) * (p[1] - y1) / (y2 - y1) + x1:
             inside = not inside
     return inside
+
+
+def _poly_dist(p, poly) -> float:
+    """Distance from a point to a polygon's edges."""
+    a = np.asarray(poly, float)
+    b = np.roll(a, -1, axis=0)
+    ab = b - a
+    u = np.clip(np.einsum("ij,ij->i", p - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0, 1)
+    return float(np.min(np.linalg.norm(a + ab * u[:, None] - p, axis=1)))
+
+
+def _rect(p: dict, chute: bool = False) -> list:
+    """A length x width element's outline in its frame (x 0..length; a chute's slide reaches back to -slide)."""
+    x0 = -float(p.get("slide") or 0.0) if chute else 0.0
+    L, W = float(p["length"]), float(p["width"])
+    return [[x0, -W / 2], [L, -W / 2], [L, W / 2], [x0, W / 2]]
+
+
 CONTACT = (220, 38, 38)
 
 
@@ -596,9 +614,13 @@ class StudioApp:
                 pass
 
     def _floor_extent(self) -> tuple[float, float, float, float]:
-        """x0, y0, x1, y1 the ground grid covers: 20 x 20 m, or more to hold the layouts."""
+        """x0, y0, x1, y1 the ground grid covers: 20 x 20 m, or more to hold the layouts and the equipment."""
         lo, hi = np.array([-10.0, -10.0]), np.array([10.0, 10.0])
         for el in self.project.elements:
+            pose = getattr(el, "pose", None)
+            if pose is not None and el.type != "layout":  # an element with some room around it
+                xy = np.asarray(pose.pos[:2], float)
+                lo, hi = np.minimum(lo, xy - 5), np.maximum(hi, xy + 5)
             d = self._layouts.get(el.id) if el.type == "layout" else None
             if d is None or isinstance(d, Exception) or not len(d.segments):
                 continue
@@ -643,10 +665,13 @@ class StudioApp:
     SENSORS = ("ir_sensor", "laser_banner")
     SKETCH_MODES = ("select", "line", "rect", "circle", "arc", "trim", "extend", "erase")
     PLACE_MODES = ("place", "conveyor", "curve", "along", "polygon", "shape")
-    SNAPS = ("endpoint", "midpoint", "center", "intersection", "nearest", "grid")
+    # align: x or y lined up with a point of the drawing (CAD object tracking); polar: from the last point at a
+    # multiple of 15°. The panel switches them on; without settings (scripts, tests) the plain point snaps apply
+    SNAPS = ("endpoint", "midpoint", "center", "intersection", "nearest", "align", "polar", "grid")
+    DEFAULT_SNAPS = ("endpoint", "midpoint", "center", "intersection", "nearest", "grid")
 
     def start_tool(self, mode: str, kind: str | None = None, yaw: float = 0.0, reverse: bool = False,
-                   snaps: list[str] | None = None, grid: float | None = None) -> dict:
+                   snaps: list[str] | None = None, grid: float | None = None, target: dict | None = None) -> dict:
         """Sketch (line: a chain of lines, rect, circle: centre and radius, arc: centre, start, end; trim, extend,
         erase), place (one click; conveyor: start and end, the next starts at its end; curve: centre, start, end;
         along: a conveyor along the drawing line clicked; polygon: a polygon belt's corners), or point. Clicks snap
@@ -655,26 +680,32 @@ class StudioApp:
             mode = "line"
         if mode == "line" and kind:  # the conveyor tool's old name
             mode = "conveyor"
-        if mode not in (*self.SKETCH_MODES, *self.PLACE_MODES, "point"):
+        if mode not in (*self.SKETCH_MODES, *self.PLACE_MODES, "point", "pick", "move"):
             raise ValueError(f"unknown tool '{mode}'")
+        if mode == "move" and not any(e.id == (target or {}).get("element") and getattr(e, "pose", None) is not None
+                                      for e in self.project.elements):
+            raise ValueError("move: which element")
+        if mode == "pick" and not (target and target.get("sketch") and target.get("kind") in ("line", "arc")):
+            raise ValueError("pick: which point of which line or arc")
         if mode in self.PLACE_MODES and not kind:
             raise ValueError("pick what to place")
         if self.tool is None:
             self.server.scene.on_click()(self._tool_click)
-        settings = getattr(self, "_snap_settings", {"snaps": list(self.SNAPS), "grid": 0.05})
+        settings = getattr(self, "_snap_settings", {"snaps": list(self.DEFAULT_SNAPS), "grid": 0.05})
         if snaps is not None:
             settings["snaps"] = [s for s in snaps if s in self.SNAPS]
         if grid is not None:
             settings["grid"] = max(0.001, float(grid))
         self._snap_settings = settings
         self.tool = {"mode": mode, "kind": kind, "yaw": float(yaw), "reverse": bool(reverse), "points": [],
-                     "last": None, "message": self._tool_hint(mode, kind, 0), **settings}
+                     "last": None, "message": self._tool_hint(mode, kind, 0), "target": target, **settings}
+        self._hover = None
         self._draw_tool()
         self.emit("tool", tool=self.tool)
         return self.tool
 
     def set_snaps(self, snaps: list[str] | None = None, grid: float | None = None) -> dict:
-        settings = getattr(self, "_snap_settings", {"snaps": list(self.SNAPS), "grid": 0.05})
+        settings = getattr(self, "_snap_settings", {"snaps": list(self.DEFAULT_SNAPS), "grid": 0.05})
         if snaps is not None:
             settings["snaps"] = [s for s in snaps if s in self.SNAPS]
         if grid is not None:
@@ -689,6 +720,7 @@ class StudioApp:
         if self.tool is not None:
             self.server.scene.remove_click_callback(self._tool_click)
         self.tool = None
+        self._hover = None
         self._draw_tool()
         self.emit("tool", tool=None)
 
@@ -710,6 +742,8 @@ class StudioApp:
             "extend": ["extend: click near the end of a line: it grows to the first line or arc ahead"],
             "erase": ["erase: click a line or arc of the sketch"],
             "point": ["click a point: its coordinates and what it snapped to"],
+            "pick": ["pick: click where the point goes (it snaps like the other tools)"],
+            "move": ["move: click where it goes (it snaps; its height and turn stay) · Esc cancels"],
         }.get(mode, [f"{what}: where it goes"])
         text = hints[min(n, len(hints) - 1)]
         if mode == "polygon" and n >= 3:
@@ -844,7 +878,7 @@ class StudioApp:
         """The point p snapped: endpoints, block references, equipment ends, centres, intersections (all rank 0),
         midpoints, then the nearest point on a line, then the grid; each only if enabled."""
         p = np.asarray(p, float)
-        settings = getattr(self, "_snap_settings", {"snaps": list(self.SNAPS), "grid": 0.05})
+        settings = getattr(self, "_snap_settings", {"snaps": list(self.DEFAULT_SNAPS), "grid": 0.05})
         on = set(settings["snaps"])
         pts, kinds, segs = self._snap_targets()
         if self.tool and self.tool["mode"] == "polygon" and self.tool["points"]:  # close on the first corner
@@ -885,10 +919,67 @@ class StudioApp:
             k = int(np.argmin(dist))
             if dist[k] < radius:
                 return {**out, "point": [float(q[k, 0]), float(q[k, 1])], "snap": "on a line", "segment": k}
+        tracked = self._track(p, radius, on, pts, kinds, settings["grid"])
+        if tracked is not None:
+            return {**out, **tracked}
         if "grid" in on:
             g = settings["grid"]
             return {**out, "point": [float(np.round(p[0] / g) * g), float(np.round(p[1] / g) * g)], "snap": "grid"}
         return {**out, "point": [float(p[0]), float(p[1])], "snap": "free"}
+
+    def _track(self, p, radius: float, on: set, pts: list, kinds: list, grid: float) -> dict | None:
+        """CAD object tracking: x or y lined up with a point of the drawing, the sketch, the equipment or the last
+        point (align), and the direction from the last point at a multiple of 15° (polar); the free coordinate (or
+        the length) on the grid. "track" holds the guide lines to draw."""
+        last = np.array(self.tool["points"][-1], float) if self.tool and self.tool["points"] else None
+        snap_grid = (lambda v: float(np.round(v / grid) * grid)) if "grid" in on else float  # noqa: E731
+        ax = ay = None
+        if "align" in on:
+            feats = [np.asarray(a, float).reshape(-1, 2) for a, k in zip(pts, kinds) if len(a) and k != "intersection"]
+            if last is not None:
+                feats.append(last[None])
+            F = np.concatenate(feats) if feats else np.zeros((0, 2))
+            if len(F) > 20000:  # a big drawing: the points around the cursor
+                F = F[np.abs(F - p).min(axis=1) < 20 * radius]
+            d = np.linalg.norm(F - p, axis=1)
+            tol = 0.6 * radius
+            for axis in (0, 1):
+                m = (np.abs(F[:, axis] - p[axis]) < tol) & (d > 1e-9)
+                if m.any():
+                    k = np.flatnonzero(m)[np.argmin(d[m])]  # the nearest such point: the shortest guide line
+                    if axis == 0:
+                        ax = F[k]
+                    else:
+                        ay = F[k]
+        polar = None
+        if "polar" in on and last is not None:
+            v = p - last
+            length = float(np.hypot(*v))
+            if length > radius:
+                ang = float(np.degrees(np.arctan2(v[1], v[0])))
+                t = round(ang / 15.0) * 15.0
+                if abs(length * np.sin(np.radians(ang - t))) < 0.6 * radius:
+                    polar = (t, np.array([np.cos(np.radians(t)), np.sin(np.radians(t))]))
+        q, snap, track = None, None, []
+        if ax is not None and ay is not None:
+            q, snap, track = np.array([ax[0], ay[1]]), "aligned x and y", [ax, ay]
+        elif (ax is not None or ay is not None) and polar is not None:
+            f, axis = (ax, 0) if ax is not None else (ay, 1)
+            if abs(polar[1][axis]) > 0.05:  # where the polar line meets the alignment line
+                s_ = (f[axis] - last[axis]) / polar[1][axis]
+                if s_ > 0:
+                    q, snap, track = last + s_ * polar[1], f"polar {polar[0]:.0f}° and aligned", [f, last]
+        if q is None and ax is not None:
+            q, snap, track = np.array([ax[0], snap_grid(p[1])]), "aligned x", [ax]
+        elif q is None and ay is not None:
+            q, snap, track = np.array([snap_grid(p[0]), ay[1]]), "aligned y", [ay]
+        elif q is None and polar is not None:
+            q = last + max(snap_grid(float((p - last) @ polar[1])), 0.0) * polar[1]
+            snap, track = f"polar {polar[0]:.0f}°", [last]
+        if q is None:
+            return None
+        return {"point": [float(q[0]), float(q[1])], "snap": snap,
+                "track": [[[float(a[0]), float(a[1])], [float(q[0]), float(q[1])]] for a in track]}
 
     def _on_conveyor(self, xy) -> dict | None:
         """The conveyor under a point: its yaw there (the travel) and its height, for sensors and sources."""
@@ -925,6 +1016,90 @@ class StudioApp:
         hit = self._snap(event.ray_origin, event.ray_direction)
         if hit is not None:
             self._tool_point(hit)
+
+    def hover(self, u: float, v: float) -> dict | None:
+        """The pointer over the 3D view (u, v: 0..1 across and down the canvas) while a tool is on: where a click would
+        land, snapped, drawn with its guide lines and the piece being drawn (CAD's live snap marker). The ray comes
+        from the camera of the browser that moved last (viser cameras: +z forward, +y down)."""
+        if self.tool is None:
+            return None
+        clients = list(self.server.get_clients().values())
+        if not clients:
+            return None
+        cam = max(clients, key=lambda c: c.camera.update_timestamp).camera
+        t = np.tan(float(cam.fov) / 2)
+        d = _quat_mat(cam.wxyz) @ np.array([(2 * u - 1) * t * float(cam.aspect), (2 * v - 1) * t, 1.0])
+        self._hover = self._snap(np.asarray(cam.position, float), d)
+        self._draw_hover()
+        return self._hover
+
+    def _draw_hover(self) -> None:
+        """The hover marker (blue: snapped to the drawing, orange: tracking, grey: grid), the guide lines, and a preview
+        of what the next click makes from the points so far."""
+        sc = self.server.scene
+        for name in ("/tool/hover", "/tool/track", "/tool/preview"):
+            try:
+                sc.remove_by_name(name)
+            except Exception:
+                pass
+        hit, tool = getattr(self, "_hover", None), self.tool
+        if not hit or not tool:
+            return
+        x, y = hit["point"]
+        snap = hit["snap"]
+        color = (120, 120, 130) if snap in ("grid", "free") else (234, 88, 12) if hit.get("track") else (37, 99, 235)
+        sc.add_icosphere("/tool/hover", radius=0.035, color=color, position=(x, y, 0.025))
+        if hit.get("track"):
+            pts = np.array([[[*a, 0.022], [*b, 0.022]] for a, b in hit["track"]], np.float32)
+            sc.add_line_segments("/tool/track", points=pts, colors=(234, 88, 12), thickness=1.5, thickness_units="screen")
+        segs = self._preview_segments(np.array([x, y]))
+        if segs:
+            pts = np.array([[[x0, y0, 0.02], [x1, y1, 0.02]] for x0, y0, x1, y1 in segs], np.float32)
+            sc.add_line_segments("/tool/preview", points=pts, colors=(37, 99, 235), thickness=2.0, thickness_units="screen")
+
+    def _preview_segments(self, q) -> list:
+        from studio.cad.sketch import flatten
+
+        tool = self.tool
+        pts = [np.asarray(x, float) for x in tool["points"]]
+        mode = tool["mode"]
+        if mode == "pick":  # the line or arc as it would be
+            t = tool.get("target") or {}
+            sk = next((e for e in self._sketches() if e.id == t.get("sketch")), None)
+            items = (sk.lines if t.get("kind") == "line" else sk.arcs) if sk else []
+            k = int(t.get("index", -1))
+            if not 0 <= k < len(items):
+                return []
+            if t["kind"] == "line":
+                x0, y0, x1, y1 = items[k]
+                return [[q[0], q[1], x1, y1]] if t.get("which", 0) in (0, "start") else [[x0, y0, q[0], q[1]]]
+            arc = list(items[k])
+            if t.get("which") == "center":
+                arc[:2] = list(q)
+            elif t.get("which") in ("start", "end"):
+                arc[3 if t["which"] == "start" else 4] = float(np.degrees(np.arctan2(q[1] - arc[1], q[0] - arc[0])))
+            return flatten([arc], 6.0)
+        if not pts:
+            return []
+        a = pts[-1]
+        if mode == "rect":
+            (x0, y0), (x1, y1) = a, q
+            return [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]]
+        if mode == "circle":
+            r = float(np.linalg.norm(q - a))
+            return flatten([[a[0], a[1], r, 0.0, 0.0]], 6.0) + [[a[0], a[1], q[0], q[1]]] if r > 1e-3 else []
+        if mode in ("arc", "curve") and len(pts) == 2:
+            c, b = pts
+            r = float(np.linalg.norm(b - c))
+            a0 = float(np.degrees(np.arctan2(*(b - c)[::-1])))
+            sweep = (float(np.degrees(np.arctan2(*(q - c)[::-1]))) - a0 + 180) % 360 - 180
+            lo = a0 if sweep > 0 else a0 + sweep
+            return flatten([[c[0], c[1], r, lo, lo + abs(sweep)]], 4.0) if abs(sweep) > 0.5 else []
+        if mode == "polygon" and len(pts) >= 2:
+            return [[*a, *q], [*q, *pts[0]]]
+        if mode in ("line", "conveyor", "arc", "curve", "polygon"):
+            return [[a[0], a[1], q[0], q[1]]]
+        return []
 
     def tool_input(self, text: str) -> dict:
         """A typed point for the active tool, as CAD command lines take them: "x,y" (absolute), "@dx,dy" (from the last
@@ -974,6 +1149,17 @@ class StudioApp:
         try:
             if mode == "point":
                 tool["points"] = [hit["point"]]
+            elif mode == "pick":
+                tool["points"] = []
+                self._pick(hit["point"])
+                mode = tool["mode"]  # back to select
+            elif mode == "move":  # one click: the element there, then the tool ends
+                eid = tool["target"]["element"]
+                el = next(e for e in self.project.elements if e.id == eid)
+                self.stop_tool()
+                self.edit({"action": "update", "id": eid,
+                           "changes": {"pose": {"pos": [round(hit["point"][0], 6), round(hit["point"][1], 6), el.pose.pos[2]]}}})
+                return
             elif mode == "select":
                 from studio.cad.sketch import nearest
 
@@ -1000,7 +1186,7 @@ class StudioApp:
                 if length > 0.05:
                     key = {"stairs": "run", "ramp": "length", "wall": "length"}.get(kind, "length")
                     params = {key: round(length if kind != "stairs" else length / 6, 4)}
-                    self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)), params)
+                    self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)), params, near=pts)
                 tool["points"] = [pts[1]]  # the next one starts at this end
             elif mode in ("curve", "arc") and len(pts) == 3:
                 c, a, b = (np.array(x) for x in pts)
@@ -1010,7 +1196,7 @@ class StudioApp:
                 if rc > 1e-3 and abs(sweep) > 0.5:
                     if mode == "curve":
                         self._add(kind, c.tolist(), 0.0, {"radius": round(rc, 4), "start_deg": round(a0, 2),
-                                                          "end_deg": round(a0 + sweep, 2)})
+                                                          "end_deg": round(a0 + sweep, 2)}, near=[a, b])
                     else:  # an arc is kept counter-clockwise
                         start, end = (a0, a0 + sweep) if sweep > 0 else (a0 + sweep, a0)
                         sk = self._sketch()
@@ -1063,7 +1249,7 @@ class StudioApp:
                 else:
                     (x0, y0), (x1, y1) = run[::-1] if tool["reverse"] else run
                     self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)),
-                              {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)})
+                              {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)}, near=[[x0, y0], [x1, y1]])
                 tool["points"] = []
             elif mode == "polygon":
                 if len(pts) >= 4 and hit.get("snap") == "first corner":
@@ -1076,6 +1262,34 @@ class StudioApp:
         tool["message"] = self._tool_hint(mode, kind, len(tool["points"]))
         self._draw_tool()
         self.emit("tool", tool=tool)
+
+    def _pick(self, point) -> None:
+        """Move one point of a sketch line or arc to a clicked (snapped) point: a line's start or end, an arc's centre,
+        start or end (its radius kept). Then the tool is Select again, with that line or arc selected."""
+        t = self.tool["target"]
+        sk = next((e for e in self._sketches() if e.id == t["sketch"]), None)
+        if sk is None:
+            raise ValueError(f"no sketch '{t['sketch']}'")
+        lines, arcs = [list(x) for x in sk.lines], [list(x) for x in sk.arcs]
+        k, which = int(t["index"]), t.get("which", 0)
+        x, y = float(point[0]), float(point[1])
+        if t["kind"] == "line":
+            w = 0 if which in (0, "0", "start") else 1
+            lines[k][2 * w:2 * w + 2] = [x, y]
+            if np.hypot(lines[k][2] - lines[k][0], lines[k][3] - lines[k][1]) < 1e-4:
+                raise ValueError("both ends of the line would be at one point")
+        else:
+            cx, cy = arcs[k][:2]
+            if which == "center":
+                arcs[k][:2] = [x, y]
+            elif which in ("start", "end"):
+                arcs[k][3 if which == "start" else 4] = float(np.degrees(np.arctan2(y - cy, x - cx))) % 360
+            else:
+                raise ValueError(f"an arc's point is center, start or end, not '{which}'")
+        self.active_sketch = sk.id
+        self.tool.update(mode="select", target=None, note=f"{t['kind']} {k}: moved its {which if which not in (0, 1) else ('start', 'end')[which]}")
+        self._sketch_update(lines=lines, arcs=arcs)
+        self.sketch_action({"select": {"sketch": sk.id, "kind": t["kind"], "index": k}})
 
     def finish_tool(self) -> None:
         """Polygon: close it (a polygon belt with these corners, carrying along the first edge, or the turn set).
@@ -1092,7 +1306,8 @@ class StudioApp:
                 loc = (pts - pts[0]) @ np.array([[c, -s_], [s_, c]])  # the frame at the first corner, x along edge 0
                 outline = " ".join(f"{u:.4f},{v:.4f}" for u, v in loc)
                 try:
-                    self._add(tool["kind"], pts[0], yaw, {"outline": outline, "travel_deg": float(tool["yaw"])})
+                    self._add(tool["kind"], pts[0], yaw, {"outline": outline, "travel_deg": float(tool["yaw"])},
+                              near=pts)
                 except Exception as ex:
                     self.emit("toast", kind="error", text=str(ex))
         tool["points"] = []
@@ -1113,7 +1328,9 @@ class StudioApp:
                 if sweep < 1e-6:
                     raise ValueError("that is a whole circle: trim it to an arc first")
                 start, end = (a0, a0 + sweep) if not self.tool["reverse"] else (a0 + sweep, a0)
-                self._add(kind, [cx, cy], 0.0, {"radius": round(r, 4), "start_deg": round(start, 3), "end_deg": round(end, 3)})
+                ends = [[cx + r * np.cos(np.radians(a)), cy + r * np.sin(np.radians(a))] for a in (start, end)]
+                self._add(kind, [cx, cy], 0.0, {"radius": round(r, 4), "start_deg": round(start, 3), "end_deg": round(end, 3)},
+                          near=ends)
                 return
         self.emit("toast", kind="info", text="no sketch arc there: draw one with Arc (Sketch mode), or click a line for a straight conveyor")
 
@@ -1137,7 +1354,8 @@ class StudioApp:
             yaw = float(np.degrees(np.arctan2(e[1], e[0])))
             c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
             loc = (pts - pts[0]) @ np.array([[c, -s_], [s_, c]])
-            self._add(kind, pts[0], yaw, {"outline": " ".join(f"{u:.4f},{v:.4f}" for u, v in loc), "travel_deg": 0.0})
+            self._add(kind, pts[0], yaw, {"outline": " ".join(f"{u:.4f},{v:.4f}" for u, v in loc), "travel_deg": 0.0},
+                      near=pts)
             return
         self.emit("toast", kind="info", text="no sketch line there: click an edge of a closed shape")
 
@@ -1174,9 +1392,16 @@ class StudioApp:
                     hi, grown = s1, True
         return [(a[k] + lo * d).tolist(), (a[k] + hi * d).tolist()]
 
-    def _add(self, kind: str, xy, yaw: float, params: dict | None = None) -> None:
+    def _add(self, kind: str, xy, yaw: float, params: dict | None = None, near=None) -> None:
+        """Add an element. A conveyor that starts or ends on another one (`near`: its ends or corners; else xy) takes
+        that one's height, so a line stays level."""
+        params = dict(params or {})
+        if kind in CONVEYOR_KINDS and kind != "elevator" and "height" not in params:
+            h = next((c["height"] for c in map(self._on_conveyor, near if near is not None else [xy]) if c), None)
+            if h is not None and abs(h - GENERATOR_DEFAULTS[kind]["height"]) > 1e-6:
+                params["height"] = round(float(h), 4)
         self.edit({"action": "add", "kind": kind, "pos": [float(xy[0]), float(xy[1]), 0.0],
-                   "rpy_deg": [0.0, 0.0, round(float(yaw), 3)], "params": params or {}})
+                   "rpy_deg": [0.0, 0.0, round(float(yaw), 3)], "params": params})
 
     def _place(self, kind: str, xy, yaw: float) -> None:
         """One click: sensors and sources on a conveyor turn with it and take its height and width."""
@@ -2298,6 +2523,97 @@ class StudioApp:
             rows.append(row)
         return rows, issues
 
+    # ---- how the equipment hangs together (the explorer's Structure) ------------------------------------------------
+    def relations(self) -> dict[str, dict[str, list[str]]]:
+        """Per element: the conveyor it stands on (sensors, sources) and what stands on it, which conveyors it feeds
+        and is fed by (its exit lands on the other's surface: a line, a merge, a chute), the sensor that triggers it,
+        and whether the controller names it. From the project, so it holds in every simulator."""
+        from studio.workers.shapes import footprint, parse_outline
+
+        els = {e.id: e for e in self.project.elements if e.type in ("generator", "prop", "robot")}
+        rel: dict[str, dict[str, list[str]]] = {eid: {} for eid in els}
+        add = lambda a, key, b: rel[a].setdefault(key, []).append(b) if b not in rel[a].get(key, []) else None  # noqa: E731
+        conv = {eid: [np.asarray(q, float) for q in footprint(e.model_dump(mode="json"))] for eid, e in els.items()
+                if e.type == "generator" and e.kind in CONVEYOR_KINDS}
+
+        def world(e, pts):
+            yaw = np.radians(e.pose.rpy_deg[2])
+            R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+            return np.asarray(pts, float).reshape(-1, 2) @ R.T + np.asarray(e.pose.pos[:2], float)
+
+        def under(xy, skip=None, tol=0.0):
+            for cid, polys in conv.items():
+                if cid != skip and any(_point_in_polygon(xy, q) or (tol and _poly_dist(xy, q) < tol) for q in polys):
+                    return cid
+            return None
+
+        def exits(e):  # points just past where a conveyor delivers (its end; a diverter's side too)
+            p = e.resolved()
+            if e.kind in self.CURVED:
+                rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
+                a = np.radians(p["end_deg"])
+                sign = 1.0 if p["end_deg"] > p["start_deg"] else -1.0
+                return world(e, [[rc * np.cos(a) - sign * 0.08 * np.sin(a), rc * np.sin(a) + sign * 0.08 * np.cos(a)]])
+            if e.kind == "polygon_belt":
+                poly = np.asarray(parse_outline(p["outline"]), float)
+                ccw = 1.0 if np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]) > 0 else -1.0
+                tr = np.radians(float(p["travel_deg"]))
+                tdir = np.array([np.cos(tr), np.sin(tr)])
+                rails = {int(x) % len(poly) for x in str(p.get("frame_edges") or "").replace(";", ",").split(",") if x.strip()}
+                out = []
+                for i in range(len(poly)):
+                    a, b = poly[i], poly[(i + 1) % len(poly)]
+                    e_ = b - a
+                    n = np.array([e_[1], -e_[0]]) * ccw / max(np.linalg.norm(e_), 1e-9)
+                    if n @ tdir > 0.25 and i not in rails:  # an edge it carries out over (a merge's long side too)
+                        out.append((a + b) / 2 + n * 0.08)
+                return world(e, out) if out else np.zeros((0, 2))
+            L, W = float(p.get("length", 1.0)), float(p.get("width", 0.6))
+            pts = [[L + 0.08, 0.0]]
+            if e.kind == "diverter":
+                pts.append([L / 2, -float(np.sign(p["side"]) or 1) * (W / 2 + 0.15)])
+            if e.kind == "wheel_sorter":
+                pts += [[L / 2, y * (W / 2 + 0.15)] for y in (-1, 1)]
+            return world(e, pts)
+
+        for eid, e in els.items():
+            if e.type != "generator":
+                continue
+            p = e.resolved()
+            if eid in conv:
+                for xy in exits(e):
+                    to = under(xy, skip=eid, tol=0.1)
+                    if to is None:  # a chute there
+                        to = next((cid for cid, c in els.items() if c.type == "generator" and c.kind == "chute"
+                                   and _point_in_polygon(xy, world(c, _rect(c.resolved(), chute=True)))), None)
+                    if to is not None:
+                        add(eid, "feeds", to)
+                        add(to, "fed_by", eid)
+            elif e.kind in ("ir_sensor", "laser_banner", "source"):
+                c = (world(e, [[float(p["length"]) / 2, 0.0]])[0] if e.kind == "source" else np.asarray(e.pose.pos[:2], float))
+                on = under(c, tol=0.05)
+                if on is not None:
+                    add(eid, "on", on)
+                    add(on, "carries", eid)
+            for key in ("trigger", "infeed"):  # a diverter's trigger sensor, an elevator's infeed conveyor
+                other = str(p.get(key) or "")
+                if other in rel:
+                    add(eid, "triggered_by" if key == "trigger" else "infeed", other)
+                    add(other, "triggers" if key == "trigger" else "infeed_of", eid)
+        ctrl = self._controller_text()
+        if ctrl:
+            for eid in rel:
+                if f'"{eid}"' in ctrl or f"'{eid}'" in ctrl:
+                    rel[eid]["controller"] = [self.project.controller]
+        return rel
+
+    def _controller_text(self) -> str:
+        path = self._project_dir() / self.project.controller if self.project.controller and self._project_dir() else None
+        try:
+            return path.read_text() if path and path.is_file() else ""
+        except OSError:
+            return ""
+
     # ---- state for the web panel -------------------------------------------------------------------------------------
     def state(self) -> dict:
         if self.scene is None:
@@ -2340,7 +2656,13 @@ class StudioApp:
             "sketch": {"active": (self._sketch().id if self._sketch() else None), "selection": getattr(self, "sketch_sel", None)},
             "flow_kinds": (sc.get("flow") or {}).get("units", {}),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
-            "limit": self.last_limit, "report": self.report, "error": self.error})
+            "limit": self.last_limit, "report": self.report, "error": self.error, "relations": self._safe_relations()})
+
+    def _safe_relations(self) -> dict:
+        try:
+            return self.relations()
+        except Exception as e:  # never break the panel over it
+            return {"_error": str(e)}
 
     def _edit_state(self) -> dict:
         return {"dirty": self.dirty, "undo": len(self.undo_stack), "redo": len(self.redo_stack),

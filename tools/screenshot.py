@@ -43,7 +43,7 @@ def main() -> int:
     ap.add_argument("--isolate", action="store_true")
     ap.add_argument("--checks", action="store_true", help="run the checks first")
     ap.add_argument("--mirror-frame", help="link to use as the mirror frame, as ELEMENT/LINK")
-    ap.add_argument("--tab", help="panel tab to show: Explore, Checks, Scene")
+    ap.add_argument("--tab", help="panel tab to show: Explore, Designer, Project, Checks, Kinematics")
     ap.add_argument("--search", help="text for the explorer's search box")
     ap.add_argument("--type", help="explorer type: All, Links, Joints")
     ap.add_argument("--wait", type=float, default=6.0, help="seconds for the 3D view to load")

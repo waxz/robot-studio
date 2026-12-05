@@ -233,8 +233,9 @@ def _prism(verts, thickness, centre, rgba=None, name="slab", **tags) -> dict:
 
 
 def _polygon_belt(p: dict) -> list[dict]:
-    """A belt of any outline (a merge piece, a wedge after a sorter): the slab (one convex piece, or triangles), side
-    frames on the edges listed in `frame_edges` (edge i runs from corner i to corner i + 1), legs at the corners."""
+    """A belt of any outline (a merge piece, a wedge after a sorter): the slab (one convex piece, or triangles), guide
+    rails `frame` high above the belt on the edges listed in `frame_edges` (edge i runs from corner i to corner i + 1),
+    legs at the corners."""
     poly = parse_outline(p["outline"])
     h = p["height"]
     pieces = [poly] if _is_convex(poly) else [[poly[i] for i in t] for t in triangulate(poly)]
@@ -252,7 +253,8 @@ def _polygon_belt(p: dict) -> list[dict]:
             continue
         out = np.array([e[1], -e[0]]) / length * (1 if ccw else -1)  # outwards
         mid = (p0 + p1) / 2 + out * 0.02
-        parts.append(_box([length, 0.04, p["frame"]], [mid[0], mid[1], h + 0.02 - p["frame"] / 2],
+        rail = p["frame"] + BELT_T  # a guide rail: from under the slab up to `frame` above the belt
+        parts.append(_box([length, 0.04, rail], [mid[0], mid[1], h - BELT_T + rail / 2],
                           q=rpy_quat([0, 0, np.degrees(np.arctan2(e[1], e[0]))]), name="frame"))
     c = a.mean(axis=0)
     top = h - BELT_T

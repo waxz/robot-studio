@@ -98,18 +98,21 @@ click moves a robot onto a robot base drawn in the plan, turned the way the bloc
 ![A DXF floor plan: walls and the cell fence from its layers, its blocks as placement points](docs/images/layout.jpg)
 
 Conveyor equipment is generated from a few numbers, as in plc_simulator: belt and roller conveyors, a pusher
-diverter, a wheel sorter and an elevator, the belt top at 0.75 m. Change a number in the Project tab and the parts
+diverter, a wheel sorter and an elevator, the belt top at 0.75 m. Change a number in the Designer tab and the parts
 follow. `examples/factory_layout` has both: the drawing comes from `tools/make_example_layout.py`.
 
 ![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
 
-Belts come straight, curved, or of any outline: a polygon belt (its corners, the direction it carries, side frames
-on the edges you choose) is the triangular merge piece where a side induction meets the main line flush, or the
-wedge after a wheel sorter.
+Belts come straight, curved, or of any outline: a polygon belt (its corners, the direction it carries along one of
+its edges, guide rails on the edges you choose) is the triangular merge piece where a side induction meets the main
+line flush, or the wedge after a wheel sorter.
 
-The Layout tab lays a line out in the 3D view, like a CAD tool, in an explicit mode: View (selecting and moving as
-usual), Sketch or Place, with Top, Front, Side, Iso, Fit and Focus (the selection) views. While sketching or placing
-the view is locked: no rotating, while clicks, panning (right button) and zooming still work.
+The Designer tab manages the robots, the equipment and the layout. In View mode it lists them by kind (robots,
+conveyors, sources and chutes, sensors, shapes, layouts) with a form for the one selected: its position (typed,
+dragged with the handle, or "Move to a click"), a robot's base (fixed to the world, or floating), an equipment's
+numbers. Sketch and Place lay a line out in the 3D view, like a CAD tool, with Top, Front, Side, Iso, Fit and Focus
+(the selection) views. While sketching or placing the view is locked: no rotating, while clicks, panning (right
+button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks select again everywhere else.
 
 - Sketch: lines (a chain), rectangles, circles, arcs; trim (the piece between crossings), extend (to the next line or
   arc), erase. Sketches are kept in the project (several; the tools draw into the active one), can become walls, and
@@ -121,14 +124,26 @@ the view is locked: no rotating, while clicks, panning (right button) and zoomin
   roller along an arc, a polygon belt filling a closed shape (click the edge it carries along), each the way it was
   drawn or reversed.
 - Every click snaps to what is switched on: endpoints and block references, ends of equipment, midpoints, centres,
-  intersections, a point on a line, the grid (its size set). Or type the point: `x,y`, `@dx,dy` (from the last
-  point), `length<angle`, or a radius.
+  intersections, a point on a line, alignment (x or y lined up with any of those points or the last one: CAD's object
+  tracking, with an orange guide line), polar (15° steps from the last point), the grid (its size set). The snapped
+  point follows the pointer live, with a preview of the line, rectangle, circle or arc being drawn. Or type the
+  point: `x,y`, `@dx,dy` (from the last point), `length<angle`, or a radius.
+- A sketch line's ends, or an arc's centre, start and end, can be picked in the 3D view (they snap like any click)
+  instead of typed. A conveyor drawn from another one takes its height, so a line stays level.
 - Where conveyors meet, their side frames are cut back automatically (no frame stands over another conveyor), and
   belts run full length (no seam at a joint).
 
-The Project tab keeps the file, the robots (library), the elements and their settings, physics and the controller.
+The Project tab keeps the project's own settings: the file, the simulator, physics, the controller, the display
+options and the mass table.
 
-![The Layout tab: sketch mode, the sketch manager with a line selected (orange) to edit, the top view](docs/images/layout_tab.jpg)
+Explore lists robots (links and joints) and equipment (filtered by kind). The details card shows how a part hangs
+together: a link's owner robot, parent and children; a joint's parent and child links (and its angle, to set); an
+equipment's owner, what it stands on or carries, which conveyors feed it and which it feeds, its trigger sensor and
+whether the controller uses it; a conveyor's speed and on/off. "Edit in Designer" opens its form.
+
+![Explore: the equipment by kind, a belt's details: fed by the first belt and both merges, feeding the sorter](docs/images/explore_equipment.jpg)
+
+![The Designer tab: sketch mode, the sketch manager with a line selected (orange) to edit, the top view](docs/images/layout_tab.jpg)
 
 With MuJoCo the line runs. Sources drop parcels (random sizes and masses in a range, every interval, when their area is
 clear), conveyors carry them at their motors' speeds (straight and curved belts and rollers, a wheel sorter with a
@@ -154,8 +169,9 @@ lines.
 ### Projects, workspaces and the robot library
 
 A workspace is a folder of projects; switch between them from the project name in the top bar, or create one. The
-Project tab edits the scene (robots, ground, boxes, spheres, cylinders, capsules, stairs, ramps, walls; poses,
-sizes, masses, friction; the simulator and its physics settings), with undo, save and a move handle in the 3D view.
+Designer tab edits the scene (robots, ground, equipment, boxes, spheres, cylinders, capsules, stairs, ramps, walls;
+poses, sizes, masses, friction) and the Project tab the simulator and its physics settings, with undo, save and a
+move handle in the 3D view.
 Robot models live in the workspace's robot library, `robots/`, and projects share them as `asset: lib://NAME`.
 
 ![The project switcher](docs/images/projects.jpg)

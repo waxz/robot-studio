@@ -272,3 +272,75 @@ def test_toasts_reach_the_panel(tmp_path):
     q = app.subscribe()
     app.emit("toast", kind="error", text="boom")
     assert q.get_nowait() == {"type": "toast", "kind": "error", "text": "boom"}
+
+
+def test_polygon_rails_stand_above_the_belt():
+    parts = expand({"id": "m", "type": "generator", "kind": "polygon_belt", "pose": {"pos": [0, 0, 0]},
+                    "params": {"outline": "0,-0.25 0.873,0.25 0,0.25", "frame_edges": "1", "height": 0.8, "frame": 0.1}})
+    rail = next(q for q in parts if "frame" in q["name"])
+    top, bottom = rail["pos"][2] + rail["size"][2] / 2, rail["pos"][2] - rail["size"][2] / 2
+    assert top == pytest.approx(0.9) and bottom == pytest.approx(0.8 - 0.05)  # up from under the slab to 0.1 above
+
+
+def test_tracking_pick_move_height_and_relations(tmp_path):
+    """Designer: align and polar snaps, picking a sketch point, moving an element by a click, a new conveyor taking the
+    height of the one it starts on, and how the equipment hangs together (the explorer's Structure)."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="d", elements=[
+        {"id": "ground", "type": "ground"},
+        {"id": "a", "type": "generator", "kind": "belt", "pose": {"pos": [0, 0, 0]}, "params": {"length": 2.0, "height": 0.9}},
+        {"id": "b", "type": "generator", "kind": "belt", "pose": {"pos": [2, 0, 0]}, "params": {"length": 2.0}},
+        {"id": "eye", "type": "generator", "kind": "ir_sensor", "pose": {"pos": [1, 0, 0]}},
+        {"id": "bin", "type": "generator", "kind": "chute", "pose": {"pos": [4.05, 0, 0]}}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        rel = app.relations()
+        assert rel["a"]["feeds"] == ["b"] and rel["b"]["fed_by"] == ["a"] and rel["b"]["feeds"] == ["bin"]
+        assert rel["eye"]["on"] == ["a"] and rel["a"]["carries"] == ["eye"]
+        assert app.state()["relations"]["a"]["feeds"] == ["b"]
+        # tracking: off unless asked (scripts keep the plain snaps), then x lined up with a belt end, and polar 45°
+        app.start_tool("line")
+        app.tool_input("6,0")
+        assert app._snap_point([4.02, 1.3], 0.1)["snap"] == "grid"
+        app.set_snaps(snaps=list(app.SNAPS))
+        hit = app._snap_point([4.02, 1.3], 0.1)
+        assert hit["snap"] == "aligned x" and hit["point"] == pytest.approx([4.0, 1.3]) and hit["track"][0][0] == [4.0, 0.0]
+        hit = app._snap_point([7.03, 1.0], 0.1)
+        assert hit["snap"].startswith("polar 45") and hit["point"][0] - 6 == pytest.approx(hit["point"][1])
+        app.tool_input("8,0")
+        # pick: a line's end moved to a clicked point, then Select again with it selected
+        sk = app._sketch().id
+        app.start_tool("pick", target={"sketch": sk, "kind": "line", "index": 0, "which": 1})
+        app._tool_point({"point": [6.0, 2.0], "snap": "typed", "raw": [6.0, 2.0], "radius": 0.05})
+        assert app._sketch().lines[0] == pytest.approx((6.0, 0.0, 6.0, 2.0))
+        assert app.tool["mode"] == "select" and app.sketch_sel == {"sketch": sk, "kind": "line", "index": 0}
+        # move: the element to the click, its height and turn kept; the tool ends
+        app.start_tool("move", target={"element": "eye"})
+        app._tool_point({"point": [3.0, 0.0], "snap": "typed", "raw": [3.0, 0.0], "radius": 0.05})
+        eye = next(e for e in app.project.elements if e.id == "eye")
+        assert eye.pose.pos == pytest.approx([3.0, 0.0, 0.0]) and app.tool is None
+        assert app.relations()["eye"]["on"] == ["b"]
+        # a conveyor drawn from the raised belt takes its height; one on the floor elsewhere keeps the default
+        app.start_tool("conveyor", "roller")
+        app.tool_input("0.5,0")
+        app.tool_input("0.5,-3")
+        assert app.project.elements[-1].params["height"] == pytest.approx(0.9)
+        app.tool_input("3,-3")  # chained on: level with the one before
+        assert app.project.elements[-1].params["height"] == pytest.approx(0.9)
+        app.start_tool("conveyor", "belt")
+        app.tool_input("5,5")
+        app.tool_input("7,5")
+        assert "height" not in app.project.elements[-1].params
+        with pytest.raises(ValueError):
+            app.start_tool("move", target={"element": "nope"})
+        app.stop_tool()
+        assert app.error is None
+    finally:
+        app.close()

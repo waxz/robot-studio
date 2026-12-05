@@ -27,10 +27,13 @@ URL, so /viser/ works without changes to viser.
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
     GET  /api/drawings           DXF / DWG files in the project folder (for a layout)
-    POST /api/tool               the Layout tab's click tools: {mode: line|rect|circle|arc|trim|extend|erase (sketch),
-                                 place|conveyor|curve|along|polygon (equipment, with kind, yaw, reverse), point};
+    POST /api/tool               the Designer tab's click tools: {mode: select|line|rect|circle|arc|trim|extend|erase
+                                 (sketch), pick (with target {sketch, kind, index, which}: move one point),
+                                 place|conveyor|curve|along|polygon|shape (equipment, with kind, yaw, reverse), point};
                                  {input: "x,y" | "@dx,dy" | "len<angle"}: a typed point; {finish}; {snaps, grid};
                                  {} stops it
+    POST /api/hover              {u, v}: the pointer over the 3D view (0..1) while a tool is on: the snapped point,
+                                 drawn live with its guide lines and a preview
     POST /api/view               {view: top|front|side|iso|fit|focus}: every browser's camera (focus: the selection)
     POST /api/sketch             the sketch manager: {activate: id} | {new: true} | {select: {sketch, kind, index}}
     POST /api/command            equipment (MuJoCo flow): {element, speed|run|push|stroke|level|steer|wheel_speed (row)|on|
@@ -315,9 +318,12 @@ class _Handler(BaseHTTPRequestHandler):
                         return self._json({"ok": True, "tool": app.tool, "settings": settings})
                 if data.get("mode"):
                     return self._json({"ok": True, "tool": app.start_tool(data["mode"], data.get("kind"),
-                                                                         float(data.get("yaw") or 0), bool(data.get("reverse")))})
+                                                                         float(data.get("yaw") or 0), bool(data.get("reverse")),
+                                                                         target=data.get("target"))})
                 app.stop_tool()
                 return self._json({"ok": True, "tool": None})
+            if path == "/api/hover":  # the pointer over the 3D view while a tool is on: the snapped point
+                return self._json({"ok": True, "hit": app.hover(float(data["u"]), float(data["v"]))})
             if path == "/api/command":
                 return self._json({"ok": True, "flow": app.command(data)})
             if path == "/api/place":
