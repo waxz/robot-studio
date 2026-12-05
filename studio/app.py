@@ -3093,34 +3093,70 @@ class StudioApp:
             self.emit("toast", kind="error", text="The simulation became unstable and was reset")
         return r
 
+    MAX_LAG = 0.5      # s of wall time: further behind than this, the clock is given up (a slip) and restarted
+    CATCH_UP = 4       # frames' worth of steps at most in one frame, catching up
+
     def _loop(self) -> None:
+        """Play, locked to the wall clock: the simulated time is due to be speed x the wall time since play (or since
+        the speed last changed), so a controller running beside it (a PLC) sees simulated seconds as real ones. Each
+        frame runs the steps that bring the simulation to where it is due, up to CATCH_UP frames' worth: a slow
+        frame (a garbage collection, a busy browser) is made up in the next ones, not lost. Frames wake on absolute
+        deadlines (FRAME apart), so oversleeping does not add up. When the machine cannot keep up at all (behind by
+        more than MAX_LAG), the schedule restarts from now and the slip is counted. `actual` is the speed measured over
+        the last 2 s, `lag_ms` how far the simulated time is behind the wall clock."""
         import time
 
+        dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
         last_emit = 0.0
         window: list[tuple[float, float]] = []  # (wall, simulated) over the last 2 s: the speed it really runs at
-        self.sim["actual"] = 0.0
+        self.sim.update(actual=0.0, lag_ms=0.0, slips=0)
+        base_wall, base_sim, base_speed = time.monotonic(), float(self.sim["time"]), self.sim["realtime"]
+        deadline = base_wall
+        r = None
         while self.sim["playing"]:
-            t0 = time.monotonic()
-            window.append((t0, float(self.sim["time"])))
-            while len(window) > 2 and t0 - window[0][0] > 2.0:
+            now = time.monotonic()
+            speed = self.sim["realtime"]
+            if speed != base_speed:  # a new speed: a new schedule from here
+                base_wall, base_sim, base_speed = now, float(self.sim["time"]), speed
+            if speed > 0:
+                behind = base_sim + speed * (now - base_wall) - float(self.sim["time"])  # simulated seconds
+                if behind > self.MAX_LAG * speed:  # cannot keep up: give the lost time up, count it
+                    self.sim["slips"] += 1
+                    base_wall, base_sim = now, float(self.sim["time"])
+                    behind = 0.0
+                n = int(round(behind / dt))
+                n = min(n, max(1, int(self.CATCH_UP * self.FRAME * speed / dt)))
+                self.sim["lag_ms"] = round(1000.0 * max(0.0, behind - n * dt) / speed, 1)
+            else:  # as fast as it goes
+                n = max(1, int(round(self.FRAME / dt)))
+                self.sim["lag_ms"] = 0.0
+            if n > 0:
+                try:
+                    r = self.step_physics(n)
+                except WorkerError as e:
+                    self.sim["playing"] = False
+                    self.emit("toast", kind="error", text=str(e))
+                    break
+            t1 = time.monotonic()
+            window.append((t1, float(self.sim["time"])))
+            while len(window) > 2 and t1 - window[0][0] > 2.0:
                 window.pop(0)
             if len(window) > 1 and window[-1][0] > window[0][0]:
                 self.sim["actual"] = round((window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]), 3)
-            try:
-                r = self.step_physics()
-            except WorkerError as e:
-                self.sim["playing"] = False
-                self.emit("toast", kind="error", text=str(e))
-                break
-            if t0 - last_emit > 0.1:  # the panel: about 10 updates a second
-                last_emit = t0
+            if t1 - last_emit > 0.1 and r is not None:  # the panel: about 10 updates a second
+                last_emit = t1
                 self.emit("sim", sim=self.sim, ncontacts=len(r["contacts"]),
-                          values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+                          values=[{"element": e, "name": n_, "value": v} for (e, n_), v in self.q.items()])
                 if self.flow is not None:
                     self.emit("flow", flow=self.flow)
-            if self.sim["realtime"] > 0:  # max: no waiting
-                time.sleep(max(0.0, self.FRAME - (time.monotonic() - t0)))
-        self.sim["actual"] = 0.0
+            if speed > 0:  # the next frame's deadline, absolute; a missed one is not waited for
+                deadline += self.FRAME
+                late = time.monotonic() - deadline
+                if late > 0:
+                    deadline = time.monotonic() if late > self.FRAME else deadline
+                else:
+                    time.sleep(-late)
+        self.sim.update(actual=0.0, lag_ms=0.0)
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 
     def play(self) -> None:

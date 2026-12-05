@@ -223,3 +223,37 @@ def test_joint_target_while_playing():
         assert app.q[key] == pytest.approx(q0 - 0.5, abs=0.2)  # a PD under load: it settles near the target
     finally:
         app.close()
+
+
+@needs_mujoco
+def test_play_is_locked_to_the_wall_clock(tmp_path):
+    """Playing at 1x the simulated time follows the wall clock (a controller beside it, a PLC, sees real seconds): a
+    slow frame is made up in the next ones; at 2x twice as fast; the speed asked for and the speed measured."""
+    import time
+
+    from studio.app import StudioApp
+
+    cfg = AppConfig(simulators={"mujoco": SimulatorConfig(python=str(MUJOCO_PY)), "isaac": SimulatorConfig()})
+    project = Project.model_validate({"name": "clock", "simulator": "mujoco", "elements": [
+        {"id": "ground", "type": "ground"},
+        {"id": "b", "type": "generator", "kind": "belt", "params": {"length": 3.0, "speed": 1.0}}]})
+    app = StudioApp(cfg, project, None, port=_free_port(), verbose=False)
+    try:
+        app.start()
+        for speed in (1.0, 2.0):
+            app.set_sim(realtime=speed)
+            app.play()
+            w0, s0 = time.monotonic(), app.sim["time"]
+            time.sleep(0.5)
+            app._step_debt = 0.0
+            stall = time.monotonic()
+            with app._move_lock:  # a slow frame: the loop waits 0.2 s for the worker
+                time.sleep(0.2)
+            assert time.monotonic() - stall >= 0.2
+            time.sleep(2.3)
+            w1, s1 = time.monotonic(), app.sim["time"]
+            app.pause()
+            assert (s1 - s0) / (w1 - w0) == pytest.approx(speed, rel=0.03), (speed, (s1 - s0) / (w1 - w0))
+            assert app.sim["slips"] == 0
+    finally:
+        app.close()

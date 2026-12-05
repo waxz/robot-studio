@@ -796,8 +796,17 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   fine step: at 4 ms the worker runs the loop at 1.3 x real time (5 ms: 1.4 x), and the app with a browser keeps real
   time with 230 parcels. The long line uses 4 ms.
 - Speed (the simulation bar): the speed asked for (0.1x to 8x, or max: frames back to back) and the speed it really
-  runs at, simulated over wall seconds across the last 2 s, green when it keeps up, amber when not. A frame's steps
-  carry their fraction to the next (1/30 s at 4 ms is 8.33 steps: rounding to 8 ran 1x at 0.96x).
+  runs at, simulated over wall seconds across the last 2 s, with the lag and the slips; green when it keeps up.
+- Locked to the wall clock (`app._loop`), so a controller running beside it (a PLC, D11's line logic over a link)
+  sees simulated seconds as real ones. The simulated time is due to be speed x the wall time since play (or since the
+  speed changed); each frame runs the steps that bring it there, up to CATCH_UP (4) frames' worth, so a slow frame
+  is made up in the next ones; frames wake on absolute deadlines 1/30 s apart, so oversleeping does not add up.
+  Behind by more than MAX_LAG (0.5 s): the machine cannot keep up, the schedule restarts from now and the slip is
+  counted. Before, each frame stepped 1/30 s and slept the rest: rounding (8 steps of 4 ms for 33.3 ms) and every
+  late frame were lost, 1x ran at 0.95x. Now 1x runs at 0.998-0.999x with 0.1 ms of lag (the long line, no browser);
+  at 2x it reaches what the machine can do (1.93-1.96x there, a slip when the line is fullest).
+  Next for a PLC: a time source both sides share (the simulated time published with the I/O), or lockstep (the
+  controller advances the simulation a cycle at a time) when it must not drift at all.
 - Found on the way: the conveyor line's diverter pushed a fixed 1.9 s after its photo-eye. When the elevator stops
   belt_2 the parcels queue and the push lands on the wrong one; the outcome then hung on the last bits of floating
   point (1, 4 or 7 of 8 rejects from the same run). `DivertOnSensor(confirm=...)`: decisions queued at the first eye,

@@ -411,4 +411,4 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .parcels-card .pc-title { font-weight: 700; }
 .parcels-card .pc-n { font-weight: 600; }
 #sim-speed { font: inherit; font-size: 12px; padding: 1px 2px; border: 1px solid var(--line); border-radius: 5px; }
-#sim-actual { min-width: 74px; text-align: center; }
+#sim-actual { min-width: 74px; text-align: center; white-space: nowrap; }

@@ -768,10 +768,14 @@ function renderSim() {
   const act = $("#sim-actual"), a = Number(sim.actual || 0);
   if (!sim.playing) { act.textContent = "–"; act.className = "pill neutral"; }
   else {
-    act.textContent = `${a.toFixed(a < 10 ? 2 : 1)}× actual`;
-    const ok = want > 0 ? a >= 0.95 * want : true;
+    const lag = Number(sim.lag_ms || 0), slips = Number(sim.slips || 0);
+    act.textContent = `${a.toFixed(a < 10 ? 2 : 1)}× actual` + (want > 0 ? ` · lag ${lag < 10 ? lag.toFixed(1) : Math.round(lag)} ms` : "") + (slips ? ` · ${slips} slip${slips === 1 ? "" : "s"}` : "");
+    const ok = want > 0 ? a >= 0.98 * want && lag < 100 : true;
     act.className = "pill " + (ok ? "good" : "mid");
-    act.title = want > 0 ? (ok ? `running at the speed asked for (${want}×)` : `asked for ${want}×: the computer keeps up with ${a.toFixed(2)}× (fewer parcels, a larger timestep, or a lower speed)`)
+    act.title = want > 0
+      ? "Locked to the wall clock: the simulated time is due to be the speed × the time since Play; a slow frame is made up in the next ones. " +
+        "lag: how far the simulated time is behind the clock now. A slip: the computer fell more than 0.5 s behind, so the clock was given up and restarted from there. " +
+        (ok ? `Keeping up with ${want}×.` : `Asked for ${want}×: the computer keeps up with ${a.toFixed(2)}× (fewer parcels, a larger timestep, or a lower speed).`)
       : "as fast as it goes";
   }
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
