@@ -883,6 +883,9 @@ class StudioApp:
                 if ends:
                     pts.append(np.array(ends))
                     kinds.append(f"end of {el.id}")
+                if el.kind in self.CURVED:
+                    pts.append(np.array([el.pose.pos[:2]], float))
+                    kinds.append("center")
         return pts, kinds, (np.concatenate(segs) if segs else np.zeros((0, 2, 2)))
 
     def _equipment_ends(self, el) -> list[list[float]]:
@@ -897,7 +900,7 @@ class StudioApp:
         if el.kind in self.CURVED:
             rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
             return [[x + rc * np.cos(yaw + np.radians(a)), y + rc * np.sin(yaw + np.radians(a))]
-                    for a in (p["start_deg"], p["end_deg"])] + [[x, y]]
+                    for a in (p["start_deg"], p["end_deg"])]  # its centre is a centre snap (nothing drawn there)
         if "length" in p:
             return [[x, y], [x + float(p["length"]) * np.cos(yaw), y + float(p["length"]) * np.sin(yaw)]]
         return [[x, y]]
@@ -1058,7 +1061,7 @@ class StudioApp:
         if hit is not None:
             self._tool_point(hit)
 
-    def hover(self, u: float, v: float) -> dict | None:
+    def hover(self, u: float, v: float, size: tuple | None = None) -> dict | None:
         """The pointer over the 3D view (u, v: 0..1 across and down the canvas) while a tool is on: where a click would
         land, snapped, drawn with its guide lines and the piece being drawn (CAD's live snap marker). The ray comes
         from the camera of the browser that moved last (viser cameras: +z forward, +y down)."""
@@ -1067,7 +1070,21 @@ class StudioApp:
         clients = list(self.server.get_clients().values())
         if not clients:
             return None
-        cam = max(clients, key=lambda c: c.camera.update_timestamp).camera
+        def mismatch(c):  # the browser this panel belongs to has a canvas of this size (CSS or device pixels)
+            if not size:
+                return 0.0
+            w, h, dpr = (float(x) for x in size)
+            iw, ih = float(c.camera.image_width or 0), float(c.camera.image_height or 0)
+            return min(abs(iw - w * k) + abs(ih - h * k) for k in (1.0, dpr)) if iw and ih else 1e9
+
+        def latest(c):
+            try:
+                return c.camera.update_timestamp
+            except AssertionError:  # no camera yet
+                return -1.0
+
+        ready = [c for c in clients if latest(c) > 0] or clients
+        cam = min(ready, key=lambda c: (round(mismatch(c)) > 4, mismatch(c), -latest(c))).camera
         t = np.tan(float(cam.fov) / 2)
         d = _quat_mat(cam.wxyz) @ np.array([(2 * u - 1) * t * float(cam.aspect), (2 * v - 1) * t, 1.0])
         self._hover = self._snap(np.asarray(cam.position, float), d)
@@ -1283,21 +1300,15 @@ class StudioApp:
                     tool["note"] = note
                     if lines != [list(x) for x in sk.lines] or arcs != [list(x) for x in sk.arcs]:
                         self._sketch_update(lines=lines, arcs=arcs)
-            elif mode == "along" and kind in self.CURVED:  # along an arc of a sketch
-                self._along_arc(kind, hit)
+            elif mode in ("along", "shape"):  # from the sketch: a preview first; the same click again (or Enter) adds
                 tool["points"] = []
-            elif mode == "shape":
-                self._from_shape(kind, hit)
-                tool["points"] = []
-            elif mode == "along":
-                run = self._straight_run(hit) if hit["snap"] not in ("grid", "free", "typed") else None
-                if run is None:
-                    self.emit("toast", kind="info", text="no drawing line there: click on a line of the layout")
-                else:
-                    (x0, y0), (x1, y1) = run[::-1] if tool["reverse"] else run
-                    self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)),
-                              {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)}, near=[[x0, y0], [x1, y1]])
-                tool["points"] = []
+                pend = tool.get("pending")
+                adds, src = self._prepare(hit)
+                if pend and adds and adds == pend["adds"]:
+                    self._confirm()
+                elif adds:
+                    tool["pending"] = {"adds": adds, "src": src, "hit": hit}
+                    tool["note"] = self._pending_note(adds)
             elif mode == "polygon":
                 if len(pts) >= 4 and hit.get("snap") == "first corner":
                     pts.pop()
@@ -1342,9 +1353,9 @@ class StudioApp:
         """Esc: drop the piece in progress (its points so far). False when there was none (the panel then leaves the
         mode)."""
         tool = self.tool
-        if not tool or not (tool["points"] or tool.get("chain")):
+        if not tool or not (tool["points"] or tool.get("chain") or tool.get("pending")):
             return False
-        tool["points"], tool["chain"] = [], None
+        tool["points"], tool["chain"], tool["pending"] = [], None, None
         tool["message"] = self._tool_hint(tool["mode"], tool["kind"], 0)
         tool["note"] = "cancelled"
         self._draw_tool()
@@ -1359,6 +1370,8 @@ class StudioApp:
         tool = self.tool
         if not tool:
             return
+        if tool.get("pending"):  # Enter on a preview: create it
+            self._confirm()
         if close and tool["mode"] == "line" and tool.get("chain") and tool["points"]:
             (x0, y0), (x1, y1) = tool["points"][-1], tool["chain"]
             if np.hypot(x1 - x0, y1 - y0) > 1e-4:
@@ -1384,6 +1397,65 @@ class StudioApp:
         self._draw_tool()
         self.emit("tool", tool=tool)
 
+    def _along_line(self, kind: str, hit: dict) -> None:
+        run = self._straight_run(hit) if hit["snap"] not in ("grid", "free") else None
+        if run is None:
+            self.emit("toast", kind="info", text="no drawing line there: click on a line of the layout")
+            return
+        (x0, y0), (x1, y1) = run[::-1] if self.tool["reverse"] else run
+        self._src = [[x0, y0, x1, y1]]
+        self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)),
+                  {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)}, near=[[x0, y0], [x1, y1]])
+
+    def _prepare(self, hit: dict):
+        """What the along / shape tool would add for this click, without adding it: [(kind, xy, yaw, params, near)]
+        and the sketch lines it follows (drawn orange)."""
+        tool = self.tool
+        self._capture, self._src = [], []
+        try:
+            if tool["mode"] == "shape":
+                self._from_shape(tool["kind"], hit)
+            elif tool["kind"] in self.CURVED:
+                self._along_arc(tool["kind"], hit)
+            else:
+                self._along_line(tool["kind"], hit)
+            return self._capture, self._src
+        finally:
+            self._capture = None
+
+    def _confirm(self) -> None:
+        """Add what the preview shows."""
+        pend = self.tool.pop("pending", None) if self.tool else None
+        if not pend:
+            return
+        for a in pend["adds"]:
+            self._add(**a)
+        self.tool["note"] = f"added: {self._pending_note(pend['adds'], short=True)}"
+
+    @staticmethod
+    def _pending_note(adds, short: bool = False) -> str:
+        a = adds[0]
+        k, prm = a["kind"].replace("_", " "), a["params"]
+        size = (f"{prm['length']:.2f} m" if "length" in prm else
+                f"r {prm['radius']:.2f} m, {abs(prm['end_deg'] - prm['start_deg']):.0f}°" if "radius" in prm else
+                f"{len(prm.get('outline', '').split())} corners")
+        text = f"{k}, {size}"
+        return text if short else f"preview: {text} · Enter or click it again: create · R: the other way · Esc: cancel"
+
+    def set_reverse(self, reverse: bool) -> None:
+        """The direction of what the along / shape tools make; a preview turns round at once."""
+        if not self.tool:
+            return
+        self.tool["reverse"] = bool(reverse)
+        pend = self.tool.get("pending")
+        if pend:
+            adds, src = self._prepare(pend["hit"])
+            self.tool["pending"] = {"adds": adds, "src": src, "hit": pend["hit"]} if adds else None
+            if adds:
+                self.tool["note"] = self._pending_note(adds)
+        self._draw_tool()
+        self.emit("tool", tool=self.tool)
+
     def _along_arc(self, kind: str, hit: dict) -> None:
         """A curved conveyor on the sketch arc clicked: its centre, radius, start and end (counter-clockwise as drawn;
         reversed: clockwise)."""
@@ -1397,6 +1469,9 @@ class StudioApp:
                 if sweep < 1e-6:
                     raise ValueError("that is a whole circle: trim it to an arc first")
                 start, end = (a0, a0 + sweep) if not self.tool["reverse"] else (a0 + sweep, a0)
+                from studio.cad.sketch import flatten
+
+                self._src = flatten([[cx, cy, r, a0, a1]], 4.0)
                 ends = [[cx + r * np.cos(np.radians(a)), cy + r * np.sin(np.radians(a))] for a in (start, end)]
                 self._add(kind, [cx, cy], 0.0, {"radius": round(r, 4), "start_deg": round(start, 3), "end_deg": round(end, 3)},
                           near=ends)
@@ -1419,6 +1494,7 @@ class StudioApp:
             if self.tool["reverse"]:
                 loop = [loop[1], loop[0], *loop[:1:-1]]  # the same shape, the first edge the other way
             pts = np.array(loop, float)
+            self._src = [[*pts[i], *pts[(i + 1) % len(pts)]] for i in range(len(pts))]
             e = pts[1] - pts[0]
             yaw = float(np.degrees(np.arctan2(e[1], e[0])))
             c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
@@ -1464,6 +1540,11 @@ class StudioApp:
     def _add(self, kind: str, xy, yaw: float, params: dict | None = None, near=None) -> None:
         """Add an element. A conveyor that starts or ends on another one (`near`: its ends or corners; else xy) takes
         that one's height, so a line stays level."""
+        if getattr(self, "_capture", None) is not None:  # a preview: what it would add
+            self._capture.append({"kind": kind, "xy": [float(xy[0]), float(xy[1])], "yaw": float(yaw),
+                                  "params": dict(params or {}),
+                                  "near": None if near is None else [[float(v) for v in q] for q in near]})
+            return
         params = dict(params or {})
         if kind in CONVEYOR_KINDS and kind != "elevator" and "height" not in params:
             h = next((c["height"] for c in map(self._on_conveyor, near if near is not None else [xy]) if c), None)
@@ -1486,6 +1567,69 @@ class StudioApp:
                 params = {"height": h, "width": round(min(w, 0.6), 3)}
         self._add(kind, xy, yaw, params)
 
+    def _draw_pending(self) -> None:
+        """A preview from the sketch: the sketch lines it follows (orange), the conveyor's outline (green) and its
+        travel (an arrow along its centre line)."""
+        from studio.workers.shapes import footprint
+
+        sc = self.server.scene
+        for name in ("/tool/pend_src", "/tool/pend_shape", "/tool/pend_arrow"):
+            try:
+                sc.remove_by_name(name)
+            except Exception:
+                pass
+        pend = (self.tool or {}).get("pending")
+        if not pend:
+            return
+        z = 0.05
+        if pend["src"]:
+            pts = np.array([[[x0, y0, z], [x1, y1, z]] for x0, y0, x1, y1 in pend["src"]], np.float32)
+            sc.add_line_segments("/tool/pend_src", points=pts, colors=(249, 115, 22), thickness=6.0, thickness_units="screen")
+        segs, arrow = [], []
+        for a in pend["adds"]:
+            el = {"type": "generator", "kind": a["kind"], "params": a["params"],
+                  "pose": {"pos": [*a["xy"], 0.0], "rpy_deg": [0.0, 0.0, a["yaw"]]}}
+            polys = footprint(el)
+            for q in polys:
+                segs += [[*q[i], *q[(i + 1) % len(q)]] for i in range(len(q))]
+            arrow += self._travel_arrow(el, polys)
+        if segs:
+            pts = np.array([[[x0, y0, z], [x1, y1, z]] for x0, y0, x1, y1 in segs], np.float32)
+            sc.add_line_segments("/tool/pend_shape", points=pts, colors=(22, 163, 74), thickness=2.5, thickness_units="screen")
+        if arrow:
+            pts = np.array([[[x0, y0, z + 0.01], [x1, y1, z + 0.01]] for x0, y0, x1, y1 in arrow], np.float32)
+            sc.add_line_segments("/tool/pend_arrow", points=pts, colors=(22, 163, 74), thickness=4.0, thickness_units="screen")
+
+    @staticmethod
+    def _travel_arrow(el: dict, polys) -> list:
+        """Line pieces of an arrow showing which way a conveyor carries."""
+        from studio.workers.shapes import GENERATOR_DEFAULTS, arc_sweep, parse_outline
+
+        p = {**GENERATOR_DEFAULTS[el["kind"]], **el["params"]}
+        x, y = el["pose"]["pos"][:2]
+        yaw = np.radians(el["pose"]["rpy_deg"][2])
+        R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+        if el["kind"] in ("curved_belt", "curved_roller"):
+            rc = max(p["radius"], p["width"] / 2 + 0.05)
+            a0, sweep, _ = arc_sweep(p)
+            ts = np.linspace(a0, a0 + sweep, 24)
+            line = [R @ [rc * np.cos(t), rc * np.sin(t)] + [x, y] for t in ts]
+        elif el["kind"] == "polygon_belt":
+            c = np.asarray(parse_outline(p["outline"]), float).mean(axis=0)
+            d = np.array([np.cos(np.radians(p["travel_deg"])), np.sin(np.radians(p["travel_deg"]))])
+            span = float(np.ptp(np.asarray(parse_outline(p["outline"]), float), axis=0).max()) * 0.35
+            line = [R @ (c - d * span) + [x, y], R @ (c + d * span) + [x, y]]
+        else:
+            line = [np.array([x, y]), R @ [p["length"], 0.0] + [x, y]]
+        line = [np.asarray(q, float) for q in line]
+        segs = [[*line[i], *line[i + 1]] for i in range(len(line) - 1)]
+        tip, back = line[-1], line[-2]
+        d = (tip - back) / max(np.linalg.norm(tip - back), 1e-9)
+        n = np.array([-d[1], d[0]])
+        size = 0.25
+        segs += [[*tip, *(tip - d * size + n * size * 0.6)], [*tip, *(tip - d * size - n * size * 0.6)]]
+        return segs
+
     def _draw_tool(self) -> None:
         """The last point (and what it snapped to) and the lines between the points clicked so far."""
         sc = self.server.scene
@@ -1494,6 +1638,7 @@ class StudioApp:
                 sc.remove_by_name(name)
             except Exception:
                 pass
+        self._draw_pending()
         tool = self.tool
         if not tool or not tool.get("last"):
             return
@@ -2146,16 +2291,28 @@ class StudioApp:
         path.write_text(text)
         return path
 
-    def new_controller(self) -> Path:
-        """controller.py (or controller_1.py ...) in the project folder from the template; the project uses it."""
+    def new_controller(self, source: str | None = None) -> Path:
+        """controller.py (or controller_1.py ...) in the project folder from the template, or a copy of `source` (an
+        example or a workspace controller, its name kept); the project uses it (in place of the source, if it did)."""
         base = self._project_dir()
         if base is None:
             raise ValueError("save the project first: its controller lives next to it")
-        path, k = base / "controller.py", 1
+        from studio.project import resolve_controller
+
+        src = resolve_controller(source, base) if source else Path(__file__).parent / "workers" / "controller_template.py"
+        if not src.is_file():
+            raise ValueError(f"no controller file {src}")
+        stem = src.stem if source else "controller"  # an example keeps its name
+        path, k = base / f"{stem}.py", 1
         while path.exists():
-            path, k = base / f"controller_{k}.py", k + 1
-        path.write_text((Path(__file__).parent / "workers" / "controller_template.py").read_text())
-        ctrls = [c.model_dump() for c in self.project.controllers] + [{"use": path.name}]
+            path, k = base / f"{stem}_{k}.py", k + 1
+        path.write_text(src.read_text())
+        ctrls = [c.model_dump() for c in self.project.controllers]
+        old = next((i for i, c in enumerate(ctrls) if source and c["use"] == source), None)
+        if old is not None:
+            ctrls[old]["use"] = path.name
+        else:
+            ctrls.append({"use": path.name})
         self.edit({"action": "project", "changes": {"controllers": ctrls}})
         return path
 
@@ -2678,44 +2835,35 @@ class StudioApp:
         return rel
 
     def _controller_text(self, name: str) -> str:
-        path = self._project_dir() / name if self._project_dir() else None
+        from studio.project import resolve_controller
+
+        path = resolve_controller(name, self._project_dir()) if self._project_dir() or name.startswith("example:") else None
         try:
             return path.read_text() if path and path.is_file() else ""
         except OSError:
             return ""
 
     def controllers_available(self) -> dict:
-        """What the Project tab's controller menu offers: the built-in ones, the project folder's Python files with a
-        step(io), and the workspace's shared `controllers/` folder (relative to the project when inside it)."""
-        from studio.project import BUILTIN_CONTROLLERS
+        """The Project tab's controller menu (studio/controller_plugins.py): the built-in joint hold (offered when
+        there is a robot), the project folder's step(io) files, the workspace's controllers/ and the examples; and
+        what the project uses, each with its description (for those not on offer: a file that is gone)."""
+        from studio.controller_plugins import describe, discover
 
-        out = [{"use": k, "name": v["name"], "description": v["description"], "kind": "builtin", "params": v["params"]}
-               for k, v in BUILTIN_CONTROLLERS.items()]
-        base = self._project_dir()
-        seen = set()
-        dirs = ([("project", base)] if base else []) + [("workspace", Path(w) / "controllers") for w in self.workspaces]
-        for kind, d in dirs:
-            if not d or not d.is_dir():
-                continue
-            for f in sorted(d.glob("*.py")):
-                try:
-                    text = f.read_text()
-                except OSError:
-                    continue
-                if f.name.startswith("_") or "def step(" not in text:
-                    continue
-                try:
-                    use = str(f.resolve().relative_to(base.resolve())) if base else str(f.resolve())
-                except ValueError:
-                    import os
+        robots = any(e.type == "robot" for e in self.project.elements)
+        found = discover(self._project_dir(), self.workspaces, robots)
+        by_use = {c["use"]: c for c in found}
+        used = []
+        for c in self.project.controllers:
+            info = by_use.get(c.use)
+            if info is None:  # not found where the menu looks: describe the file itself
+                from studio.project import resolve_controller
 
-                    use = os.path.relpath(f.resolve(), base.resolve()) if base else str(f.resolve())
-                if use in seen:
-                    continue
-                seen.add(use)
-                doc = text.split('"""')[1].strip().splitlines()[0] if text.lstrip().startswith('"""') else ""
-                out.append({"use": use, "name": f.stem, "description": doc, "kind": kind})
-        return {"controllers": out, "in_use": [c.use for c in self.project.controllers]}
+                path = resolve_controller(c.use, self._project_dir())
+                info = {"use": c.use, "kind": "project", "file": str(path), **(describe(path) if path.is_file() else
+                        {"name": Path(c.use).stem, "description": "", "doc": "", "error": "file not found"})}
+            used.append(info)
+        return {"controllers": found, "in_use": [c.use for c in self.project.controllers], "used": used,
+                "robots": robots, "project_dir": str(self._project_dir() or "")}
 
     def _sync_hold(self) -> None:
         """The physics' joint hold follows the project's joint-hold controller (on, kp, kd)."""

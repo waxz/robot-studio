@@ -226,6 +226,7 @@ class ControllerIO:
         self._f = flow
         self.memory: dict = {}
         self.lines: list[str] = []
+        self.nlines = 0  # lines logged ever (the list keeps the last 50)
         self._queue: list[tuple[float, str, dict]] = []
         self._edges_seen: dict[str, int] = {}
 
@@ -241,6 +242,10 @@ class ControllerIO:
 
     def state(self, eid: str) -> dict:
         return self._unit(eid).state()
+
+    def ids(self, *kinds: str) -> list[str]:
+        """The line's equipment ids (conveyors, sources, chutes, sensors), or only those of these kinds."""
+        return [u.id for u in self._f.order if not kinds or u.kind in kinds]
 
     def blocked(self, sensor: str) -> bool:
         return any(self._unit(sensor).beam_state)
@@ -269,6 +274,7 @@ class ControllerIO:
 
     def log(self, *text) -> None:
         self.lines.append(f"{self.t:8.2f}  " + " ".join(str(x) for x in text))
+        self.nlines += 1
         del self.lines[:-50]
 
     def _due(self) -> None:
@@ -373,6 +379,7 @@ class Flow:
         self.io.reset()
         for c in self.ctrls:
             c["memory"].clear()
+            c["log"], c["steps"] = [], 0
             self._call(c, "reset")
 
     def _call(self, c: dict, name: str) -> None:
@@ -381,6 +388,8 @@ class Flow:
         if mod is None:
             return
         self.io.memory = c["memory"]
+        before = self.io.nlines
+        c["steps"] = c.get("steps", 0) + (name == "step")
         try:
             fn = getattr(mod, name, None)
             if fn is not None:
@@ -394,6 +403,11 @@ class Flow:
 
             c["error"] = traceback.format_exc(limit=4)
             c["mod"] = None
+        finally:
+            new = self.io.nlines - before  # its own lines too (the log is shared)
+            if new > 0:
+                c.setdefault("log", []).extend(self.io.lines[-min(new, len(self.io.lines)):])
+                del c["log"][:-20]
 
     def _park(self, s: dict) -> None:
         m, d = self.m, self.d
@@ -687,7 +701,8 @@ class Flow:
     def state(self) -> dict:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),
                 "units": {u.id: u.state() for u in self.order},
-                "controllers": [{"file": c["file"], "running": c["mod"] is not None, "error": c["error"]} for c in self.ctrls],
+                "controllers": [{"file": c["file"], "running": c["mod"] is not None, "error": c["error"],
+                                 "steps": c.get("steps", 0), "log": c.get("log", [])[-12:]} for c in self.ctrls],
                 "log": self.io.lines[-12:],
                 # the first one, as before the list (scripts read it)
                 "controller": ({"file": self.ctrls[0]["file"], "running": self.ctrls[0]["mod"] is not None,

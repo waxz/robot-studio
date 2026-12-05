@@ -1113,46 +1113,127 @@ function updateFlowLive() {
   box.replaceChildren(h("table", { class: "t" }, h("tbody", {}, ...out.map(([k, v, x]) => h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
 }
 
-function renderController() {     // the project's controllers: built in (joint hold) and files (a line's logic)
-  const box = $("#controller-card");
+// ---------- the project's controllers (Project tab) ----------
+// A list like a PLC's tasks: each on or off, run in order every frame while the physics plays. The menu is found like
+// the IK solvers (POST /api/controllers, studio/controller_plugins.py): built in (the joint hold, when there is a
+// robot), the project folder's step(io) files, the workspace's controllers/, the examples.
+const CTRL_KINDS = [["builtin", "Built in"], ["project", "This project"], ["workspace", "Workspace"], ["example", "Examples"]];
+const ctrlKindLabel = (k) => (CTRL_KINDS.find((x) => x[0] === k) || [0, k])[1];
+function ctrlLive(use, info) {   // the worker's state of a controller file (MuJoCo, after the first build), by its path
+  const fl = (st().flow || {}).controllers || [];
+  const file = info && info.file;
+  return fl.find((c) => (file && c.file === file) || c.file.endsWith("/" + use.replace(/^(\.\/|example:)/, "")));
+}
+function ctrlStatus(c, info) {   // [label, pill class, detail]
+  if (info && info.error && !(info.kind === "builtin")) return ["unavailable", "bad", info.error];
+  if (!c.enabled) return ["off", "neutral", "switched off: not run"];
+  const sim = st().sim || {};
+  if (c.use === "joint_hold") {
+    const robots = (st().elements || []).filter((e) => e.type === "robot").length;
+    if (!robots) return ["no robot", "mid", "there is no robot to hold"];
+    return sim.playing ? ["holding", "good", "driving the joints to their targets"] : ["ready", "good", "holds the joints while the physics plays"];
+  }
+  if (doc().simulator !== "mujoco") return ["MuJoCo only", "mid", "a line's logic runs in MuJoCo: switch the simulator above"];
+  const l = ctrlLive(c.use, info);
+  if (!l) return ["runs on Play", "neutral", "loaded when the simulation starts"];
+  if (l.error) return ["error", "bad", "stopped by an error (below); fix the file, then Reload"];
+  return [sim.playing ? "running" : "loaded", "good", `${l.steps || 0} scans so far`];
+}
+function renderController() {
+  const box = $("#controller-card"), det = $("#controller-detail");
   if (!box || !doc()) return;
-  const d = doc(), flow = st().flow || {}, avail = S.ctrlAvail;
-  if (!avail && !S.ctrlLoading) loadControllers();
-  const ctrls = d.controllers || [];
+  const d = doc(), avail = S.ctrlAvail, ctrls = d.controllers || [];
+  const key = JSON.stringify(ctrls.map((c) => c.use));   // the menu's "used" follows the list (one fetch per change)
+  if ((!avail || S.ctrlKey !== key) && !S.ctrlLoading) { S.ctrlKey = key; loadControllers(); }
+  const infoOf = (use) => (avail && (avail.used.find((x) => x.use === use) || avail.controllers.find((x) => x.use === use))) || null;
   const setAll = (list) => edit({ action: "project", changes: { controllers: list } });
-  const info = (use) => ((avail && avail.controllers) || []).find((c) => c.use === use);
-  const live = (use) => (flow.controllers || []).find((c) => c.file.endsWith("/" + use) || c.file === use);
+  if (S.ctrlSel !== undefined && S.ctrlSel !== null && !ctrls.some((c) => c.use === S.ctrlSel)) S.ctrlSel = null;
   const rows = ctrls.map((c, k) => {
-    const meta = info(c.use) || {}, builtin = meta.kind === "builtin" || c.use === "joint_hold";
-    const l = live(c.use);
-    const state = !c.enabled ? pill("off", "neutral") : builtin ? pill(c.use === "joint_hold" && st().sim && st().sim.playing ? "holding" : "on", "good")
-      : l ? (l.error ? pill("stopped: error", "bad") : pill(l.running ? "running" : "loaded", "good")) : pill(doc().simulator !== "mujoco" ? "MuJoCo only" : st().flow ? "not loaded" : "runs on Play", "neutral");
-    const params = builtin ? Object.entries({ ...(meta.params || { kp: 300, kd: 8 }), ...c.params }).map(([pk, pv]) => [h("span", { class: "hint" }, pk),
-      numInput(pv, (v) => setAll(ctrls.map((x, j) => (j === k ? { ...x, params: { ...x.params, [pk]: v } } : x))), { step: pk === "kp" ? 10 : 1, min: 0 })]).flat() : [];
-    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") },
-      h("label", { class: "switch mini", title: "on / off (kept in the project)" }, h("input", { type: "checkbox", checked: c.enabled,
-        onchange: (ev) => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: ev.target.checked } : x))) }), h("span")),
-      h("span", { class: "name", title: meta.description || c.use }, builtin ? meta.name || c.use : c.use),
-      h("span", { class: "xyz" }, ...params),
-      c.use === "joint_hold" ? h("button", { class: "btn small", title: "the robots' joints back to the initial pose (and the physics to time 0)", onclick: () => api("/api/reset", {}) }, "⟲ Reset joints") : null,
-      h("span", { style: "flex:1" }), state,
-      h("button", { class: "btn small ghost", title: "remove it from the project (the file stays)", onclick: () => setAll(ctrls.filter((_, j) => j !== k)) }, "✕"));
+    const info = infoOf(c.use) || {}, [label, cls, why] = ctrlStatus(c, info);
+    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") + (S.ctrlSel === c.use ? " selected" : ""), onclick: () => { S.ctrlSel = c.use; renderController(); } },
+      h("span", { class: "ctrl-n" }, k + 1),
+      h("label", { class: "switch mini", title: c.enabled ? "on: runs every frame (click: off)" : "off (click: on)", onclick: (ev) => ev.stopPropagation() },
+        h("input", { type: "checkbox", checked: c.enabled, onchange: (ev) => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: ev.target.checked } : x))) }), h("span")),
+      h("span", { class: "ctrl-name" }, h("b", {}, info.name || c.use), h("span", { class: "hint" }, info.kind === "builtin" ? "built in" : c.use)),
+      h("span", { class: "badge neutral" }, ctrlKindLabel(info.kind || "project")),
+      h("span", { class: `pill ${cls}`, title: why }, label));
   });
-  const unused = ((avail && avail.controllers) || []).filter((c) => !ctrls.some((x) => x.use === c.use));
-  const group = (kind, label) => { const xs = unused.filter((c) => c.kind === kind); return xs.length ? [h("optgroup", { label }, ...xs.map((c) => h("option", { value: c.use, title: c.description || "" }, c.kind === "builtin" ? c.name : c.use)))] : []; };
-  const sel = h("select", { style: "flex:1;min-width:0" }, ...(unused.length ? [...group("builtin", "Built in"), ...group("project", "In the project folder"), ...group("workspace", "The workspace's controllers/")]
-    : [h("option", { value: "" }, avail ? "nothing more to add: New… writes one" : "…")]));
-  const add = h("div", { class: "file-row" }, sel,
-    h("button", { class: "btn small primary", disabled: !unused.length, onclick: () => sel.value && setAll([...ctrls, { use: sel.value }]) }, "+ Add"),
-    h("button", { class: "btn small", title: "write a controller from the template into the project folder and add it", onclick: async () => {
-      const r = await api("/api/new_controller", {}); if (r.ok) { S.ctrlAvail = null; toast("info", `Wrote ${r.path}: edit it, then Reload`); } } }, "New…"),
-    h("button", { class: "btn small ghost", title: "look for controller files again", onclick: () => { S.ctrlAvail = null; renderController(); } }, "↻"));
-  const errs = (flow.controllers || []).filter((c) => c.error);
-  box.replaceChildren(h("div", { class: "card-title" }, "Controllers ", h("span", { class: "hint" }, "run together while the physics plays: the joint hold drives the robots' joints; a file's step(io) is a line's logic (MuJoCo), once per frame")),
-    h("div", { class: "ctrl-list" }, ...(rows.length ? rows : [h("div", { class: "hint" }, "None: the joints are limp and the motors run at their set speeds.")])),
-    add,
-    ...errs.map((c) => h("pre", { class: "log err" }, `${c.file.split("/").pop()}: ${c.error}`)),
-    ...(flow.log && flow.log.length ? [h("pre", { class: "log" }, flow.log.join("\n"))] : []));
+  const head = h("div", { class: "card-title ctrl-head" }, "Controllers", h("span", { class: "count-chip" }, ctrls.length ? `${ctrls.filter((c) => c.enabled).length} / ${ctrls.length} on` : "none"),
+    h("span", { style: "flex:1" }),
+    h("button", { class: "btn small " + (S.ctrlAdding ? "" : "primary"), onclick: () => { S.ctrlAdding = !S.ctrlAdding; if (S.ctrlAdding) loadControllers(); renderController(); } }, S.ctrlAdding ? "Done" : "+ Add controller"));
+  const sub = h("div", { class: "hint", style: "margin:-2px 0 8px" }, ctrls.length ? "Run in this order every frame while the physics plays. Click one for its details." : "Without a controller the joints are limp and the motors run at their set speeds.");
+  box.replaceChildren(head, sub,
+    rows.length ? h("div", { class: "ctrl-list" }, ...rows) : h("div", { class: "empty-note" }, avail && avail.robots
+      ? "No controller. Add the joint hold to keep the robots' joints at their targets while the physics runs, or a line's logic."
+      : "No controller. A line's logic (a Python file with step(io)) reads the sensors and commands the motors: add an example or write a new one."),
+    S.ctrlAdding ? controllerMenu(ctrls, setAll) : null);
+  // the selected controller's details
+  const sel = ctrls.find((c) => c.use === S.ctrlSel);
+  det.classList.toggle("hidden", !sel);
+  if (sel) det.replaceChildren(...controllerDetails(sel, ctrls.indexOf(sel), ctrls, infoOf(sel.use) || {}, setAll));
+}
+function controllerMenu(ctrls, setAll) {   // the "Add controller" panel: grouped like the IK solver menu
+  const avail = S.ctrlAvail;
+  if (!avail) return h("div", { class: "ctrl-menu" }, h("div", { class: "hint" }, "Looking for controllers…"));
+  const used = new Set(ctrls.map((c) => c.use));
+  const groups = CTRL_KINDS.map(([kind, label]) => {
+    const items = avail.controllers.filter((c) => c.kind === kind && !(c.kind === "builtin" && c.error));   // the joint hold only with a robot
+    if (!items.length) return null;
+    return h("div", { class: "ctrl-group" }, h("div", { class: "el-group" }, `${label} · ${items.length}`),
+      ...items.map((c) => {
+        const inUse = used.has(c.use), blocked = c.error && c.kind !== "project" ? c.error : c.error;
+        return h("div", { class: "ctrl-item" + (inUse || blocked ? " dim" : "") },
+          h("div", { class: "ctrl-item-main" }, h("b", {}, c.name), h("div", { class: "hint" }, c.description || c.use),
+            c.file && c.kind !== "builtin" ? h("div", { class: "hint mono" }, c.use) : null),
+          h("div", { class: "ctrl-item-actions" },
+            inUse ? h("span", { class: "pill neutral" }, "added") : blocked ? h("span", { class: "pill mid", title: blocked }, c.kind === "builtin" ? "needs a robot" : "not usable") :
+              h("button", { class: "btn small primary", title: "run it in this project", onclick: () => { S.ctrlSel = c.use; setAll([...ctrls, { use: c.use }]); } }, "Add"),
+            (c.kind === "example" || c.kind === "workspace") && !blocked ? h("button", { class: "btn small", title: "copy the file into the project folder (to change it) and add the copy",
+              onclick: () => copyController(c.use) }, "Copy to project") : null));
+      }));
+  });
+  return h("div", { class: "ctrl-menu" }, ...groups,
+    h("div", { class: "form-actions" }, h("span", { class: "hint", style: "align-self:center" }, "Your own: a Python file with step(io) in the project folder, or in the workspace's controllers/ to share it"),
+      h("span", { style: "flex:1" }),
+      h("button", { class: "btn small", title: "look for controller files again", onclick: () => { S.ctrlKey = null; S.ctrlAvail = null; renderController(); } }, "↻ Rescan"),
+      h("button", { class: "btn small primary", title: "a new controller file from the template, in the project folder", onclick: () => copyController(null) }, "New from template")));
+}
+async function copyController(source) {
+  const r = await api("/api/new_controller", source ? { source } : {});
+  if (r.ok) { S.ctrlKey = null; S.ctrlSel = r.path.split("/").pop(); S.ctrlAdding = false; toast("info", `Wrote ${r.path}: edit it, save, then Reload`); }
+}
+function controllerDetails(c, k, ctrls, info, setAll) {
+  const [label, cls, why] = ctrlStatus(c, info);
+  const move = (dk) => { const list = [...ctrls]; const [x] = list.splice(k, 1); list.splice(k + dk, 0, x); setAll(list); };
+  const builtin = info.kind === "builtin" || c.use === "joint_hold";
+  const live = builtin ? null : ctrlLive(c.use, info);
+  const rows = [["status", h("span", {}, h("span", { class: `pill ${cls}` }, label), " ", h("span", { class: "hint" }, why))],
+    ["source", builtin ? "built into the studio" : h("span", { class: "mono" }, info.file || c.use)],
+    ["order", `${k + 1} of ${ctrls.length} (each frame, after the sensors are read)`]];
+  if (live) rows.push(["scans", String(live.steps || 0)]);
+  const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, builtin ? "built in" : ctrlKindLabel(info.kind || "project")), h("span", { class: "d-title" }, info.name || c.use)),
+    info.doc ? h("div", { class: "ctrl-doc" }, info.doc) : null, kv(rows)];
+  if (builtin) {
+    const prm = { ...(info.params || { kp: 300, kd: 8 }), ...c.params };
+    const robots = (st().elements || []).filter((e) => e.type === "robot");
+    out.push(h("div", { class: "h" }, "Settings"), h("div", { class: "form" },
+      ...Object.entries(prm).flatMap(([pk, pv]) => [h("label", { title: pk === "kp" ? "stiffness: torque per radian of error" : "damping: torque per rad/s" }, pk === "kp" ? "kp N·m/rad" : "kd N·m·s/rad"),
+        numInput(pv, (v) => setAll(ctrls.map((x, j) => (j === k ? { ...x, params: { ...x.params, [pk]: v } } : x))), { step: pk === "kp" ? 10 : 1, min: 0 })]),
+      h("label", {}, "robots"), h("span", { class: "hint" }, robots.length ? robots.map((r) => `${r.id} (${r.njoint} joints)`).join(", ") : "none in the scene")),
+      h("div", { class: "hint" }, "Changing these, or switching it on or off, does not restart the simulation."));
+  }
+  if (live && live.error) out.push(h("div", { class: "h" }, "Error"), h("pre", { class: "log err" }, live.error));
+  if (info.error && !builtin) out.push(h("div", { class: "alert warning" }, info.error));
+  if (live) out.push(h("div", { class: "h" }, "Its log"), live.log && live.log.length ? h("pre", { class: "log" }, live.log.join("\n")) : h("div", { class: "hint" }, "nothing logged yet (io.log)"));
+  out.push(h("div", { class: "form-actions" },
+    h("button", { class: "btn small", onclick: () => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: !x.enabled } : x))) }, c.enabled ? "Switch off" : "Switch on"),
+    h("button", { class: "btn small", disabled: k === 0, title: "run it earlier", onclick: () => move(-1) }, "▲ Earlier"),
+    h("button", { class: "btn small", disabled: k === ctrls.length - 1, title: "run it later", onclick: () => move(1) }, "▼ Later"),
+    c.use === "joint_hold" ? h("button", { class: "btn small", title: "every robot's joints back to the initial pose (and the physics to time 0)", onclick: () => api("/api/reset", {}) }, "⟲ Reset joints") : null,
+    !builtin && info.kind !== "project" ? h("button", { class: "btn small", title: "copy the file into the project folder to change it; the copy replaces it here", onclick: () => copyController(c.use) }, "Copy to project") : null,
+    h("span", { style: "flex:1" }),
+    h("button", { class: "btn small danger", title: "remove it from the project (the file stays)", onclick: () => { S.ctrlSel = null; setAll(ctrls.filter((_, j) => j !== k)); } }, "Remove")));
+  return out;
 }
 async function loadControllers() {
   S.ctrlLoading = true;
@@ -1217,6 +1298,7 @@ function toolKeys(ev) {
   if (ev.key === "Escape") { ev.preventDefault(); escTool(); return; }
   if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || !st().tool) return;
   if (ev.key === "Enter") { ev.preventDefault(); toolApi({ finish: true }); }
+  else if ((ev.key === "r" || ev.key === "R") && st().tool.pending) { ev.preventDefault(); toolApi({ reverse: !st().tool.reverse }); }
   else if (ev.key === "c" || ev.key === "C") { ev.preventDefault(); toolApi({ finish: true, close: true }); }
 }
 async function escTool() {
@@ -1237,7 +1319,7 @@ function hoverAt(w, e) {
   const r = canvas.getBoundingClientRect();
   const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
   if (u < 0 || u > 1 || v < 0 || v > 1) return;
-  S.hoverNext = { u, v };
+  S.hoverNext = { u, v, size: [r.width, r.height, w.devicePixelRatio || 1] };   // which browser's camera: this one's
   if (S.hoverBusy) return;
   const go = async () => {
     const q = S.hoverNext; S.hoverNext = null;
@@ -1269,6 +1351,9 @@ function renderLayoutTab() {
   $("#lay-sketch").classList.toggle("hidden", m !== "sketch");
   $("#lay-sketches").classList.toggle("hidden", m !== "sketch");
   $$("#place-from button").forEach((b) => b.classList.toggle("active", b.dataset.f === S.placeFrom));
+  $("#lay-place .card-title .hint").textContent = S.placeFrom === "sketch"
+    ? "click a line, an arc or an edge of a closed shape in the sketch: a preview shows the conveyor (green, with its direction); Create or Enter adds it"
+    : "a conveyor: its start, then its end · a curve: centre, start, end · a polygon belt: its corners · the rest: one click";
   renderSketchManager();
   $("#lay-place").classList.toggle("hidden", m !== "place");
   $("#lay-snap").classList.toggle("hidden", m === "view" && !t);
@@ -1351,9 +1436,19 @@ function renderToolStatus() {
   $$("#lay-place-grid .add-btn").forEach((b, k) => b.classList.toggle("on", !!t && t.kind === PLACEABLE[k]));
   $("#lay-snap").classList.toggle("hidden", S.layoutMode === "view" && !t);
   $("#lay-command").classList.toggle("hidden", S.layoutMode === "view" && !t);
+  const pend = t && t.pending, bar = $("#tool-pending");
+  bar.classList.toggle("hidden", !pend);
+  if (pend) {
+    $("#place-reverse").checked = !!t.reverse;
+    bar.replaceChildren(h("span", { class: "pending-text" }, h("b", {}, "Preview "), (t.note || "").replace(/^preview: /, "").split(" · ")[0]),
+      h("span", { style: "flex:1" }),
+      h("button", { class: "btn small primary", title: "add it (Enter, or click the same line again)", onclick: () => toolApi({ finish: true }) }, "✓ Create"),
+      h("button", { class: "btn small", title: "the other way along it (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, "⇄ Reverse"),
+      h("button", { class: "btn small ghost", title: "drop the preview (Esc)", onclick: () => api("/api/tool", { cancel: true }).then((r) => { if (r.ok) { st().tool = r.tool; renderToolStatus(); } }) }, "✕ Cancel"));
+  }
   if (!t) { $("#tool-hover").textContent = ""; box.textContent = S.layoutMode === "place" ? "pick what to place" : S.layoutMode === "sketch" ? "pick a tool" : ""; return; }
   const last = t.last ? ` · last: ${t.last.point.map((v) => v.toFixed(3)).join(", ")} m (${t.last.snap})` : "";
-  box.replaceChildren(h("b", {}, t.message), last, t.note ? h("div", {}, t.note) : null);
+  box.replaceChildren(h("b", {}, t.message), last, t.note && !pend ? h("div", {}, t.note) : null);
 }
 
 // ---------- layouts (2D CAD drawings) ----------
@@ -2068,7 +2163,7 @@ function wire() {
     S.tab = t.dataset.tab;
     if (left === "designer" && S.tab !== "designer" && (S.layoutMode !== "view" || (st() && st().tool))) setLayoutMode("view");   // no sketch or place tool outside the Designer
     if (S.tab === "checks") resizeCharts();
-    if (S.tab === "project") { S.ctrlAvail = null; renderController(); }
+    if (S.tab === "project") { S.ctrlKey = null; renderController(); }
     renderRobotBar();
     if (S.tab === "kin") kinRefresh();
   }));
@@ -2121,7 +2216,8 @@ function wire() {
   $("#lay-lock").addEventListener("change", (ev) => { S.viewLock = ev.target.checked; applyLock(); });
   $("#lay-new-sketch").addEventListener("click", () => api("/api/sketch", { new: true }));
   $("#lay-import").addEventListener("click", showLayoutRow);
-  $("#place-reverse").addEventListener("change", () => { if (S.placeKind) placeTool(S.placeKind); });
+  $("#place-reverse").addEventListener("change", (ev) => {   // a preview turns round; else the tool starts over
+    if (st().tool && st().tool.pending) toolApi({ reverse: ev.target.checked }); else if (S.placeKind) placeTool(S.placeKind); });
   $("#place-yaw").addEventListener("change", () => { if (S.placeKind) placeTool(S.placeKind); });
   $$("#lay-mode button").forEach((b) => b.addEventListener("click", () => setLayoutMode(b.dataset.m)));
   $$("#lay-views button").forEach((b) => b.addEventListener("click", () => api("/api/view", { view: b.dataset.v })));

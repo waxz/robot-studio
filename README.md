@@ -122,7 +122,8 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
   belt from its corners, a curve from its centre, start and end, the rest where you click (a sensor or source on a
   conveyor turns with it and takes its height). Or from the sketch: a straight conveyor along a line, a curved belt or
   roller along an arc, a polygon belt filling a closed shape (click the edge it carries along), each the way it was
-  drawn or reversed.
+  drawn or reversed. The first click previews it (the sketch line it follows in orange, the conveyor's outline and
+  its direction in green); Create, Enter or a second click adds it, R turns it round, Esc drops it.
 - Every click snaps to what is switched on: endpoints and block references, ends of equipment, midpoints, centres,
   intersections, a point on a line, alignment (x or y lined up with any of those points or the last one: CAD's object
   tracking, with an orange guide line), polar (15° steps from the last point), the grid (its size set). The snapped
@@ -160,14 +161,18 @@ the simulation bar clears all parcels and switches the sources. Chutes can have 
 and a diverter's discharge side (or a wheel sorter's, or any belt's, or gaps in it where conveyors merge) has no frame
 in the way. A laser banner mounted on top, over the gap between two conveyors, measures each parcel's length and width.
 
-A project runs a list of controllers, chosen from a menu like the IK solvers: the built-in joint hold (a PD on every
-robot joint, its kp and kd; off: the joints are limp; with Reset joints) and Python files, several at once, each on
-or off. Changing the hold's gains or switching it off does not restart the simulation. A line's logic is such a
-file: its `step(io)` runs once per frame, like a PLC scan,
+A project runs a list of controllers, none by default, added from a menu found the way the IK solvers are: the
+built-in joint hold (offered when there is a robot: a PD on every robot joint, its kp and kd, with Reset joints;
+without it the joints are limp), the project folder's controller files, the workspace's shared `controllers/` and the
+examples that ship with the studio (a parcel counter, stopping the line while a chute is full; add one as it is or
+copy it into the project). Several run together, in order, each on or off; clicking one shows its details: what it
+does, where it comes from, whether it runs, its scans, its own log and errors. Changing the hold's gains or
+switching it off does not restart the simulation. A line's logic is a Python file whose `step(io)` runs once per
+frame, like a PLC scan,
 reading sensors and commanding motors (`studio/workers/controls.py` lists what `io` offers and has ready-made blocks:
 push on a sensor, steer on a sensor, an elevator cycle, a zipper merge gate, an interlock), each with its own
-`io.memory`. The menu lists the project folder's files with a `step(io)` and the workspace's shared `controllers/`
-folder; the Project tab shows each one's state and the log; "New..." writes one from a template. `examples/conveyor_line` and `examples/merge_demo` run whole
+`io.memory` (`io.ids()` lists the line's equipment, so a controller can work on any line). "New from template"
+writes one into the project folder. `examples/conveyor_line` and `examples/merge_demo` run whole
 lines.
 
 ![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)

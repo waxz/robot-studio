@@ -138,6 +138,16 @@ BUILTIN_CONTROLLERS = {
 }
 
 
+CONTROLLER_EXAMPLES = Path(__file__).with_name("controllers")  # `use: example:NAME.py`
+
+
+def resolve_controller(use: str, base: Path | str | None) -> Path:
+    """A controller file's path: `example:NAME.py` (studio/controllers/), else relative to the project folder."""
+    if use.startswith("example:"):
+        return CONTROLLER_EXAMPLES / use.split(":", 1)[1]
+    return (Path(base or Path.cwd()) / Path(use).expanduser()).resolve()
+
+
 class ControllerRef(_Strict):
     """One of the project's controllers: a built-in one (BUILTIN_CONTROLLERS) or a Python file with step(io), relative
     to the project: a line's logic, run once per frame in MuJoCo (studio/workers/controls.py). Several run together,
@@ -159,17 +169,17 @@ class Project(_Strict):
     physics: Physics = Field(default_factory=Physics)
     elements: list[Element] = Field(default_factory=list)
     constraints: list[dict[str, Any]] = Field(default_factory=list)  # M3
-    controllers: list[ControllerRef] = Field(default_factory=lambda: [ControllerRef(use="joint_hold")])
+    controllers: list[ControllerRef] = Field(default_factory=list)  # none by default: the joints are limp
 
     @model_validator(mode="before")
     @classmethod
     def _one_controller(cls, data):
-        """Files written before the list had `controller: FILE`: the joint hold and that file."""
+        """Files written before the list had `controller: FILE`: that file."""
         if isinstance(data, dict) and "controller" in data:
             data = dict(data)
             old = data.pop("controller")
             if old:
-                ctrls = list(data.get("controllers") or [{"use": "joint_hold"}])
+                ctrls = list(data.get("controllers") or [])
                 uses = [c["use"] if isinstance(c, dict) else c.use for c in ctrls]
                 if old not in uses:
                     ctrls.append({"use": old})
@@ -259,7 +269,7 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
         library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
     _frame_cuts(data["elements"])
-    data["controller_files"] = [str((base / Path(f).expanduser()).resolve()) for f in project.controller_files()]
+    data["controller_files"] = [str(resolve_controller(f, base)) for f in project.controller_files()]
     for el in data["elements"]:
         if el["type"] == "layout":  # read here (ezdxf is the studio's): the workers get plain boxes
             if el.get("file"):

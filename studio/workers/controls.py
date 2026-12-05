@@ -1,12 +1,13 @@
 """Reusable control blocks for a project's controller (the PLC program of a conveyor line).
 
-A controller is a Python file the project names (`controller: controller.py`). The MuJoCo worker calls its
+A controller is a Python file in the project's list (`controllers: [{use: controller.py}]`; several run in order). The MuJoCo worker calls its
 `step(io)` once per frame (about 33 ms of simulated time) while the simulation plays, after the sensors are read, like a
 PLC scan; `reset(io)`, if there is one, when the simulation starts over. Everything it can read and do is on `io`
 (studio/workers/flow.py, ControllerIO):
 
     io.t                          simulated time, s
     io.state(id)                  an element's live state: speeds, stroke, level, counts, a sensor's beams ...
+    io.ids(*kinds)                the line's equipment ids (all, or of these kinds: "belt", "ir_sensor", "chute" ...)
     io.blocked(sensor)            a sensor sees a parcel now
     io.new_edges(sensor)          parcels the sensor started seeing since the last scan
     io.measured(sensor)           a top-down laser banner's last parcel: {"width", "length"} (or None)

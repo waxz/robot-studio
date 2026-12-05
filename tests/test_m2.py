@@ -205,8 +205,10 @@ def test_joint_target_while_playing():
 
     cfg = AppConfig(simulators={"mujoco": SimulatorConfig(python=str(MUJOCO_PY)), "isaac": SimulatorConfig()})
     path = Path(__file__).parents[1] / "examples" / "anymal_d" / "project.yaml"
-    app = StudioApp(cfg, load_project(path).model_copy(update={"simulator": "mujoco"}), path, port=_free_port(),
-                    verbose=False)
+    from studio.project import ControllerRef
+
+    project = load_project(path).model_copy(update={"simulator": "mujoco", "controllers": [ControllerRef(use="joint_hold")]})
+    app = StudioApp(cfg, project, path, port=_free_port(), verbose=False)  # the joint hold: a controller to add
     key = ("anymal", "LF_KFE")
     try:
         app.start()

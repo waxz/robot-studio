@@ -62,6 +62,7 @@ def test_click_tools(tmp_path):
         assert app.tool["points"] == [pytest.approx([9.0, 3.5])]  # the next starts at its end
         app.start_tool("along", "roller")
         click(5.0, 10.52)
+        click(5.0, 10.52)  # the preview, then the same line again: created
         assert last().kind == "roller" and last().params["length"] == pytest.approx(20.5)
         app.start_tool("place", "ir_sensor")
         click(4.0, 3.5)
@@ -234,22 +235,36 @@ def test_sketch_manager_and_placing_from_sketch(tmp_path):
         app.set_view("focus")  # frames the selected line (no browser here: no error)
         # placing from the sketch: along a line, along an arc, a polygon belt filling the rectangle
         app.start_tool("along", "belt")
+        n = len(app.project.elements)
+        app._tool_point(app._snap_point([2.0, 3.02], 0.05))  # a preview first: nothing added yet
+        pend = app.tool["pending"]
+        assert len(app.project.elements) == n and pend["adds"][0]["params"]["length"] == pytest.approx(4.0)
+        assert pend["src"] == [pytest.approx([0, 3, 4, 3])]  # the sketch line it follows
+        app.set_reverse(True)  # R: the preview turns round
+        assert app.tool["pending"]["adds"][0]["xy"] == pytest.approx([4, 3])
+        app.set_reverse(False)
+        assert app.cancel_tool() and app.tool.get("pending") is None  # Esc drops it
         app._tool_point(app._snap_point([2.0, 3.02], 0.05))
+        app._tool_point(app._snap_point([2.5, 2.99], 0.05))  # the same line again: created
+        assert len(app.project.elements) == n + 1 and app.tool.get("pending") is None
         b = app.project.elements[-1]
         assert b.kind == "belt" and b.pose.pos[:2] == pytest.approx((0, 3)) and b.params["length"] == pytest.approx(4.0)
         app.start_tool("along", "curved_belt", reverse=True)
         app._tool_point(app._snap_point([5.0 + 0.7071, 0.7071], 0.05))
+        app.finish_tool()  # Enter: create the preview
         c = app.project.elements[-1]
         assert c.kind == "curved_belt" and c.params["radius"] == pytest.approx(1.0)
         assert (c.params["start_deg"], c.params["end_deg"]) == (pytest.approx(90.0), pytest.approx(0.0))  # reversed
         app.start_tool("shape", "polygon_belt")
         app._tool_point(app._snap_point([2.0, 0.5], 0.05))  # the right edge (2,0)-(2,1): the belt carries +y
+        app.finish_tool()  # Enter: create the preview
         pb = app.project.elements[-1]
         assert pb.kind == "polygon_belt" and pb.pose.rpy_deg[2] == pytest.approx(90.0)
         corners = parse_outline(pb.params["outline"])
         assert len(corners) == 4 and corners[1] == pytest.approx((1.0, 0.0))
         app.start_tool("shape", "polygon_belt", reverse=True)
         app._tool_point(app._snap_point([2.0, 0.5], 0.05))
+        app.finish_tool()  # Enter: create the preview
         assert app.project.elements[-1].pose.rpy_deg[2] == pytest.approx(-90.0)
         app.start_tool("shape", "polygon_belt")
         n = len(app.project.elements)
@@ -347,15 +362,17 @@ def test_tracking_pick_move_height_and_relations(tmp_path):
 
 
 def test_controllers_list_hold_without_rebuild_and_sketch_keys(tmp_path):
-    """Old files' `controller:` becomes the joint hold and that file; changing the hold's gains or switching it off is
-    no rebuild; the controller menu lists the project's step(io) files. In the sketch: Esc drops the piece in
-    progress, Close (C) closes a line chain; the snap marks."""
+    """No controller by default; old files' `controller:` becomes that file; changing the hold's gains or switching it
+    off is no rebuild; the controller menu (like the IK solvers') lists the joint hold only with a robot, the
+    project's step(io) files (not its helpers) and the examples. In the sketch: Esc drops the piece in progress,
+    Close (C) closes a line chain; the snap marks."""
     from studio.app import StudioApp, _snap_glyph
     from studio.config import AppConfig, SimulatorConfig
     from studio.project import Project, load_project, save_project
 
     old = Project.model_validate({"name": "o", "controller": "line.py"})
-    assert [c.use for c in old.controllers] == ["joint_hold", "line.py"] and "controller" not in old.model_dump()
+    assert [c.use for c in old.controllers] == ["line.py"] and "controller" not in old.model_dump()
+    assert Project(name="n").controllers == [] and Project(name="n").hold() is None
     path = tmp_path / "project.yaml"
     save_project(Project(name="k", elements=[{"id": "ground", "type": "ground"}]), path)
     (tmp_path / "line.py").write_text('"""A line."""\ndef step(io):\n    pass\n')
@@ -366,7 +383,14 @@ def test_controllers_list_hold_without_rebuild_and_sketch_keys(tmp_path):
     try:
         app.start()
         avail = app.controllers_available()
-        assert [c["use"] for c in avail["controllers"]] == ["joint_hold", "line.py"] and avail["in_use"] == ["joint_hold"]
+        kinds = {c["use"]: (c["kind"], c["error"]) for c in avail["controllers"]}
+        assert kinds["joint_hold"] == ("builtin", "needs a robot: it drives robot joints") and "helper.py" not in kinds
+        assert kinds["line.py"] == ("project", None) and kinds["example:parcel_counter.py"] == ("example", None)
+        assert avail["in_use"] == [] and not app.sim["hold"]  # nothing by default: limp
+        assert next(c for c in avail["controllers"] if c["use"] == "line.py")["description"] == "A line."
+        app.new_controller("example:parcel_counter.py")  # copied into the project, added
+        assert (tmp_path / "parcel_counter.py").is_file() and [c.use for c in app.project.controllers] == ["parcel_counter.py"]
+        app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold"}]}})
         scene = app.scene
         app.edit({"action": "project", "changes": {"controllers": [{"use": "joint_hold", "params": {"kp": 50}}]}})
         assert app.scene is scene and app.sim["kp"] == 50 and app.sim["hold"]  # the same scene: no rebuild

@@ -808,6 +808,13 @@ a bare number: a radius, or a length along the last direction).
   {element}`): the next click moves the element there (height and turn kept), then the tool ends.
 - Height: a conveyor added by a tool whose ends or corners lie on another conveyor takes that one's height.
 - Leaving the Designer tab ends Sketch and Place (a tool swallows 3D clicks, so selecting in Explore would not work).
+- Hover camera: the panel sends its canvas size; the server takes the client whose camera reports that image size
+  (CSS or device pixels), the latest moved among equals. Before, with a second browser open (a preview pane), the
+  ray came from the other camera: the mark landed 0.65 m off. A curve's centre snaps as a centre (circle), not an end.
+- From the sketch (`along`, `shape`): the click builds a preview (`_prepare`: the tool's own code run with `_add`
+  captured, plus the sketch lines followed), drawn as the source lines (orange), the footprint (green) and a travel
+  arrow; the same click again (the same adds) or `{finish}` adds it (`_confirm`), `{reverse}` re-prepares it turned,
+  `{cancel}` drops it.
 - Snap marks (`_snap_glyph`): green line segments around the target, as CAD draws them: a square (an end, an
   equipment end, a block, the first corner), a triangle (a midpoint), a circle (a centre), an X (an intersection), an
   hourglass (a point on a line); the grid and tracking keep the ball.
@@ -824,10 +831,16 @@ FILE`) loads as the joint hold and that file; a new project starts with the join
 (`sim.hold`, kp, kd, sent with every physics step) follows the project (`_sync_hold`); `/api/sim` still overrides it
 for the session. An edit that changes only built-in controllers does not rebuild the scene
 (`_same_but_builtin_controllers`): the physics keeps running. The worker gets the enabled files' absolute paths
-(`controller_files`); the flow loads each (an error stops only that one), runs them in order after the sensors, each
-with its own `io.memory`, and reports `controllers` [{file, running, error}] and the shared `log` (and `controller`,
-the first, as before). `POST /api/controllers` lists the menu: built in, the project folder's `*.py` with a
-`step(`, the workspace's `controllers/`.
+(`controller_files`, `example:NAME.py` resolved to studio/controllers/); the flow loads each (an error stops only that
+one), runs them in order after the sensors, each with its own `io.memory`, and reports `controllers` [{file, running,
+error, steps, log (its own lines)}] and the shared `log` (and `controller`, the first, as before). No controller by
+default (the joints limp); an old `controller: FILE` becomes that file. `POST /api/controllers`
+(studio/controller_plugins.py, like ik_plugins) lists the menu without importing anything (ast: the docstring, NAME,
+DESCRIPTION, a step function): the joint hold (an error "needs a robot" without one; the panel hides it), the
+project folder's step(io) files (helpers left out), the workspace's `controllers/`, the examples; and the ones in use
+with their descriptions. `new_controller(source)` copies an example or a shared one into the project (the copy
+replaces it in the list), or writes the template. The panel: the list (order, on/off, kind, status), an Add panel
+grouped by origin (Add, Copy to project, New from template, Rescan), and a details card for the selected one.
 - Views: every browser's camera framed on the scene (bodies and drawings): top (straight down, +y up on screen; the
   up direction is set first, setting it re-aims the camera), front (from -y), side (from +x), iso, fit (the same
   direction), focus (the same direction, framed on the selected sketch line or arc, else the selected element, else

@@ -313,6 +313,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if data.get("finish"):
                     app.finish_tool(close=bool(data.get("close")))
                     return self._json({"ok": True, "tool": app.tool})
+                if "reverse" in data and not data.get("mode"):  # the along / shape tools' direction (a preview turns)
+                    app.set_reverse(bool(data["reverse"]))
+                    return self._json({"ok": True, "tool": app.tool})
                 if data.get("cancel"):
                     return self._json({"ok": True, "cancelled": app.cancel_tool(), "tool": app.tool})
                 if data.get("input") is not None:
@@ -330,7 +333,7 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
                 return self._json({"ok": True, **app.controllers_available()})
             if path == "/api/hover":  # the pointer over the 3D view while a tool is on: the snapped point
-                return self._json({"ok": True, "hit": app.hover(float(data["u"]), float(data["v"]))})
+                return self._json({"ok": True, "hit": app.hover(float(data["u"]), float(data["v"]), data.get("size"))})
             if path == "/api/command":
                 return self._json({"ok": True, "flow": app.command(data)})
             if path == "/api/place":
@@ -387,7 +390,7 @@ class _Handler(BaseHTTPRequestHandler):
                                                                   int(data.get("n", 30)),
                                                                   bool(data.get("orientation", True)))})
             if path == "/api/new_controller":
-                return self._json({"ok": True, "path": str(app.new_controller())})
+                return self._json({"ok": True, "path": str(app.new_controller(data.get("source")))})
             if path == "/api/ik_new_solver":
                 return self._json({"ok": True, "path": str(app.new_ik_solver(data.get("name") or "my solver"))})
             if path == "/api/joints":
