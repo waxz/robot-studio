@@ -102,8 +102,17 @@ def apply_edit(project: Project, edit: dict) -> Project:
         return ids.index(eid)
 
     if action == "add":
-        els.append(new_element(edit.get("kind", "box"), ids, edit.get("asset"), edit.get("pos"), edit.get("base"),
-                               edit.get("name")))
+        if edit.get("kind") == "sketch":  # a drawing made in the studio: a layout with lines and no file
+            els.append({"id": unique_id("sketch", ids), "type": "layout", "lines": edit.get("lines") or [],
+                        "origin": "drawing"})
+        else:
+            el = new_element(edit.get("kind", "box"), ids, edit.get("asset"), edit.get("pos"), edit.get("base"),
+                             edit.get("name"))
+            if edit.get("rpy_deg") is not None and "pose" in el:
+                el["pose"]["rpy_deg"] = list(edit["rpy_deg"])
+            if edit.get("params") and el.get("type") == "generator":
+                el["params"] = dict(edit["params"])
+            els.append(el)
     elif action == "update":
         k = find(edit["id"])
         changes = dict(edit.get("changes") or {})
@@ -126,7 +135,7 @@ def apply_edit(project: Project, edit: dict) -> Project:
             raise ValueError(f"no physics settings for '{sim}'")
         data["physics"][sim] = _merge(data["physics"][sim], edit.get("changes") or {})
     elif action == "project":
-        changes = {k: v for k, v in (edit.get("changes") or {}).items() if k in ("name", "simulator")}
+        changes = {k: v for k, v in (edit.get("changes") or {}).items() if k in ("name", "simulator", "controller")}
         data.update(changes)
     else:
         raise ValueError(f"unknown edit action '{action}'")

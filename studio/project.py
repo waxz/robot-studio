@@ -82,7 +82,8 @@ class LayoutElement(_Strict):
     drawing's lower-left corner at the pose; "drawing" its own 0,0. `color` None: the drawing's layer colours."""
     id: str
     type: Literal["layout"] = "layout"
-    file: str  # relative to the project folder
+    file: str | None = None  # relative to the project folder; none: a sketch drawn in the studio (`lines`)
+    lines: list[tuple[float, float, float, float]] = Field(default_factory=list)  # sketch: x0, y0, x1, y1 (m)
     units: Literal["auto", *UNITS] = "auto"
     origin: Literal["lower_left", "drawing"] = "lower_left"
     pose: Pose = Field(default_factory=Pose)
@@ -136,6 +137,7 @@ class Project(_Strict):
     physics: Physics = Field(default_factory=Physics)
     elements: list[Element] = Field(default_factory=list)
     constraints: list[dict[str, Any]] = Field(default_factory=list)  # M3
+    controller: str | None = None  # the line's logic: a Python file with step(io), relative to the project (MuJoCo)
 
     @field_validator("elements")
     @classmethod
@@ -186,14 +188,18 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
     if library is None:
         library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
+    if data.get("controller"):
+        data["controller"] = str((base / Path(data["controller"]).expanduser()).resolve())
     for el in data["elements"]:
         if el["type"] == "layout":  # read here (ezdxf is the studio's): the workers get plain boxes
-            el["file"] = str((base / Path(el["file"]).expanduser()).resolve())
+            if el.get("file"):
+                el["file"] = str((base / Path(el["file"]).expanduser()).resolve())
             el["boxes"] = []
             try:
                 from studio.cad import dxf
 
-                d = dxf.read(el["file"], el["units"], el["skip"], el["origin"])
+                d = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
+                     else dxf.from_lines(el.get("lines") or []))
                 el["boxes"], msgs = dxf.walls(d, el["walls"], el["wall_thickness"], el["hidden_layers"])
             except Exception as e:  # a missing or unreadable drawing must not stop the rest of the project
                 msgs = [str(e)]

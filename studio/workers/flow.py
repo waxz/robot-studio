@@ -22,10 +22,9 @@ moving `group`, drawn-only). This module runs inside the MuJoCo worker, between 
   sensors    rays that see only parcels (geom group 3): an IR photo-eye one beam, a laser banner a curtain of beams;
              blocked state and rising edges
 
-Commands change the motors and the rest while running (studio app: POST /api/command). Two small automatic modes
-stand in for a PLC: a diverter with a `trigger` (a sensor's id) pushes every `every`-th parcel that sensor sees,
-`delay` s after it, for `hold` s; an elevator with auto "cycle" loads at level 0, stops its `infeed` conveyor, lifts,
-unloads at the top level, and comes back down.
+Commands change the motors and the rest while running (studio app: POST /api/command). The line's logic, the PLC
+program, is the project's controller: a Python file whose step(io) runs once per frame after the sensors
+(ControllerIO below; reusable blocks and the full list in studio/workers/controls.py).
 """
 
 from __future__ import annotations
@@ -139,10 +138,10 @@ class Unit:
         self.inside = set()
         self.beam_state: list[bool] = []
         self.rng = np.random.default_rng(int(self.p.get("seed", 1)) + 7)
-        self.seen_edges = self.triggers = 0       # diverter auto
-        self.push_at = self.retract_at = None
-        self.phase, self.empty_since = "load", None  # elevator auto
         self.touch: set[int] = set()              # parcels on this conveyor (last step)
+        self.notes: dict = {}                     # what the controller shows in this element's live block
+        self.measure: dict | None = None          # a top-down banner's last parcel
+        self.passing: dict | None = None          # ... and the one under it now
 
     # ---- frames ------------------------------------------------------------------------------------------------
     def local(self, x: np.ndarray) -> np.ndarray:
@@ -193,11 +192,10 @@ class Unit:
             m = self.motors["belt"]
             out.update(speed=m.actual, set=m.set, run=self.run)
         if self.kind == "diverter":
-            out.update(stroke=self.motors["stroke"].actual, stroke_set=self.motors["stroke"].set,
-                       trigger=self.p["trigger"], pushes=self.triggers // max(1, int(self.p["every"])))
+            out.update(stroke=self.motors["stroke"].actual, stroke_set=self.motors["stroke"].set)
         if self.kind == "elevator":
-            out.update(level=self.motors["lift"].actual, level_set=self.motors["lift"].set, phase=self.phase,
-                       auto=self.p["auto"], on_deck=len(self.touch))
+            out.update(level=self.motors["lift"].actual, level_set=self.motors["lift"].set, on_deck=len(self.touch),
+                       levels=max(2, int(self.p["levels"])), length=self.p["length"])
         if self.kind == "wheel_sorter":
             out.update(steer=[self.motors[f"steer{i}"].actual for i in range(self.rows)],
                        steer_set=[self.motors[f"steer{i}"].set for i in range(self.rows)],
@@ -211,17 +209,111 @@ class Unit:
                        capacity=int(self.p["capacity"]))
         if self.kind in ("ir_sensor", "laser_banner"):
             out.update(blocked=any(self.beam_state), beams=list(self.beam_state), edges=self.edges)
+        if self.kind == "laser_banner" and self.p["mount"] == "top":
+            out.update(measured=self.measure)
+        if self.notes:
+            out["notes"] = dict(self.notes)
         return out
+
+
+class ControllerIO:
+    """What a project's controller sees and does (studio/workers/controls.py has the list and examples)."""
+
+    def __init__(self, flow: "Flow"):
+        self._f = flow
+        self.memory: dict = {}
+        self.lines: list[str] = []
+        self._queue: list[tuple[float, str, dict]] = []
+        self._edges_seen: dict[str, int] = {}
+
+    def _unit(self, eid: str) -> Unit:
+        u = self._f.units.get(eid)
+        if u is None:
+            raise KeyError(f"no conveyor, source, chute or sensor '{eid}'")
+        return u
+
+    @property
+    def t(self) -> float:
+        return float(self._f.d.time)
+
+    def state(self, eid: str) -> dict:
+        return self._unit(eid).state()
+
+    def blocked(self, sensor: str) -> bool:
+        return any(self._unit(sensor).beam_state)
+
+    def new_edges(self, sensor: str) -> int:
+        u = self._unit(sensor)
+        n = u.edges - self._edges_seen.get(sensor, 0)  # since the last scan (the first: since the reset)
+        self._edges_seen[sensor] = u.edges
+        return max(0, n)
+
+    def measured(self, sensor: str) -> dict | None:
+        return self._unit(sensor).measure
+
+    def parcels_on(self, eid: str) -> list[list[float]]:
+        u = self._unit(eid)
+        return [u.local(self._f.d.xipos[self._f.parcels[k]["body"]]).tolist() for k in sorted(u.touch)]
+
+    def command(self, eid: str, **cmd) -> None:
+        self._f.command({"element": eid, **cmd})
+
+    def later(self, seconds: float, eid: str, **cmd) -> None:
+        self._queue.append((self.t + float(seconds), eid, cmd))
+
+    def note(self, eid: str, **values) -> None:
+        self._unit(eid).notes.update(values)
+
+    def log(self, *text) -> None:
+        self.lines.append(f"{self.t:8.2f}  " + " ".join(str(x) for x in text))
+        del self.lines[:-50]
+
+    def _due(self) -> None:
+        now = self.t
+        due = [q for q in self._queue if q[0] <= now]
+        self._queue = [q for q in self._queue if q[0] > now]
+        for _, eid, cmd in sorted(due, key=lambda q: q[0]):
+            self.command(eid, **cmd)
+
+    def reset(self) -> None:
+        self.memory.clear()
+        self._queue.clear()
+        self._edges_seen.clear()
+        self.lines.clear()
+
+
+def load_controller(path: str):
+    """The controller module (reloaded every build), or raise with the reason."""
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(f"studio_controller_{abs(hash(path))}", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(mod)
+    if not callable(getattr(mod, "step", None)):
+        raise ValueError(f"{path}: no step(io) function")
+    return mod
 
 
 class Flow:
     """Everything above for one scene. Built after the model compiles, from the generator elements and their bodies."""
 
     def __init__(self, m, d, elements: list[dict], parts: dict[str, list[tuple[int, dict]]],
-                 parcels: dict[str, list[dict]], traction: str = "kinematic"):
-        """parts: element id -> [(body id, shape)]; parcels: source id -> [{"body", "size", "mass"}]."""
+                 parcels: dict[str, list[dict]], traction: str = "kinematic", controller: str | None = None):
+        """parts: element id -> [(body id, shape)]; parcels: source id -> [{"body", "size", "mass"}];
+        controller: a Python file with step(io) (studio/workers/controls.py)."""
         self.m, self.d = m, d
         self.traction = traction
+        self.io = ControllerIO(self)
+        self.controller_file, self.controller, self.controller_error = controller, None, None
+        if controller:
+            try:
+                self.controller = load_controller(controller)
+            except Exception as e:  # a broken controller must not stop the scene: say why
+                import traceback
+
+                self.controller_error = "".join(traceback.format_exception_only(type(e), e)).strip()
         self.machine = np.zeros(m.ngeom, bool)  # geoms of moving machines that push (a diverter's plate)
         self.units: dict[str, Unit] = {}
         ngeom = m.ngeom
@@ -272,6 +364,26 @@ class Flow:
             u.place_mocap(self.d)
         for s in self.parcels:
             self._park(s)
+        self.io.reset()
+        if self.controller is not None:
+            self._call("reset")
+
+    def _call(self, name: str) -> None:
+        """Run the controller's reset or step; an error stops it (until the next build) and is shown."""
+        mod = self.controller
+        try:
+            fn = getattr(mod, name, None)
+            if fn is not None:
+                fn(self.io)
+            elif name == "reset":
+                for block in getattr(mod, "LOGIC", []):
+                    if hasattr(block, "reset"):
+                        block.reset(self.io)
+        except Exception:
+            import traceback
+
+            self.controller_error = traceback.format_exc(limit=4)
+            self.controller = None
 
     def _park(self, s: dict) -> None:
         m, d = self.m, self.d
@@ -305,6 +417,8 @@ class Flow:
             for mtr in u.motors.values():
                 mtr.step(dt)
             u.place_mocap(self.d)
+            if u.kind == "laser_banner" and u.p["mount"] == "top":  # a measuring curtain scans at the physics rate
+                self._sense(u)
         self._traction(dt)
 
     def _traction(self, dt: float) -> None:
@@ -402,64 +516,14 @@ class Flow:
                 self._spawn(u, t)
             elif u.kind == "chute":
                 self._chute(u)
-            elif u.kind in ("ir_sensor", "laser_banner"):
+            elif u.kind == "ir_sensor" or (u.kind == "laser_banner" and u.p["mount"] != "top"):
                 self._sense(u)
-        for u in self.order:  # the automatic modes, after the sensors
-            if u.kind == "diverter" and u.p["trigger"]:
-                self._divert_auto(u, t)
-            elif u.kind == "elevator" and u.p["auto"] == "cycle":
-                self._elevator_auto(u, t)
+        self.io._due()  # commands the controller asked for earlier
+        if self.controller is not None:  # the controller's scan, after the sensors
+            self._call("step")
         for s in self.parcels:  # fell off the world
             if s["active"] and d.qpos[s["q"] + 2] < -2.0:
                 self._park(s)
-
-    def _divert_auto(self, u: Unit, t: float) -> None:
-        sensor = self.units.get(u.p["trigger"])
-        if sensor is not None and sensor.edges > u.seen_edges:
-            u.triggers += sensor.edges - u.seen_edges
-            u.seen_edges = sensor.edges
-            if u.triggers % max(1, int(u.p["every"])) == 0:
-                u.push_at = t + u.p["delay"]
-        if u.push_at is not None and t >= u.push_at:
-            u.motors["stroke"].set, u.push_at, u.retract_at = 1.0, None, t + u.p["hold"]
-        if u.retract_at is not None and t >= u.retract_at:
-            u.motors["stroke"].set, u.retract_at = 0.0, None
-
-    def _set_run(self, u: Unit | None, run: bool) -> None:
-        if u is not None and "belt" in u.motors:
-            u.motors["belt"].set = getattr(u, "speed_cmd", u.p["speed"]) if run and u.run else 0.0
-
-    def _elevator_auto(self, u: Unit, t: float) -> None:
-        """load (level 0, deck running) -> a parcel past the middle: lift (deck and infeed stopped) -> unload at the
-        top (deck running) -> the deck empty for 0.8 s: lower -> load."""
-        lift, top = u.motors["lift"], max(2, int(u.p["levels"])) - 1
-        infeed = self.units.get(u.p["infeed"])
-        loaded = [k for k in u.touch if u.local(self.d.xipos[self.parcels[k]["body"]])[0] > 0.55 * u.p["length"]]
-        if u.phase == "load":
-            lift.set = 0.0
-            self._set_run(u, abs(lift.actual) < 0.005)
-            self._set_run(infeed, True)
-            if loaded and abs(lift.actual) < 0.005:
-                u.phase = "lift"
-        if u.phase == "lift":
-            self._set_run(u, False)
-            self._set_run(infeed, False)
-            lift.set = float(top)
-            if abs(lift.actual - top) < 0.005:
-                u.phase, u.empty_since = "unload", None
-        if u.phase == "unload":
-            self._set_run(u, True)
-            if u.touch:
-                u.empty_since = None
-            elif u.empty_since is None:
-                u.empty_since = t
-            elif t - u.empty_since > 0.8:
-                u.phase = "lower"
-        if u.phase == "lower":
-            self._set_run(u, False)
-            lift.set = 0.0
-            if abs(lift.actual) < 0.005:
-                u.phase = "load"
 
     def _in_box(self, u: Unit, x, x0, x1, y0, y1, z0, z1) -> bool:
         lx = u.local(x)
@@ -505,14 +569,47 @@ class Flow:
     def _sense(self, u: Unit) -> None:
         gid = np.array([-1], np.int32)
         was = any(u.beam_state)
-        state = []
+        state, hit = [], []
         for p0, v in u.beams:
             length = float(np.linalg.norm(v))
             dist = mujoco.mj_ray(self.m, self.d, p0, v / length, self.geomgroup, 0, -1, gid)
             state.append(bool(0 <= dist <= length))
+            if state[-1]:
+                hit.append(int(gid[0]))
         u.beam_state = state
         if any(state) and not was:
             u.edges += 1
+        if u.kind == "laser_banner" and u.p["mount"] == "top":
+            self._measure(u, state, hit)
+
+    def _measure(self, u: Unit, state: list[bool], hit: list[int]) -> None:
+        """A top-down light curtain across the conveyor: while a parcel passes, its width is the spread of the blocked
+        beams (to one beam pitch) and its length the distance it travels under them, from the speed of the parcel the
+        beams hit (as an encoder on the conveyor would give)."""
+        t = float(self.d.time)
+        dt = t - getattr(u, "last_t", t)
+        u.last_t = t
+        n = len(state)
+        pitch = u.p["span"] / max(n - 1, 1)
+        if any(state):
+            ys = [-u.p["span"] / 2 + k * pitch for k, b in enumerate(state) if b]
+            if u.passing is None:
+                u.passing = {"ymin": min(ys), "ymax": max(ys), "length": 0.0}
+            g = u.passing
+            g["ymin"], g["ymax"] = min(g["ymin"], min(ys)), max(g["ymax"], max(ys))
+            speeds = []
+            for geom in hit:
+                k = self.parcel_of[geom] if 0 <= geom < len(self.parcel_of) else -1
+                if k >= 0:
+                    vel = self.d.qvel[self.parcels[k]["v"]:self.parcels[k]["v"] + 3]
+                    speeds.append(abs(float(u.R[:, 0] @ vel)))  # along the travel (the sensor's x)
+            if speeds:
+                g["length"] += float(np.mean(speeds)) * dt
+        elif u.passing is not None:
+            g = u.passing
+            u.measure = {"width": round(g["ymax"] - g["ymin"] + pitch, 4), "length": round(g["length"], 4),
+                         "pitch": round(pitch, 4), "time": round(t, 2), "count": u.edges}
+            u.passing = None
 
     # ---- commands and state ------------------------------------------------------------------------------------------
     def command(self, msg: dict) -> None:
@@ -523,6 +620,14 @@ class Flow:
             if msg.get("clear"):
                 for s in self.parcels:
                     self._park(s)
+                for u in self.order:
+                    u.inside.clear()
+                    u.full = False
+            if "sources" in msg:
+                for u in self.order:
+                    if u.kind == "source":
+                        u.on = bool(msg["sources"])
+                        u.next = min(u.next, float(self.d.time) + 0.1)
             return
         u = self.units.get(eid)
         if u is None:
@@ -571,4 +676,7 @@ class Flow:
 
     def state(self) -> dict:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),
-                "units": {u.id: u.state() for u in self.order}}
+                "units": {u.id: u.state() for u in self.order},
+                "controller": {"file": self.controller_file, "running": self.controller is not None,
+                               "error": self.controller_error, "log": self.io.lines[-12:]}
+                if self.controller_file else None}

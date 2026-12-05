@@ -103,6 +103,15 @@ follow. `examples/factory_layout` has both: the drawing comes from `tools/make_e
 
 ![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
 
+Lay the equipment out in the 3D view: with "Click to place" on (Project tab, Place and draw), a conveyor goes from
+its start click to its end click (the next one starts where it ended), a curve from its centre, start and end, a
+conveyor "along a drawing line" follows the line of the plan you click, and the rest goes where you click (a sensor
+or a source on a conveyor turns with it and takes its height). Every click snaps to the drawing's endpoints and
+block references, to the ends of the equipment already placed, to midpoints, onto a line, or to a 5 cm grid. Sketch
+draws lines like a CAD sketch, kept in the project, that can become walls.
+
+![Place and draw: a belt from its start click to its end click, snapping to the plan](docs/images/place_tools.jpg)
+
 With MuJoCo the line runs. Sources drop parcels (random sizes and masses in a range, every interval, when their area is
 clear), conveyors carry them at their motors' speeds (straight and curved belts and rollers, a wheel sorter with a
 steer motor per row and a motor per wheel, an elevator's deck), the diverter's pusher and the elevator's carriage
@@ -110,9 +119,19 @@ move, IR photo-eyes and laser banners see the parcels, and chutes count them (re
 full). Parcels ride the conveyors the way plc_simulator's kinematic traction does: they take the surface's speed,
 turn with a curve and stay upright, while falling, stacking and pushing are MuJoCo's physics. Select any of it in
 Explore to see its motors and counts live and to command it (speed, run and stop, push, go to a level, steer a row);
-a diverter can fire on a sensor and an elevator can cycle on its own. `examples/conveyor_line` runs a whole line.
+the simulation bar clears all parcels and switches the sources. Chutes can have a slide from the conveyor's height,
+and a diverter's discharge side (or a wheel sorter's, or any belt's, or gaps in it where conveyors merge) has no frame
+in the way. A laser banner mounted on top, over the gap between two conveyors, measures each parcel's length and width.
+
+The line's logic is the project's controller: a Python file whose `step(io)` runs once per frame, like a PLC scan,
+reading sensors and commanding motors (`studio/workers/controls.py` lists what `io` offers and has ready-made blocks:
+push on a sensor, steer on a sensor, an elevator cycle, a zipper merge gate, an interlock). The Project tab shows its
+state and log; "New..." writes one from a template. `examples/conveyor_line` and `examples/merge_demo` run whole
+lines.
 
 ![The conveyor line running: parcels, sensor beams, the diverter's live state](docs/images/conveyor_line.jpg)
+
+![A merge line: two inductions zipper-merging, the wheel deck sorting, the controller's log of measured parcels](docs/images/merge_line.jpg)
 
 ### Projects, workspaces and the robot library
 
@@ -191,6 +210,8 @@ above.
   diverter, a wheel sorter and an elevator, and two arms placed on the plan's robot bases.
 - `examples/conveyor_line`: a running line in MuJoCo: a source, belts, curved belt and rollers, a diverter on a
   photo-eye, a reject chute, a laser banner, an elevator to a second level, a wheel sorter and a chute that fills.
+- `examples/merge_demo`: a merge line after plc_simulator's demo: two side inductions with merge gates, a measuring
+  light curtain, a wheel sorter and a branch, chutes with slides; its logic in `controller.py`.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

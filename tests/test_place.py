@@ -1,0 +1,80 @@
+"""Place and draw (studio/app.py: click tools in the 3D view) and side frame gaps."""
+
+import socket
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+import yaml
+
+pytest.importorskip("ezdxf")
+
+from studio.workers.shapes import _frame_pieces, expand  # noqa: E402
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_frame_gaps():
+    assert _frame_pieces(3.0, [(1.0, 1.5)]) == [(0.0, 1.0), (1.5, 3.0)]
+    assert _frame_pieces(3.0, [(2.5, 3.5), (-1, 0.01)]) == [(0.01, 2.5)]
+    parts = expand({"id": "b", "type": "generator", "kind": "belt", "pose": {"pos": [0, 0, 0]},
+                    "params": {"length": 3.0, "openings": "left:1.0-1.5", "open_side": "right"}})
+    frames = [q for q in parts if "frame" in q["name"]]
+    tops = sorted(round(q["pos"][0], 3) for q in frames if q["pos"][1] > 0 and q["pos"][2] > 0.6)
+    assert tops == [0.5, 2.25]  # the left frame around its gap
+    assert all(q["pos"][2] < 0.65 for q in frames if q["pos"][1] < 0)  # the right side: only a rail below the belt
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_click_tools(tmp_path):
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    src = ROOT / "examples" / "factory_layout"
+    (tmp_path / "plan.dxf").write_bytes((src / "plan.dxf").read_bytes())
+    doc = yaml.safe_load((src / "project.yaml").read_text())
+    doc["elements"] = [e for e in doc["elements"] if e["type"] != "robot"]
+    (tmp_path / "project.yaml").write_text(yaml.safe_dump(doc))
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    path = tmp_path / "project.yaml"
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        click = lambda x, y: app._tool_click(NS(ray_origin=(x, y, 10.0), ray_direction=(0.0, 0.0, -1.0)))  # noqa: E731
+        last = lambda: app.project.elements[-1]  # noqa: E731
+        assert app._snap((1.52, 3.49, 10), (0, 0, -1))["point"] == pytest.approx([1.5, 3.5])  # an equipment end
+        assert app._snap((5.0, 10.52, 10), (0, 0, -1))["snap"] == "on a line"
+        assert app._snap((3.03, 6.02, 10), (0, 0, -1)) == {"point": pytest.approx([3.05, 6.0]), "snap": "grid"}
+        app.start_tool("line", "belt")
+        click(1.52, 3.49)
+        click(9.0, 3.51)
+        e = last()
+        assert e.kind == "belt" and e.pose.pos[:2] == pytest.approx((1.5, 3.5)) and e.params["length"] == pytest.approx(7.5)
+        assert app.tool["points"] == [pytest.approx([9.0, 3.5])]  # the next starts at its end
+        app.start_tool("along", "roller")
+        click(5.0, 10.52)
+        assert last().kind == "roller" and last().params["length"] == pytest.approx(20.5)
+        app.start_tool("place", "ir_sensor")
+        click(4.0, 3.5)
+        assert last().kind == "ir_sensor" and last().params["beam_height"] == pytest.approx(0.85)
+        app.start_tool("curve", "curved_belt")
+        for x, y in ((12, 6), (12, 5), (13, 6)):
+            click(x, y)
+        assert last().params == {"radius": 1.0, "start_deg": -90.0, "end_deg": 0.0}
+        app.start_tool("sketch")
+        for x, y in ((2, 6), (4, 6), (4, 8)):
+            click(x, y)
+        assert last().type == "layout" and last().file is None and len(last().lines) == 2
+        assert app._snap((4.02, 7.97, 10), (0, 0, -1))["snap"] == "endpoint"  # the sketch snaps too
+        app.stop_tool()
+        assert app.tool is None and app.error is None
+    finally:
+        app.close()

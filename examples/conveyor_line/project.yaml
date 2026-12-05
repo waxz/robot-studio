@@ -1,35 +1,45 @@
-# A running conveyor line (MuJoCo): parcels from a source travel a belt, a curved belt and rollers; a photo-eye makes
-# the diverter push every second parcel into a chute that removes them; the rest ride a belt past a laser banner onto
-# an elevator, which lifts each one to the upper level (and stops its infeed meanwhile); up there a curved roller
-# conveyor, a wheel sorter and a belt take them to a chute that keeps them, full at 8.
+# A running conveyor line (MuJoCo): parcels from a source travel a belt (measured by a light curtain over the gap at
+# its end), a curved belt and rollers; the diverter pushes every second parcel down a slide into a chute that removes
+# them; the rest ride a belt past a laser banner onto an elevator, which lifts each one to the upper level; up there a
+# curved roller conveyor and a wheel sorter, which sends every second parcel down a side chute, and a belt to a chute
+# that keeps them, full at 8. The logic is controller.py (the line's PLC program).
 #   ~/.venv-studio/bin/studio serve examples --project conveyor_line        then Play
 # Explore -> select a conveyor, the source, a chute or a sensor: its motors and counts, live, and commands.
 schema_version: 1
 name: Conveyor line
 simulator: mujoco
+controller: controller.py
 elements:
   - {id: ground, type: ground}
   - {id: source_1, type: generator, kind: source, pose: {pos: [0.1, 0, 0]},
      params: {length: 0.8, width: 0.5, interval: 4.0, jitter: 0.5, max_length: 0.45, max_width: 0.4, max_height: 0.3, pool: 24}}
-  - {id: belt_in, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 4.0, speed: 0.6}}
+  - {id: belt_in, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 3.9, speed: 0.6}}
   - {id: eye_1, type: generator, kind: ir_sensor, pose: {pos: [3.5, 0, 0]}}
+  - {id: scan_1, type: generator, kind: laser_banner, pose: {pos: [3.95, 0, 0]},
+     params: {mount: top, span: 0.6, beams: 25, beam_bottom: 0.6, beam_top: 1.35}}
   - {id: curve_1, type: generator, kind: curved_belt, pose: {pos: [4, 1, 0]},
      params: {radius: 1.0, start_deg: -90, end_deg: 0, speed: 0.6}}
   - {id: roller_1, type: generator, kind: roller, pose: {pos: [5, 1, 0], rpy_deg: [0, 0, 90]}, params: {length: 3.0, speed: 0.6}}
   - {id: eye_2, type: generator, kind: ir_sensor, pose: {pos: [5, 3.2, 0], rpy_deg: [0, 0, 90]}}
   - {id: diverter_1, type: generator, kind: diverter, pose: {pos: [5, 4, 0], rpy_deg: [0, 0, 90]},
-     params: {length: 1.0, speed: 0.6, trigger: eye_2, every: 2, delay: 1.9, hold: 0.9, push_speed: 0.7}}
-  - {id: chute_reject, type: generator, kind: chute, pose: {pos: [3.3, 4.5, 0]},
-     params: {length: 1.3, width: 0.95, wall: 0.4, mode: delete}}
+     params: {length: 1.0, speed: 0.6, push_speed: 0.7}}
+  # the slide starts at the diverter's open side (x 4.67) and runs down into the bin (yaw 180: towards -x)
+  - {id: chute_reject, type: generator, kind: chute, pose: {pos: [4.07, 4.5, 0], rpy_deg: [0, 0, 180]},
+     params: {length: 0.9, width: 0.95, wall: 0.4, mode: delete, slide: 0.6, entry_height: 0.75}}
   - {id: belt_2, type: generator, kind: belt, pose: {pos: [5, 5, 0], rpy_deg: [0, 0, 90]}, params: {length: 2.0, speed: 0.6}}
   - {id: banner_1, type: generator, kind: laser_banner, pose: {pos: [5, 6, 0], rpy_deg: [0, 0, 90]}}
   - {id: lift_1, type: generator, kind: elevator, pose: {pos: [5, 7, 0], rpy_deg: [0, 0, 90]}, color: [0.03, 0.57, 0.70],
-     params: {length: 1.4, width: 0.8, speed: 0.6, lift_speed: 0.5, auto: cycle, infeed: belt_2}}
+     params: {length: 1.4, width: 0.8, speed: 0.6, lift_speed: 0.5}}
   - {id: belt_up, type: generator, kind: belt, pose: {pos: [5, 8.4, 0], rpy_deg: [0, 0, 90]},
      params: {length: 2.5, height: 1.75, speed: 0.6}}
   - {id: curve_2, type: generator, kind: curved_roller, pose: {pos: [6, 10.9, 0]},
      params: {radius: 1.0, start_deg: 180, end_deg: 90, height: 1.75, speed: 0.6}}
-  - {id: sorter_1, type: generator, kind: wheel_sorter, pose: {pos: [6, 11.9, 0]}, params: {length: 1.0, height: 1.75, speed: 0.6}}
+  - {id: eye_3, type: generator, kind: ir_sensor, pose: {pos: [5.97, 11.9, 0]}, params: {beam_height: 1.85}}
+  - {id: sorter_1, type: generator, kind: wheel_sorter, pose: {pos: [6, 11.9, 0]},
+     params: {length: 1.0, height: 1.75, speed: 0.6, open_side: right}}
+  # below the sorter's open right side: a slide from the upper level down into a raised bin (yaw -90: towards -y)
+  - {id: chute_side, type: generator, kind: chute, pose: {pos: [6.5, 10.57, 0], rpy_deg: [0, 0, -90]},
+     params: {length: 0.9, width: 0.9, height: 0.8, wall: 0.4, mode: delete, slide: 1.0, entry_height: 1.75}}
   - {id: belt_out, type: generator, kind: belt, pose: {pos: [7, 11.9, 0]}, params: {length: 2.0, height: 1.75, speed: 0.6}}
   - {id: chute_out, type: generator, kind: chute, pose: {pos: [9.05, 11.9, 0]},
      params: {length: 1.4, width: 1.2, height: 0.3, wall: 0.6, capacity: 8, mode: keep}}

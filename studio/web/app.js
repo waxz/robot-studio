@@ -5,6 +5,11 @@ const S = {
   state: null, type: "all", element: null, search: "", collapsed: new Set(), tab: "explore",
   sort: { col: "mass", dir: -1 }, dragging: false, inflight: false, pending: null,
 };
+// optional parts are written `cond ? part : null`: replaceChildren would show them as the text "null"
+const _replaceChildren = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) {
+  return _replaceChildren.apply(this, kids.filter((k) => k !== null && k !== undefined && k !== false));
+};
 const $ = (q) => document.querySelector(q);
 const $$ = (q) => Array.from(document.querySelectorAll(q));
 
@@ -778,14 +783,14 @@ function renderProject() {
   $$("#proj-sim button").forEach((b) => b.classList.toggle("active", b.dataset.sim === p.doc.simulator));
 
   $("#add-grid").replaceChildren(...ADD.map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : kind === "layout" ? "a 2D CAD drawing (DXF) on the floor, to place robots and equipment by" : `add a ${kind}`,
-    onclick: () => { if (kind === "robot") showLibrary(); else if (kind === "layout") showLayoutRow(); else edit({ action: "add", kind }); } },
+    onclick: () => { if (kind === "robot") showLibrary(); else if (kind === "layout") showLayoutRow(); else if (S.placeClick) placeTool(kind); else edit({ action: "add", kind }); } },
     h("span", { class: "glyph" }, glyph), label)),
     ...(p.doc.elements.some((e) => e.type === "ground") ? [] : [h("button", { class: "add-btn", onclick: () => edit({ action: "add", kind: "ground" }) }, h("span", { class: "glyph" }, "▁"), "Ground")]));
 
   const target = editTarget();
   $("#el-list").replaceChildren(...p.doc.elements.map((e) => {
     const icon = e.type === "robot" ? "◆" : e.type === "ground" ? "▁" : e.type === "layout" ? "▦" : e.type === "generator" ? (ADD.find((a) => a[0] === e.kind) || [0, "▣"])[1] : ADD.find((a) => a[0] === e.shape)[1];
-    const what = e.type === "prop" ? e.shape : e.type === "generator" ? e.kind : e.type === "robot" ? e.asset.split("/").pop() : e.type === "layout" ? e.file.split("/").pop() : "plane";
+    const what = e.type === "prop" ? e.shape : e.type === "generator" ? e.kind : e.type === "robot" ? e.asset.split("/").pop() : e.type === "layout" ? (e.file ? e.file.split("/").pop() : `sketch · ${e.lines.length} lines`) : "plane";
     const sc = s.elements && s.elements.find((x) => x.id === e.id);
     return h("div", { class: "el-row " + (e.id === target ? "selected" : ""), onclick: () => { S.editId = e.id; if (e.type !== "ground" && s.bodies) select(selRobot(e.id)); renderProject(); } },
       h("span", { class: "icon" }, icon),
@@ -796,6 +801,8 @@ function renderProject() {
   }));
   renderElementForm(target);
   renderPhysicsForm();
+  renderController();
+  renderToolStatus();
 }
 
 function renderElementForm(id) {
@@ -896,7 +903,7 @@ function renderPhysicsForm() {
   row("gravity m/s²", xyzInput(ph.gravity, ["x", "y", "z"], (v) => set({ gravity: v }), { step: 0.1, digits: 2 }));
   $("#physics-form").replaceChildren(h("div", { class: "card-title" }, `Physics · ${sim === "mujoco" ? "MuJoCo" : "Isaac"}`,
     h("span", { class: "hint" }, " (saved in the project; the bar above changes gravity for this session only)")), h("div", { class: "form" }, ...rows),
-    sim === "isaac" ? h("div", { class: "hint", style: "margin-top:6px" }, "Isaac uses the magnitude of gravity along −z.") : null);
+    ...(sim === "isaac" ? [h("div", { class: "hint", style: "margin-top:6px" }, "Isaac uses the magnitude of gravity along −z.")] : []));
 }
 
 function filePrompt(mode) {      // "saveas" | "open": the path row under the file buttons
@@ -935,8 +942,8 @@ function flowBlock(eid, d) {
     row(d.kind === "elevator" ? "deck m/s" : "speed m/s", numInput(p.speed, (v) => flowCmd(eid, { speed: v }), { step: 0.1, title: "the motor's set speed (negative: reverse)" }),
       btn("▶ Run", { run: true }), btn("■ Stop", { run: false }));
   }
-  if (d.kind === "diverter") row("pusher", btn("Push", { push: true }), btn("Retract", { push: false }), p.trigger ? h("i", { class: "hint" }, `also on ${p.trigger}`) : null);
-  if (d.kind === "elevator") row("go to level", ...Array.from({ length: Math.max(2, p.levels) }, (_, k) => btn(String(k), { level: k })), p.auto === "cycle" ? h("i", { class: "hint" }, "auto cycle runs it") : null);
+  if (d.kind === "diverter") row("pusher", btn("Push", { push: true }), btn("Retract", { push: false }));
+  if (d.kind === "elevator") row("go to level", ...Array.from({ length: Math.max(2, p.levels) }, (_, k) => btn(String(k), { level: k })));
   if (d.kind === "wheel_sorter") {
     row("wheels m/s", numInput(p.speed, (v) => flowCmd(eid, { wheel_speed: v }), { step: 0.1, title: "every wheel's motor" }), btn("▶ Run", { run: true }), btn("■ Stop", { run: false }));
     row("steer all °", numInput(p.steer_deg, (v) => flowCmd(eid, { steer: v }), { step: 5, title: "every row's steer motor, −60 … 60" }),
@@ -956,20 +963,70 @@ function flowBlock(eid, d) {
 function updateFlowLive() {
   const flow = st().flow;
   const box = document.getElementById("flow-live");
-  $("#sim-flow").textContent = flow ? `· ${flow.parcels} parcel${flow.parcels === 1 ? "" : "s"}` : "";
+  const bar = $("#sim-flow");
+  if (!flow) bar.replaceChildren();
+  else if (!bar.querySelector(".n")) {
+    bar.replaceChildren("· ", h("span", { class: "n" }), " ",
+      h("a", { class: "link", title: "remove every parcel in the scene", onclick: () => api("/api/command", { clear: true }) }, "clear"), " · ",
+      h("a", { class: "link", title: "stop every source", onclick: () => api("/api/command", { sources: false }) }, "sources off"), " · ",
+      h("a", { class: "link", title: "start every source", onclick: () => api("/api/command", { sources: true }) }, "on"));
+  }
+  if (flow) bar.querySelector(".n").textContent = `${flow.parcels} parcel${flow.parcels === 1 ? "" : "s"}`;
+  renderController();
   if (!box) return;
   const u = flow && flow.units[box.dataset.el];
   if (!u) { box.replaceChildren(h("div", { class: "hint" }, "Press Play: the motors, counts and sensors show here while it runs.")); return; }
   const f2 = (x) => Number(x).toFixed(2);
   const out = [];
   if (u.speed !== undefined) out.push(["speed", `${f2(u.speed)} m/s (set ${f2(u.set)})`, pillOf(u.run && Math.abs(u.speed) > 0.01, "running", "stopped", "good")]);
-  if (u.kind === "diverter") out.push(["pusher", `stroke ${f2(u.stroke)} → ${f2(u.stroke_set)}`, u.trigger ? `${u.pushes} pushes on ${u.trigger}` : ""]);
-  if (u.kind === "elevator") out.push(["lift", `level ${f2(u.level)} → ${f2(u.level_set)}`, u.auto === "cycle" ? `${u.phase} · ${u.on_deck ? "loaded" : "empty"}` : ""]);
+  if (u.kind === "diverter") out.push(["pusher", `stroke ${f2(u.stroke)} → ${f2(u.stroke_set)}`, ""]);
+  if (u.kind === "elevator") out.push(["lift", `level ${f2(u.level)} → ${f2(u.level_set)}`, u.on_deck ? "loaded" : "empty"]);
   if (u.kind === "wheel_sorter") u.steer.forEach((a, i) => out.push([`row ${i}`, `${a.toFixed(0)}° → ${u.steer_set[i].toFixed(0)}°`, `${f2(u.wheels[i].reduce((x, y) => x + y, 0) / u.wheels[i].length)} m/s`]));
   if (u.kind === "source") out.push(["parcels", `${u.spawned} made · ${u.active} of ${u.pool} out`, h("span", {}, pillOf(u.on, "on", "off", "good"), " ", u.blocked ? pillOf(true, "area not clear", "") : "")]);
   if (u.kind === "chute") out.push(["count", `${u.count} · ${u.inside} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
   if (u.kind === "ir_sensor" || u.kind === "laser_banner") out.push(["beam", pillOf(u.blocked, "blocked", "clear"), `${u.edges} parcels${u.beams.length > 1 ? " · " + u.beams.map((b) => (b ? "●" : "○")).join("") : ""}`]);
+  if (u.measured) out.push(["measured", `${(u.measured.length * 1000).toFixed(0)} × ${(u.measured.width * 1000).toFixed(0)} mm`, `length × width, parcel ${u.measured.count} · ±${(u.measured.pitch * 1000).toFixed(0)} mm across`]);
+  for (const [k, v] of Object.entries(u.notes || {})) out.push([k, typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v), "controller"]);
   box.replaceChildren(h("table", { class: "t" }, h("tbody", {}, ...out.map(([k, v, x]) => h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
+}
+
+function renderController() {     // the project's controller (its PLC program): file, state, log
+  const box = $("#controller-card");
+  if (!box) return;
+  const d = doc(), c = st().flow && st().flow.controller;
+  const rows = [];
+  const row = (label, input) => rows.push(h("label", {}, label), input);
+  row("file", h("span", { class: "xyz" }, h("input", { class: "text", type: "text", value: d.controller || "", placeholder: "none: the motors run at their set speeds",
+    spellcheck: "false", title: "a Python file with step(io), relative to the project: the line's logic, once per frame (studio/workers/controls.py)",
+    onchange: (ev) => edit({ action: "project", changes: { controller: ev.target.value.trim() || null } }) }),
+    h("button", { class: "btn small", title: "write controller.py from the template into the project folder and use it", onclick: async () => {
+      const r = await api("/api/new_controller", {}); if (r.ok) toast("info", `Wrote ${r.path}: edit it, then Reload`); } }, "New…")));
+  if (c) row("state", c.error ? h("span", { class: "pill bad" }, "stopped: error") : h("span", { class: "pill good" }, c.running ? "running" : "loaded"));
+  box.replaceChildren(h("div", { class: "card-title" }, "Controller ", h("span", { class: "hint" }, "the line's logic (MuJoCo): reads sensors, commands motors, once per frame")),
+    h("div", { class: "form" }, ...rows),
+    ...(c && c.error ? [h("pre", { class: "log err" }, c.error)] : []),
+    ...(c && c.log && c.log.length ? [h("pre", { class: "log" }, c.log.join("\n"))] : []));
+}
+
+// ---------- place and draw (click tools in the 3D view) ----------
+const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "stairs", "ramp", "wall"]);
+const CURVED_KINDS = new Set(["curved_belt", "curved_roller"]);
+const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
+async function placeTool(kind) {
+  const mode = CURVED_KINDS.has(kind) ? "curve" : LINEAR_KINDS.has(kind) ? (S.placeAlong && CONVEYOR_KINDS.has(kind) ? "along" : "line") : "place";
+  const r = await api("/api/tool", { mode, kind, yaw: Number($("#place-yaw").value) || 0, reverse: $("#place-reverse").checked });
+  if (r.ok) { st().tool = r.tool; renderToolStatus(); }
+}
+async function toolMode(mode) { const r = await api("/api/tool", { mode }); if (r.ok) { st().tool = r.tool; renderToolStatus(); } }
+async function stopTool() { await api("/api/tool", {}); st().tool = null; renderToolStatus(); }
+function renderToolStatus() {
+  const t = st() && st().tool, box = $("#tool-status");
+  if (!box) return;
+  $("#tool-stop").disabled = !t;
+  document.body.classList.toggle("tool-on", !!t);
+  if (!t) { box.textContent = S.placeClick ? "pick something to place in Add below" : ""; return; }
+  const last = t.last ? ` · last: ${t.last.point.map((v) => v.toFixed(3)).join(", ")} m (${t.last.snap})` : "";
+  box.replaceChildren(h("b", {}, t.message), last);
 }
 
 // ---------- layouts (2D CAD drawings) ----------
@@ -996,6 +1053,14 @@ async function addLayout() {
 
 function layoutForm(e, row) {
   const info = layoutOf(e.id);
+  if (!e.file) {   // a sketch drawn here
+    row("sketch", h("span", { class: "xyz" }, h("i", { class: "hint" }, `${e.lines.length} lines, drawn with Sketch (Place and draw)`),
+      h("button", { class: "btn small", onclick: () => update(e.id, { lines: e.lines.slice(0, -1) }), disabled: !e.lines.length }, "Undo line"),
+      h("button", { class: "btn small", onclick: () => update(e.id, { lines: [] }) }, "Clear")));
+    row("walls", h("span", { class: "xyz" }, numInput((e.walls || {}).SKETCH ?? 0, (v) => { const w = { ...e.walls }; if (v > 0) w.SKETCH = v; else delete w.SKETCH; update(e.id, { walls: w }); }, { step: 0.1, min: 0 }),
+      h("i", { class: "hint" }, "m high (0: lines only)")));
+    return;
+  }
   row("drawing", h("input", { class: "text", type: "text", value: e.file, spellcheck: "false", list: "drawing-files", title: "a DXF (or DWG) file, relative to the project folder",
     onfocus: async () => { const r = await api("/api/drawings"); $("#drawing-files").replaceChildren(...(r.files || []).map((f) => h("option", { value: f }))); },
     onchange: (ev) => update(e.id, { file: ev.target.value.trim() }) }));
@@ -1041,7 +1106,7 @@ function layoutDetails(eid) {
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "layout"), h("span", { class: "d-title" }, eid)),
     h("div", { class: "d-actions" }, h("button", { class: "btn small", onclick: () => { S.editId = eid; $$(".tab").find((t) => t.dataset.tab === "project").click(); } }, "✎ Layers and units"))];
   if (info.error) return [...out, h("div", { class: "msg error" }, info.error)];
-  out.push(kv([["drawing", d.file], ["units", info.units], ["size", `${info.size[0].toFixed(2)} × ${info.size[1].toFixed(2)} m`],
+  out.push(kv([["drawing", d.file || "sketch (drawn here)"], ["units", info.units], ["size", `${info.size[0].toFixed(2)} × ${info.size[1].toFixed(2)} m`],
     ["lines", `${info.segments} pieces on ${info.layers.filter((l) => !l.hidden).length} of ${info.layers.length} layers`],
     ["walls", Object.keys(d.walls || {}).length ? `${e.nbody} boxes from ${Object.entries(d.walls).map(([k, v]) => `${k} ${v} m`).join(", ")}` : "none (give a layer a height in the Project tab)"],
     ["position", vec(d.pose && d.pose.pos) + " m"], ["rotation", vec(d.pose && d.pose.rpy_deg, 1) + " °"]]));
@@ -1654,6 +1719,7 @@ function onEvent(ev) {
       break;
     }
     case "flow": s.flow = ev.flow; updateFlowLive(); break;
+    case "tool": s.tool = ev.tool; renderToolStatus(); break;
     case "toast": toast(ev.kind || "info", ev.text); break;
     case "ik":
       K.ik = ev.result;
@@ -1722,6 +1788,12 @@ function wire() {
   $("#robot-asset").addEventListener("keydown", (e) => { if (e.key === "Enter") addRobot(); if (e.key === "Escape") $("#add-robot-row").classList.add("hidden"); });
   $("#robot-cancel").addEventListener("click", hideLibrary);
   $("#layout-go").addEventListener("click", addLayout);
+  $("#place-click").addEventListener("change", (ev) => { S.placeClick = ev.target.checked; if (!S.placeClick && st().tool) stopTool(); renderToolStatus(); });
+  $("#place-along").addEventListener("change", (ev) => { S.placeAlong = ev.target.checked; });
+  $("#tool-sketch").addEventListener("click", () => toolMode("sketch"));
+  $("#tool-point").addEventListener("click", () => toolMode("point"));
+  $("#tool-stop").addEventListener("click", stopTool);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st() && st().tool) stopTool(); });
   $("#layout-cancel").addEventListener("click", () => $("#add-layout-row").classList.add("hidden"));
   $("#layout-file").addEventListener("keydown", (ev) => { if (ev.key === "Enter") addLayout(); });
   document.addEventListener("keydown", (e) => {

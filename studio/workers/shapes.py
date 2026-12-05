@@ -93,14 +93,60 @@ def _legs(x0: float, x1: float, half_w: float, top: float, pitch: float) -> list
     return out
 
 
-def _belt_section(length, width, height, frame_h, leg_pitch, drum_d, frame=None) -> list[dict]:
+def _open(p: dict) -> set:
+    """The sides without a frame, so parcels can leave there: "left" is +y (left of the travel)."""
+    return {"none": set(), "left": {1}, "right": {-1}, "both": {1, -1}}.get(str(p.get("open_side", "none")), set())
+
+
+def _openings(p: dict) -> dict[int, list[tuple[float, float]]]:
+    """Gaps in the side frames, where conveyors merge in or parcels leave: "left:1.6-2.4, right:2.6-3.4" (metres
+    along the conveyor from its start; left is +y)."""
+    out: dict[int, list[tuple[float, float]]] = {1: [], -1: []}
+    for item in str(p.get("openings") or "").replace(";", ",").split(","):
+        side, _, span = item.strip().partition(":")
+        a, _, b = span.partition("-")
+        try:
+            out[{"left": 1, "right": -1}[side.strip()]].append((float(a), float(b)))
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def _frame_pieces(length: float, gaps: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """[0, length] without the gaps: where a side frame stands."""
+    pieces, x = [], 0.0
+    for a, b in sorted((max(0.0, min(a, b)), min(length, max(a, b))) for a, b in gaps):
+        if a > x + 0.02:
+            pieces.append((x, a))
+        x = max(x, b)
+    if length > x + 0.02:
+        pieces.append((x, length))
+    return pieces
+
+
+def _side_frames(length, hw, top, frame_h, frame, p, open_sides=()) -> list[dict]:
+    """The two side frames, without the open sides and the openings."""
+    gaps = _openings(p)
+    out = []
+    for y in (-hw, hw):
+        side = int(np.sign(y))
+        if side in open_sides:
+            continue
+        for a, b in _frame_pieces(length, gaps[side]):
+            out.append(_box([b - a, 0.04, frame_h], [(a + b) / 2, y, top - frame_h / 2], frame, name="frame"))
+    return out
+
+
+def _belt_section(length, width, height, frame_h, leg_pitch, drum_d, frame=None, open_sides=(), p=None) -> list[dict]:
     r = drum_d / 2
     hw = width / 2 + 0.03
     parts = [_box([max(length - drum_d, 0.01), width, BELT_T], [length / 2, 0, height - BELT_T / 2], BELT, name="belt",
                   role="surface")]
     parts += [_cyl(r, width, [x, 0, height - r], name="drum", role="surface") for x in (r, length - r)]
-    parts += [_box([length, 0.04, frame_h], [length / 2, y, height + 0.02 - frame_h / 2], frame, name="frame")
-              for y in (-hw, hw)]
+    parts += _side_frames(length, hw, height + 0.02, frame_h, frame, p or {}, open_sides)
+    # an open side keeps a frame rail below the belt (no bump for a parcel leaving there)
+    parts += [_box([length, 0.04, frame_h], [length / 2, y, height - BELT_T - frame_h / 2], frame, name="frame")
+              for y in (-hw, hw) if np.sign(y) in open_sides]
     return parts + _legs(0, length, hw, height + 0.02 - frame_h, leg_pitch)
 
 
@@ -159,21 +205,21 @@ def pusher_geometry(p: dict) -> dict:
 
 def _equipment(kind: str, p: dict) -> list[dict]:
     if kind == "belt":
-        return _belt_section(p["length"], p["width"], p["height"], p["frame"], p["leg_pitch"], p["drum_d"])
+        return _belt_section(p["length"], p["width"], p["height"], p["frame"], p["leg_pitch"], p["drum_d"],
+                             open_sides=_open(p), p=p)
     if kind == "roller":
         length, width, height, r = p["length"], p["width"], p["height"], p["roller_d"] / 2
         n = int(min(MAX_ROLLERS, max(1, np.floor(length / max(p["pitch"], 2 * r + 0.002)))))
         parts = [_cyl(r, width, [(i + 0.5) * length / n, 0, height - r], rgba=ROLLER, role="surface") for i in range(n)]
         hw = width / 2 + 0.03
-        parts += [_box([length, 0.04, p["frame"]], [length / 2, y, height + 0.01 - p["frame"] / 2], name="frame")
-                  for y in (-hw, hw)]
+        parts += _side_frames(length, hw, height + 0.01, p["frame"], None, p, _open(p))
         return parts + _legs(0, length, hw, height + 0.01 - p["frame"], p["leg_pitch"])
     if kind in ("curved_belt", "curved_roller"):
         return _curved(p, rollers=kind == "curved_roller")
     if kind == "diverter":  # a paddle pusher over a belt section (equipment_geometry.pusher_parts)
         length, width, height = p["length"], p["width"], p["height"]
-        parts = _belt_section(length, width, height, 0.12, 10.0, 0.1)
         g = pusher_geometry(p)
+        parts = _belt_section(length, width, height, 0.12, 10.0, 0.1, open_sides={-g["side"]})  # it pushes out there
         side, edge, travel = g["side"], g["edge"], g["travel"]
         plate_len = length * 0.8
         plate_y = g["plate_y"](p["stroke"])
@@ -201,7 +247,8 @@ def _equipment(kind: str, p: dict) -> list[dict]:
                                   role="surface", group=f"wheel:{i}:{j}"))
         parts.append(_box([length, width, 0.03], [length / 2, 0, height - 0.06], LEG, name="deck"))
         hw = width / 2 + 0.03
-        parts += [_box([length, 0.04, 0.12], [length / 2, y, height + 0.02 - 0.06], name="frame") for y in (-hw, hw)]
+        parts += [_box([length, 0.04, 0.12], [length / 2, y, height + 0.02 - 0.06], name="frame") for y in (-hw, hw)
+                  if np.sign(y) not in _open(p)]
         return parts + _legs(0, length, hw, height - 0.08, 10.0)
     if kind == "elevator":  # a vertical lift: four masts, a carriage with a roller deck at `platform` (levels)
         length, width = p["length"], p["width"]
@@ -237,10 +284,31 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         t = 0.03
         parts = [_box([length, width, t], [length / 2, 0, h + t / 2], color, name="floor")]
         parts += [_box([length, t, wall], [length / 2, y, h + wall / 2], color, name="wall") for y in (-width / 2, width / 2)]
-        parts += [_box([t, width, wall], [x, 0, h + wall / 2], color, name="wall") for x in (0, length)]
+        slide = p["slide"]
+        parts += [_box([t, width, wall], [x, 0, h + wall / 2], color, name="wall") for x in (0, length) if not (x == 0 and slide > 0)]
+        if slide > 0:  # a slide from the conveyor's height down into the bin, on its -x side: no drop, no bump
+            top, bottom = p["entry_height"] - 0.02, h + t
+            rise = max(top - bottom, 0.0)
+            run = slide
+            ang = np.degrees(np.arctan2(rise, run))
+            plen = float(np.hypot(run, rise)) + 0.04
+            cz = (top + bottom) / 2 - 0.015 / np.cos(np.radians(ang))
+            q = rpy_quat([0, ang, 0])  # falls along +x
+            parts.append(_box([plen, width, 0.015], [-run / 2, 0, cz], LEG, q=q, name="slide", friction=0.15))
+            for y in (-width / 2, width / 2):  # low side rails
+                parts.append(_box([plen, t, 0.12], [-run / 2, y, cz + 0.06], color, q=q, name="rail"))
+            parts += [_box([0.04, 0.04, top - 0.02], [-run + 0.03, y, (top - 0.02) / 2], LEG, name="leg")
+                      for y in (-width / 2 + 0.03, width / 2 - 0.03)]
         if h > 0.01:  # stands under a raised bin
             parts += [_box([0.05, 0.05, h], [x, y, h / 2], LEG, name="leg") for x in (0.05, length - 0.05)
                       for y in (-width / 2 + 0.05, width / 2 - 0.05)]
+        return parts
+    if kind == "laser_banner" and p["mount"] == "top":  # a light curtain looking down, in the gap between conveyors
+        span, top, bottom = p["span"], p["beam_top"], p["beam_bottom"]
+        parts = [_box([0.03, 0.03, top + 0.1], [0, y, (top + 0.1) / 2], LEG, name="post", collide=False)
+                 for y in (-span / 2 - 0.06, span / 2 + 0.06)]
+        parts.append(_box([0.05, span + 0.16, 0.05], [0, 0, top + 0.035], ACCENT, name="emitter", collide=False))
+        parts.append(_box([0.03, span + 0.04, 0.02], [0, 0, bottom - 0.015], DARK, name="receiver", collide=False))
         return parts
     if kind in ("ir_sensor", "laser_banner"):  # an emitter and a reflector beside the belt; the beams are drawn live
         span = p["span"]
@@ -260,6 +328,9 @@ def _equipment(kind: str, p: dict) -> list[dict]:
 def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
     """A sensor's beams in its element's frame: [(start, end)], across the belt (along y)."""
     span = p["span"]
+    if kind == "laser_banner" and p["mount"] == "top":  # vertical beams across the belt: a parcel's width and length
+        n = max(2, int(p["beams"]))
+        return [([0.0, float(y), p["beam_top"]], [0.0, float(y), p["beam_bottom"]]) for y in np.linspace(-span / 2, span / 2, n)]
     if kind == "ir_sensor":
         zs = [p["beam_height"]]
     else:
@@ -273,29 +344,32 @@ TERRAIN = ("stairs", "ramp", "wall")
 # (negative: reverse); the motors are changed live with commands (studio/workers/flow.py).
 EQUIPMENT_DEFAULTS = {
     "belt": {"length": 3.0, "width": 0.6, "height": 0.75, "frame": 0.12, "leg_pitch": 1.5, "drum_d": 0.1,
-             "speed": 0.5, "accel": 1.0},
+             "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": ""},
     "roller": {"length": 3.0, "width": 0.6, "height": 0.75, "roller_d": 0.05, "pitch": 0.1, "frame": 0.12,
-               "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
+               "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0, "open_side": "none", "openings": ""},
     "curved_belt": {"radius": 1.0, "width": 0.6, "start_deg": 0.0, "end_deg": 90.0, "height": 0.75, "frame": 0.12,
                     "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
     "curved_roller": {"radius": 1.0, "width": 0.6, "start_deg": 0.0, "end_deg": 90.0, "height": 0.75, "roller_d": 0.05,
                       "pitch": 0.1, "frame": 0.12, "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
     "diverter": {"length": 1.0, "width": 0.6, "height": 0.75, "stroke": 0.0, "side": 1.0, "speed": 0.5, "accel": 1.0,
-                 "push_speed": 1.0, "trigger": "", "every": 1, "delay": 0.3, "hold": 0.8},
+                 "push_speed": 1.0},
     "wheel_sorter": {"length": 1.0, "width": 0.6, "height": 0.75, "rows": 6, "columns": 5, "steer_deg": 0.0,
-                     "steer_rate": 180.0, "speed": 0.5, "accel": 2.0},
+                     "steer_rate": 180.0, "speed": 0.5, "accel": 2.0, "open_side": "none"},
     "elevator": {"length": 1.4, "width": 1.0, "height": 0.75, "levels": 2, "level_height": 1.0, "platform": 0.0,
-                 "lift_speed": 0.5, "speed": 0.5, "accel": 1.0, "auto": "off", "infeed": ""},
+                 "lift_speed": 0.5, "speed": 0.5, "accel": 1.0},
     "source": {"length": 0.8, "width": 0.6, "height": 0.75, "interval": 2.0, "jitter": 0.5, "min_length": 0.2,
                "max_length": 0.5, "min_width": 0.15, "max_width": 0.4, "min_height": 0.1, "max_height": 0.3,
                "min_mass": 0.5, "max_mass": 5.0, "yaw_jitter_deg": 10.0, "pool": 20, "seed": 1},
-    "chute": {"length": 1.0, "width": 0.8, "height": 0.0, "wall": 0.4, "capacity": 10, "mode": "delete"},
+    "chute": {"length": 1.0, "width": 0.8, "height": 0.0, "wall": 0.4, "capacity": 10, "mode": "delete", "slide": 0.0,
+              "entry_height": 0.75},
     "ir_sensor": {"span": 0.9, "beam_height": 0.85},
-    "laser_banner": {"span": 0.9, "beams": 6, "beam_bottom": 0.8, "beam_top": 1.1},
+    "laser_banner": {"span": 0.9, "beams": 6, "beam_bottom": 0.8, "beam_top": 1.1, "mount": "side"},
 }
 # parameters that are words: a choice of values, or (None) free text such as another element's id
-GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"]}, "elevator": {"auto": ["off", "cycle"], "infeed": None},
-                     "diverter": {"trigger": None}}
+_SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
+GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"]}, "wheel_sorter": {"open_side": _SIDES},
+                     "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
+                     "laser_banner": {"mount": ["side", "top"]}}
 GENERATOR_DEFAULTS.update(EQUIPMENT_DEFAULTS)
 
 
@@ -328,7 +402,7 @@ def expand(el: dict) -> list[dict]:
                         "pos": (pos + _quat_rot(quat, part["centre"])).tolist(),
                         "quat": [float(x) for x in _quat_mul(quat, part["quat"])],
                         "rgba": ([*c, 1.0] if len(c) == 3 else list(c)) if c else rgba,
-                        "dynamic": False, "mass": 1.0, "friction": float(el.get("friction", 0.8)),
+                        "dynamic": False, "mass": 1.0, "friction": float(part.get("friction", el.get("friction", 0.8))),
                         "role": part.get("role"), "group": part.get("group"), "collide": part.get("collide", True),
                         "local": {"pos": part["centre"], "quat": part["quat"]}})
         return out

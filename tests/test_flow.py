@@ -154,7 +154,48 @@ def test_example_line_runs():
     path = Path(__file__).parents[1] / "examples" / "conveyor_line" / "project.yaml"
     with WorkerClient("mujoco", MUJOCO_PY) as w:
         w.request({"op": "build", "project": worker_payload(load_project(path), path.parent)}, timeout=120)
-        u = _run(w, 75)["flow"]["units"]
+        r = _run(w, 75)
+        u = r["flow"]["units"]
+        assert r["flow"]["controller"]["error"] is None
         assert u["eye_2"]["edges"] >= 10 and u["chute_reject"]["count"] >= 4
-        assert abs(u["chute_reject"]["count"] - u["eye_2"]["edges"] // 2) <= 1
-        assert u["chute_out"]["count"] >= 2 and u["banner_1"]["edges"] >= 4
+        assert abs(u["chute_reject"]["count"] - u["eye_2"]["edges"] // 2) <= 1  # every second one, down the slide
+        assert u["chute_out"]["count"] + u["chute_side"]["count"] >= 3 and u["banner_1"]["edges"] >= 4
+        assert u["chute_side"]["count"] >= 1  # the wheel sorter's side chute
+        assert u["scan_1"]["measured"]["length"] > 0.15
+
+
+@needs_mujoco
+def test_controller_and_measuring_curtain(tmp_path):
+    """A project's controller (step(io) every frame): a block pushes the diverter on a sensor, io.later and io.note
+    work, a top-down light curtain measures a parcel of known size; a broken controller is reported, the scene runs."""
+    (tmp_path / "ctrl.py").write_text(
+        "from studio.workers.controls import DivertOnSensor\n"
+        "LOGIC = [DivertOnSensor('div', 'eye', every=1, delay=1.3, hold=0.8)]\n"
+        "def step(io):\n"
+        "    for b in LOGIC: b.step(io)\n"
+        "    m = io.measured('scan')\n"
+        "    if m: io.memory['m'] = m; io.note('scan', last=m['length'])\n")
+    p = Project.model_validate({"name": "c", "simulator": "mujoco", "controller": "ctrl.py", "elements": [
+        {"id": "ground", "type": "ground"},
+        _gen("src", "source", pos=(0.1, 0, 0), interval=30, pool=1, min_length=0.40, max_length=0.40,
+             min_width=0.30, max_width=0.30, min_height=0.2, max_height=0.2, yaw_jitter_deg=0),
+        _gen("belt", "belt", length=1.95, speed=0.6),
+        _gen("scan", "laser_banner", pos=(1.975, 0, 0), mount="top", span=0.6, beams=31, beam_bottom=0.6, beam_top=1.3),
+        _gen("belt2", "belt", pos=(2.0, 0, 0), length=1.5, speed=0.6),
+        _gen("eye", "ir_sensor", pos=(3.2, 0, 0)),
+        _gen("div", "diverter", pos=(3.5, 0, 0), push_speed=1.0)]})
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        scene = w.request({"op": "build", "project": worker_payload(p, tmp_path)})["scene"]
+        assert not scene["warnings"]
+        r = _run(w, 8.0)
+        u, c = r["flow"]["units"], r["flow"]["controller"]
+        assert c["error"] is None and c["running"]
+        m = u["scan"]["measured"]
+        assert m["length"] == pytest.approx(0.40, abs=0.03) and m["width"] == pytest.approx(0.30, abs=0.03)
+        assert u["scan"]["notes"]["last"] == pytest.approx(m["length"])
+        assert (u["div"]["notes"]["pushes"], u["eye"]["edges"]) == (1, 1), (u["div"], u["eye"])
+    (tmp_path / "ctrl.py").write_text("def step(io):\n    io.command('nope', run=True)\n")
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": worker_payload(p, tmp_path)})
+        c = _run(w, 0.5)["flow"]["controller"]
+        assert "nope" in c["error"] and not c["running"]

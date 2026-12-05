@@ -741,9 +741,21 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   is full at `capacity` until emptied.
 - Sensors: `mj_ray` against geom group 3 (parcels only); blocked state, rising edges; the app draws the beams green or
   red, redrawn only when a beam changes.
-- Two automatic modes stand in for a PLC: a diverter with a `trigger` sensor pushes every `every`-th parcel after
-  `delay` s for `hold` s; an elevator with `auto: cycle` loads, stops its `infeed`, lifts, unloads at the top level and
-  comes back. A PLC link (plc_simulator's MQTT / TCP exchange) is the next step.
+- The controller (the line's PLC program): `controller:` in the project names a Python file; the worker loads it at
+  every build and calls `step(io)` once per frame after the sensors, `reset(io)` on a reset (or each block's reset if
+  it only lists LOGIC). `io` (flow.ControllerIO): time, element states, sensors (blocked, new edges since the last
+  scan, a curtain's measurement), parcels on a conveyor in its frame, commands now or later, notes shown in the
+  element's live block, a memory, a log. An exception stops the controller and is shown, the scene keeps running.
+  `studio/workers/controls.py` has blocks: DivertOnSensor, SteerOnSensor, ElevatorCycle, MergeGate (zipper merge:
+  an induction waits at its gate eye while the main belt is busy where it joins), RunWhen (interlock). This replaced
+  the diverter's and elevator's built-in automatic modes. A PLC link (MQTT / TCP) would drive the same commands.
+- Chutes can have a `slide` from `entry_height` down into the bin (its entry wall removed, low friction); a
+  diverter's discharge side has no frame (a rail below the belt instead), belts and rollers have `open_side` and
+  `openings` ("left:1.6-2.4, right:2.6-3.4": gaps where conveyors merge), a wheel sorter `open_side`.
+- A laser banner with `mount: top` hangs vertical beams across the conveyor (in a gap between two): it scans at the
+  physics rate; a parcel's width is the spread of the blocked beams (one pitch resolution), its length the distance
+  it travels under them (the hit parcel's own speed, as an encoder would give). Within 1 cm on a 400 x 300 mm box.
+- Parcels: clear all, all sources on or off (the simulation bar); a source has no mass of its own.
 - The app redraws only bodies that moved (a line has hundreds of static parts): examples/conveyor_line (349 bodies,
   up to 24 parcels) plays in real time; MuJoCo alone runs it at about 1.5 x real time.
 
@@ -752,6 +764,18 @@ the FANUC CRX-10iA unstable at a 2 ms step (its light wrist); MuJoCo then resets
 clock stuck near zero. The worker now reports MuJoCo's own resets as unstable (the app pauses and says so). The real
 fix is per-joint gains or implicit damping and motor inertia (armature). The KUKA KR 6 and LR Mate models have no
 inertia and cannot run in MuJoCo at all.
+
+### 3.17 Place and draw
+
+Click tools in the 3D view (viser's scene click: a ray, met with the floor): `POST /api/tool {mode, kind}`.
+`place` (one click), `line` (start, end; the next starts at the end, so a run of conveyors is a polyline), `curve`
+(centre, start, end; the shorter way round), `along` (the straight run of drawing lines through the clicked one:
+pieces on the same line that touch), `sketch` (lines kept in the project as a layout with no file), `point`. A click
+snaps, in order, to drawing endpoints and block references and to equipment ends (start and end of straight
+conveyors, ends and centre of curves), then midpoints, then the nearest point on a drawing line, then a 5 cm grid;
+the snap radius grows with the distance to the camera. A sensor or source placed on a conveyor takes its direction
+(the tangent on a curve), height and width. Every placement is an edit (undo). Clicks on parts do not select while a
+tool is active; Esc stops it.
 
 ## 4. Configuration
 

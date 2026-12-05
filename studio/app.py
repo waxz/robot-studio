@@ -182,6 +182,7 @@ class StudioApp:
         self._assets: dict[str, str] = {}
         self._kin: dict = {}
         self._layouts: dict = {}  # layout element id -> studio.cad.dxf.Drawing, or the error reading it
+        self.tool: dict | None = None  # a click tool in the 3D view (place and draw)
         self.ik_target: dict | None = None
         self._ik_gizmo = None
         self._ik_busy = False
@@ -515,7 +516,8 @@ class StudioApp:
             if el["type"] != "layout":
                 continue
             try:
-                self._layouts[el["id"]] = dxf.read(el["file"], el["units"], el["skip"], el["origin"])
+                self._layouts[el["id"]] = (dxf.read(el["file"], el["units"], el["skip"], el["origin"]) if el.get("file")
+                                           else dxf.from_lines(el.get("lines") or []))
             except Exception as e:
                 self._layouts[el["id"]] = e
 
@@ -591,6 +593,267 @@ class StudioApp:
             if len(rel.parts) <= 4 and f.suffix.lower() in (".dxf", ".dwg") and not any(p.startswith(".") for p in rel.parts):
                 out.append(rel.as_posix())
         return out[:200]
+
+    # ---- place and draw: click tools in the 3D view ---------------------------------------------------------------
+    LINEAR = ("belt", "roller", "diverter", "wheel_sorter", "stairs", "ramp", "wall")  # start and end clicks
+    CURVED = ("curved_belt", "curved_roller")                                         # centre, start, end
+    SENSORS = ("ir_sensor", "laser_banner")
+    SNAP_GRID = 0.05
+
+    def start_tool(self, mode: str, kind: str | None = None, yaw: float = 0.0, reverse: bool = False) -> dict:
+        """mode: place (one click: a kind), line (start, end: a conveyor; the next starts at its end), curve (centre,
+        start, end), along (a conveyor along the straight run of drawing lines clicked), sketch (lines), point."""
+        if mode not in ("place", "line", "curve", "along", "sketch", "point"):
+            raise ValueError(f"unknown tool '{mode}'")
+        if mode in ("place", "line", "curve", "along") and not kind:
+            raise ValueError("pick what to place")
+        if self.tool is None:
+            self.server.scene.on_click()(self._tool_click)
+        self.tool = {"mode": mode, "kind": kind, "yaw": float(yaw), "reverse": bool(reverse), "points": [],
+                     "last": None, "message": self._tool_hint(mode, kind, 0)}
+        self._draw_tool()
+        self.emit("tool", tool=self.tool)
+        return self.tool
+
+    def stop_tool(self) -> None:
+        if self.tool is not None:
+            self.server.scene.remove_click_callback(self._tool_click)
+        self.tool = None
+        self._draw_tool()
+        self.emit("tool", tool=None)
+
+    @staticmethod
+    def _tool_hint(mode: str, kind: str | None, n: int) -> str:
+        what = (kind or "").replace("_", " ")
+        if mode == "line":
+            return f"{what}: click its start" if n == 0 else f"{what}: click its end (the next one starts there)"
+        if mode == "curve":
+            return [f"{what}: click the centre of the circle", f"{what}: click where it starts (sets the radius)",
+                    f"{what}: click where it ends"][min(n, 2)]
+        if mode == "along":
+            return f"{what}: click a line of the drawing: the conveyor runs along it"
+        if mode == "sketch":
+            return "sketch: click points; each click draws a line from the last one (Stop: end the line)"
+        if mode == "point":
+            return "click a point: its coordinates and what it snapped to"
+        return f"{what}: click where it goes"
+
+    def _snap_targets(self):
+        """Points to snap to, with their kind: drawing endpoints and block references, equipment ends, midpoints;
+        and the drawing's line pieces (world, 2D) for 'on a line'."""
+        pts, kinds, segs = [], [], []
+        for el in self.project.elements:
+            d = self._layouts.get(el.id) if el.type == "layout" else None
+            if d is not None and not isinstance(d, Exception) and len(d.segments):
+                vis, _ = d.visible(el.hidden_layers)
+                T = self._layout_world(el.id)
+                w = vis.reshape(-1, 2) @ T[:2, :2].T + T[:2, 3]
+                w = w.reshape(-1, 2, 2)
+                segs.append(w)
+                pts += [w[:, 0], w[:, 1]]
+                kinds += ["endpoint", "endpoint"]
+                pts.append(w.mean(axis=1))
+                kinds.append("midpoint")
+                if d.inserts:
+                    ins = np.array([i["pos"] for i in d.inserts]) @ T[:2, :2].T + T[:2, 3]
+                    pts.append(ins)
+                    kinds.append("block")
+            if el.type == "generator":
+                ends = self._equipment_ends(el)
+                if ends:
+                    pts.append(np.array(ends))
+                    kinds.append(f"end of {el.id}")
+        return pts, kinds, (np.concatenate(segs) if segs else np.zeros((0, 2, 2)))
+
+    def _equipment_ends(self, el) -> list[list[float]]:
+        p = el.resolved()
+        x, y = el.pose.pos[0], el.pose.pos[1]
+        yaw = np.radians(el.pose.rpy_deg[2])
+        if el.kind in self.CURVED:
+            rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
+            return [[x + rc * np.cos(yaw + np.radians(a)), y + rc * np.sin(yaw + np.radians(a))]
+                    for a in (p["start_deg"], p["end_deg"])] + [[x, y]]
+        if "length" in p:
+            return [[x, y], [x + float(p["length"]) * np.cos(yaw), y + float(p["length"]) * np.sin(yaw)]]
+        return [[x, y]]
+
+    def _snap(self, origin, direction) -> dict | None:
+        o, dvec = np.asarray(origin, float), np.asarray(direction, float)
+        if dvec[2] > -1e-6:
+            return None  # looking up: no floor there
+        t = -o[2] / dvec[2]
+        p = (o + t * dvec)[:2]
+        radius = max(0.04, 0.012 * t)  # about the same size on screen at any distance
+        pts, kinds, segs = self._snap_targets()
+        best = None
+        for arr, kind in zip(pts, kinds):
+            if not len(arr):
+                continue
+            dist = np.linalg.norm(arr - p, axis=1)
+            k = int(np.argmin(dist))
+            rank = 1 if kind == "midpoint" else 0
+            if dist[k] < radius and (best is None or (rank, dist[k]) < (best[0], best[1])):
+                best = (rank, float(dist[k]), arr[k], kind)
+        if best is not None:
+            return {"point": [float(best[2][0]), float(best[2][1])], "snap": best[3]}
+        if len(segs):  # nearest point on a line of the drawing
+            a, b = segs[:, 0], segs[:, 1]
+            ab = b - a
+            u = np.clip(np.einsum("ij,ij->i", p - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0, 1)
+            q = a + ab * u[:, None]
+            dist = np.linalg.norm(q - p, axis=1)
+            k = int(np.argmin(dist))
+            if dist[k] < radius:
+                return {"point": [float(q[k, 0]), float(q[k, 1])], "snap": "on a line", "segment": k}
+        g = self.SNAP_GRID
+        return {"point": [float(np.round(p[0] / g) * g), float(np.round(p[1] / g) * g)], "snap": "grid"}
+
+    def _on_conveyor(self, xy) -> dict | None:
+        """The conveyor under a point: its yaw there (the travel) and its height, for sensors and sources."""
+        for el in self.project.elements:
+            if el.type != "generator" or el.kind not in (*self.LINEAR[:4], *self.CURVED, "elevator"):
+                continue
+            p = el.resolved()
+            yaw = np.radians(el.pose.rpy_deg[2])
+            rel = np.array(xy) - el.pose.pos[:2]
+            loc = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]]) @ rel
+            if el.kind in self.CURVED:
+                rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
+                r, a = float(np.hypot(*loc)), float(np.degrees(np.arctan2(loc[1], loc[0])))
+                lo, hi = sorted((p["start_deg"], p["end_deg"]))
+                a = a if lo <= a <= hi else a + 360 if lo <= a + 360 <= hi else a - 360
+                if abs(r - rc) <= p["width"] / 2 + 0.05 and lo - 1 <= a <= hi + 1:
+                    turn = 90 if p["end_deg"] > p["start_deg"] else -90
+                    return {"id": el.id, "yaw": el.pose.rpy_deg[2] + a + turn, "height": float(p["height"]), "width": float(p["width"])}
+            elif -0.05 <= loc[0] <= float(p["length"]) + 0.05 and abs(loc[1]) <= float(p["width"]) / 2 + 0.05:
+                return {"id": el.id, "yaw": el.pose.rpy_deg[2], "height": float(p["height"]), "width": float(p["width"])}
+        return None
+
+    def _tool_click(self, event) -> None:
+        tool = self.tool
+        if tool is None:
+            return
+        hit = self._snap(event.ray_origin, event.ray_direction)
+        if hit is None:
+            return
+        tool["last"] = hit
+        pts = tool["points"]
+        pts.append(hit["point"])
+        mode, kind = tool["mode"], tool["kind"]
+        try:
+            if mode == "point":
+                tool["points"] = [hit["point"]]
+            elif mode == "place":
+                self._place(kind, hit["point"], tool["yaw"])
+                tool["points"] = []
+            elif mode == "line" and len(pts) == 2:
+                (x0, y0), (x1, y1) = pts
+                length = float(np.hypot(x1 - x0, y1 - y0))
+                if length > 0.05:
+                    key = {"stairs": "run", "ramp": "length", "wall": "length"}.get(kind, "length")
+                    params = {key: round(length if kind != "stairs" else length / 6, 4)}
+                    self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)), params)
+                tool["points"] = [pts[1]]  # the next one starts at this end
+            elif mode == "curve" and len(pts) == 3:
+                c, a, b = (np.array(x) for x in pts)
+                rc = float(np.linalg.norm(a - c))
+                a0 = float(np.degrees(np.arctan2(*(a - c)[::-1])))
+                sweep = (float(np.degrees(np.arctan2(*(b - c)[::-1]))) - a0 + 180) % 360 - 180
+                if rc > 0.2 and abs(sweep) > 5:
+                    self._add(kind, c.tolist(), 0.0, {"radius": round(rc, 4), "start_deg": round(a0, 2),
+                                                      "end_deg": round(a0 + sweep, 2)})
+                tool["points"] = []
+            elif mode == "along":
+                run = self._straight_run(hit) if hit["snap"] != "grid" else None
+                if run is None:
+                    self.emit("toast", kind="info", text="no drawing line there: click on a line of the layout")
+                else:
+                    (x0, y0), (x1, y1) = run[::-1] if tool["reverse"] else run
+                    self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)),
+                              {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)})
+                tool["points"] = []
+            elif mode == "sketch" and len(pts) >= 2:
+                (x0, y0), (x1, y1) = pts[-2:]
+                if np.hypot(x1 - x0, y1 - y0) > 1e-3:
+                    self._sketch_line([x0, y0, x1, y1])
+        except Exception as e:  # a bad placement must not end the tool
+            self.emit("toast", kind="error", text=str(e))
+            tool["points"] = []
+        tool["message"] = self._tool_hint(mode, kind, len(tool["points"]))
+        self._draw_tool()
+        self.emit("tool", tool=tool)
+
+    def _straight_run(self, hit: dict):
+        """The drawing line clicked, extended through the lines that continue it straight: its two ends."""
+        pts, kinds, segs = self._snap_targets()
+        if not len(segs):
+            return None
+        p = np.array(hit["point"])
+        a, b = segs[:, 0], segs[:, 1]
+        ab = b - a
+        u = np.clip(np.einsum("ij,ij->i", p - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0, 1)
+        k = int(np.argmin(np.linalg.norm(a + ab * u[:, None] - p, axis=1)))
+        d = ab[k] / max(np.linalg.norm(ab[k]), 1e-12)
+        n = np.array([-d[1], d[0]])
+        on = (np.abs((a - a[k]) @ n) < 1e-3) & (np.abs((b - a[k]) @ n) < 1e-3)  # on the same straight line
+        ts = np.concatenate([(a[on] - a[k]) @ d, (b[on] - a[k]) @ d])
+        lo, hi = 0.0, float(np.linalg.norm(ab[k]))
+        grown = True
+        while grown:  # extend through touching collinear pieces only
+            grown = False
+            for s0, s1 in zip(((a[on] - a[k]) @ d), ((b[on] - a[k]) @ d)):
+                s0, s1 = min(s0, s1), max(s0, s1)
+                if s0 < lo - 1e-6 and s1 >= lo - 1e-3:
+                    lo, grown = s0, True
+                if s1 > hi + 1e-6 and s0 <= hi + 1e-3:
+                    hi, grown = s1, True
+        del ts
+        return [(a[k] + lo * d).tolist(), (a[k] + hi * d).tolist()]
+
+    def _add(self, kind: str, xy, yaw: float, params: dict | None = None) -> None:
+        self.edit({"action": "add", "kind": kind, "pos": [float(xy[0]), float(xy[1]), 0.0],
+                   "rpy_deg": [0.0, 0.0, round(float(yaw), 3)], "params": params or {}})
+
+    def _place(self, kind: str, xy, yaw: float) -> None:
+        """One click: sensors and sources on a conveyor turn with it and take its height and width."""
+        params = {}
+        conv = self._on_conveyor(xy) if kind in (*self.SENSORS, "source") else None
+        if conv is not None:
+            yaw, h, w = conv["yaw"], conv["height"], conv["width"]
+            if kind == "ir_sensor":
+                params = {"beam_height": round(h + 0.1, 3), "span": round(w + 0.3, 3)}
+            elif kind == "laser_banner":
+                params = {"beam_bottom": round(h + 0.05, 3), "beam_top": round(h + 0.35, 3), "span": round(w + 0.3, 3)}
+            elif kind == "source":
+                params = {"height": h, "width": round(min(w, 0.6), 3)}
+        self._add(kind, xy, yaw, params)
+
+    def _sketch_line(self, line: list[float]) -> None:
+        sketch = next((e for e in self.project.elements if e.type == "layout" and not e.file), None)
+        if sketch is None:
+            self.edit({"action": "add", "kind": "sketch", "lines": [line]})
+        else:
+            self.edit({"action": "update", "id": sketch.id, "changes": {"lines": [list(x) for x in sketch.lines] + [line]}})
+
+    def _draw_tool(self) -> None:
+        """The last clicked point (and what it snapped to) and the line to the next click."""
+        sc = self.server.scene
+        for name in ("/tool/point", "/tool/rubber"):
+            try:
+                sc.remove_by_name(name)
+            except Exception:
+                pass
+        tool = self.tool
+        if not tool or not tool.get("last"):
+            return
+        x, y = tool["last"]["point"]
+        color = (37, 99, 235) if tool["last"]["snap"] != "grid" else (120, 120, 130)
+        sc.add_icosphere("/tool/point", radius=0.04, color=color, position=(x, y, 0.02))
+        if tool["points"]:
+            pts = np.array([[[*tool["points"][i], 0.02], [*tool["points"][i + 1], 0.02]]
+                            for i in range(len(tool["points"]) - 1)], np.float32)
+            if len(pts):
+                sc.add_line_segments("/tool/rubber", points=pts, colors=(37, 99, 235), thickness=3.0, thickness_units="screen")
 
     def place_at_insert(self, element: str, layout: str, index: int, rotate: bool = True) -> None:
         """Move an element (a robot, a prop) onto a block reference of a layout: its x, y (and the block's rotation),
@@ -671,6 +934,7 @@ class StudioApp:
         self._draw_layouts()
         self._beam_state = {}
         self._draw_beams()
+        self._draw_tool()
         self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._visual_bodies = {m["body"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._mesh_body = {}
@@ -763,6 +1027,8 @@ class StudioApp:
     # ---- selection -------------------------------------------------------------------------------------------------
     def _clicked(self, body: int) -> None:
         """A click on a part in the 3D view. In joint drag mode the selection stays (the ring is what to grab)."""
+        if self.tool is not None:  # placing: the click is a point, not a selection
+            return
         if self.display.get("drag_lock") and self.sel_joint is not None:
             return
         self.select(("link", body))
@@ -1163,6 +1429,18 @@ class StudioApp:
             path, k = folder / f"{slug(name)}_{k}.py", k + 1
         text = TEMPLATE.read_text().replace('NAME = "Example: damped least squares"', f"NAME = {name.strip()!r}")
         path.write_text(text)
+        return path
+
+    def new_controller(self) -> Path:
+        """controller.py (or controller_1.py ...) in the project folder from the template; the project uses it."""
+        base = self._project_dir()
+        if base is None:
+            raise ValueError("save the project first: its controller lives next to it")
+        path, k = base / "controller.py", 1
+        while path.exists():
+            path, k = base / f"controller_{k}.py", k + 1
+        path.write_text((Path(__file__).parent / "workers" / "controller_template.py").read_text())
+        self.edit({"action": "project", "changes": {"controller": path.name}})
         return path
 
     def compare_arms(self, n: int = 30) -> list[dict]:
@@ -1637,7 +1915,7 @@ class StudioApp:
             "capabilities": sc.get("capabilities", {}), "warnings": sc["warnings"], "total_mass": sc["total_mass"],
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
-            "physics": sc.get("physics"), "ik_target": self.ik_target, "flow": self.flow,
+            "physics": sc.get("physics"), "ik_target": self.ik_target, "flow": self.flow, "tool": self.tool,
             "flow_kinds": (sc.get("flow") or {}).get("units", {}),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})

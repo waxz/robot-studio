@@ -257,7 +257,9 @@ class MujocoWorker(SimWorker, ContactLimits):
             self.flow = Flow(m, d, project["elements"],
                              {e: [(bid(n), sh) for n, sh in parts] for e, parts in flow_parts.items()},
                              {e: [{"body": bid(x["name"]), **x} for x in slots] for e, slots in flow_parcels.items()},
-                             traction=opts.get("traction", "kinematic"))
+                             traction=opts.get("traction", "kinematic"), controller=project.get("controller"))
+            if self.flow.controller_error:
+                warnings.append({"element": None, "message": f"controller: {self.flow.controller_error}"})
         mujoco.mj_forward(m, d)
         self.m, self.d, self.qpos0 = m, d, d.qpos.copy()
         # contacts between a robot's own bodies in the initial pose are allowed (URDF collision shapes often overlap
@@ -303,7 +305,8 @@ class MujocoWorker(SimWorker, ContactLimits):
                 continue
             if el["type"] in ("prop", "generator", "layout"):
                 mine = [b for b in range(1, m.nbody) if bodies[b]["element"] == el["id"]]
-                moving = [b for b in mine if m.body_jntnum[b]]  # static shapes are fixed: their mass means nothing
+                # static shapes are fixed: their mass means nothing; a source's parcels are not its own mass
+                moving = [b for b in mine if m.body_jntnum[b] and "/parcel" not in bodies[b]["name"]]
                 elements[el["id"]] = {"type": el["type"], "mass": float(sum(m.body_mass[b] for b in moving)),
                                       "bodies": mine, "root_body": mine[0] if mine else 0,
                                       "dynamic": bool(el.get("dynamic")), "joints": []}

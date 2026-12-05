@@ -22,6 +22,7 @@ ARMS=examples/industrial_arms
 ANYMAL=examples/anymal_d
 FACTORY=examples/factory_layout
 LINE=examples/conveyor_line
+MERGE=examples/merge_demo
 
 # the six-arm world, Explore: the robot bar, the tree, a selected link
 shot overview $ARMS --camera 4.4,0.6,2.2 --look-at 0,-0.4,0.3 --wait 10 --select ur5e/forearm_link
@@ -66,4 +67,10 @@ shot equipment $FACTORY --camera 19.3,0.6,2.4 --look-at 21.2,3.6,0.8 --tab Proje
 # the conveyor line running in MuJoCo: parcels, sensor beams, the diverter's live state
 shot conveyor_line $LINE --camera=1.6,1.2,3.4 --look-at 5,5.2,0.9 --wait 12 --play 30 \
   --eval "select(selRobot('diverter_1'))" --click-wait 2
+# the merge line: inductions zipper-merging, the wheel deck sorting, the controller's log
+shot merge_line $MERGE --camera=3,-6.5,6 --look-at 7.5,0,0.6 --wait 12 --play 40 --tab Project \
+  --scroll "#controller-card"
+# place and draw: click tools in the 3D view (a belt from its start to its end click)
+shot place_tools $FACTORY --camera 12,-6,17 --look-at 12,6.5,0 --wait 12 --tab Project \
+  --eval "document.getElementById('place-click').click(); placeTool('belt')" --click-wait 2
 rm -rf "$TMP"

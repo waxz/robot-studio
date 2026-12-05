@@ -321,3 +321,9 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .msg.error { background: #fdecec; color: #a51d1d; border: 1px solid #f3c2c2; }
 .form .xyz .chk input { width: auto; margin: 0; }
 .flow-live table.t td { padding: 2px 6px; }
+pre.log { font-family: var(--mono); font-size: 11px; background: #f6f7f9; border-radius: 6px; padding: 6px 8px; margin: 6px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+pre.log.err { background: #fdecec; color: #a51d1d; }
+a.link { cursor: pointer; color: var(--accent, #2563eb); }
+.tool-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.tool-row .num { width: 56px; }
+body.tool-on #place-card { outline: 2px solid #2563eb55; }

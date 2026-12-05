@@ -1,0 +1,47 @@
+# A merge line (MuJoCo), after plc_simulator's merge demo, built with the studio's own equipment: parcels on the
+# main line pass a measuring light curtain in the gap after the first belt; two side inductions join the main belt at
+# 30 degrees (they run 1/cos 30 faster), each holding its parcel at a gate eye until the main belt is clear where it
+# joins; a wheel sorter sends every second parcel down a branch to a chute, the rest go round a curve to the end
+# chute. The logic is controller.py. Extend it in the Project tab: Place and draw, click to place.
+#   ~/.venv-studio/bin/studio serve examples --project merge_demo        then Play
+schema_version: 1
+name: Merge line
+simulator: mujoco
+controller: controller.py
+elements:
+  - {id: ground, type: ground}
+  # main line
+  - {id: src_main, type: generator, kind: source, pose: {pos: [0.1, 0, 0]},
+     params: {width: 0.5, interval: 3.0, jitter: 0.5, max_length: 0.45, max_width: 0.4, pool: 12}}
+  - {id: belt_1, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 2.95, width: 0.5, speed: 1.0, accel: 2.0}, color: [0.58, 0.64, 0.72]}
+  - {id: scan, type: generator, kind: laser_banner, pose: {pos: [2.975, 0, 0]},
+     params: {mount: top, span: 0.5, beams: 21, beam_bottom: 0.6, beam_top: 1.35}}
+  - {id: main, type: generator, kind: belt, pose: {pos: [3, 0, 0]}, color: [0.58, 0.64, 0.72],
+     params: {length: 6.0, width: 0.5, speed: 1.0, accel: 2.0, openings: "left:0.75-1.85, right:2.85-3.95"}}
+  # left induction: joins the main belt at about 1.5 m, from +y
+  - {id: src_left, type: generator, kind: source, pose: {pos: [2.53, 1.42, 0], rpy_deg: [0, 0, -30]},
+     params: {width: 0.5, interval: 4.0, jitter: 1.0, max_length: 0.4, max_width: 0.35, pool: 10, seed: 2}}
+  - {id: ind_left, type: generator, kind: belt, pose: {pos: [2.435, 1.47, 0], rpy_deg: [0, 0, -30]}, color: [0.18, 0.55, 0.85],
+     params: {length: 2.5, width: 0.5, speed: 1.155, accel: 2.0, openings: "left:2.0-2.5, right:1.85-2.5"}}
+  - {id: gate_left, type: generator, kind: ir_sensor, pose: {pos: [3.73, 0.72, 0], rpy_deg: [0, 0, -30]}}
+  # right induction: joins at about 3.6 m, from -y
+  - {id: src_right, type: generator, kind: source, pose: {pos: [4.53, -1.42, 0], rpy_deg: [0, 0, 30]},
+     params: {width: 0.5, interval: 4.0, jitter: 1.0, max_length: 0.4, max_width: 0.35, pool: 10, seed: 3}}
+  - {id: ind_right, type: generator, kind: belt, pose: {pos: [4.435, -1.47, 0], rpy_deg: [0, 0, 30]}, color: [0.18, 0.55, 0.85],
+     params: {length: 2.5, width: 0.5, speed: 1.155, accel: 2.0, openings: "right:2.0-2.5, left:1.85-2.5"}}
+  - {id: gate_right, type: generator, kind: ir_sensor, pose: {pos: [5.73, -0.72, 0], rpy_deg: [0, 0, 30]}}
+  # sorting: a jam eye, the wheel deck (its right side open), the branch and its chute
+  - {id: eye_sort, type: generator, kind: ir_sensor, pose: {pos: [8.7, 0, 0]}}
+  - {id: sorter, type: generator, kind: wheel_sorter, pose: {pos: [9, 0, 0]}, color: [0.98, 0.45, 0.09],
+     params: {length: 1.0, width: 0.5, speed: 1.155, open_side: right, rows: 6, columns: 4}}
+  # the branch starts on the deck, on the path a steered parcel takes (30 degrees), its frames open over the deck
+  - {id: branch, type: generator, kind: belt, pose: {pos: [9.35, -0.15, 0], rpy_deg: [0, 0, -30]}, color: [0.58, 0.64, 0.72],
+     params: {length: 2.3, width: 0.5, speed: 1.155, openings: "left:0.0-0.7, right:0.0-0.45"}}
+  - {id: chute_branch, type: generator, kind: chute, pose: {pos: [11.77, -1.55, 0], rpy_deg: [0, 0, -30]},
+     params: {length: 0.9, width: 0.9, slide: 0.5, mode: delete}}
+  # straight on: a belt, a curve, a short belt and the end chute
+  - {id: belt_out, type: generator, kind: belt, pose: {pos: [10, 0, 0]}, params: {length: 2.0, width: 0.5, speed: 1.0}, color: [0.58, 0.64, 0.72]}
+  - {id: curve, type: generator, kind: curved_belt, pose: {pos: [12, 1, 0]}, params: {radius: 1.0, width: 0.5, start_deg: -90, end_deg: 0, speed: 1.0}}
+  - {id: belt_end, type: generator, kind: belt, pose: {pos: [13, 1, 0], rpy_deg: [0, 0, 90]}, params: {length: 1.5, width: 0.5, speed: 1.0}, color: [0.58, 0.64, 0.72]}
+  - {id: chute_end, type: generator, kind: chute, pose: {pos: [13, 3.0, 0], rpy_deg: [0, 0, 90]},
+     params: {length: 1.0, width: 0.9, slide: 0.5, mode: delete}}

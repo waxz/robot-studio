@@ -96,6 +96,21 @@
           <label>simulator</label><span id="proj-sim" class="seg small"><button data-sim="builtin" title="plain Python: kinematics, collision check, checks; no physics">Built-in</button><button data-sim="mujoco">MuJoCo</button><button data-sim="isaac">Isaac</button></span>
         </div>
       </div>
+      <div class="card" id="place-card">
+        <div class="card-title">Place and draw <span class="hint">click in the 3D view; snaps to the drawing, equipment ends, the grid</span></div>
+        <div class="tool-row">
+          <label class="switch mini" title="the Add buttons below become click tools: a conveyor from its start to its end click, a curve from centre, start and end, the rest where you click"><input type="checkbox" id="place-click"><span></span></label><i class="hint">click to place</i>
+          <label class="chk" title="a conveyor along the straight drawing line you click (Click to place on)"><input type="checkbox" id="place-along"> along a drawing line</label>
+          <label class="chk" title="the conveyor runs the other way along the line"><input type="checkbox" id="place-reverse"> reverse</label>
+          <span class="hint">turn</span><input type="number" class="num" id="place-yaw" value="0" step="15" style="width:56px" title="rotation (°) of what one click places; sensors and sources on a conveyor turn with it">
+        </div>
+        <div class="tool-row">
+          <button id="tool-sketch" class="btn small" title="draw lines like a CAD sketch: each click a line from the last point; they can become walls">✎ Sketch</button>
+          <button id="tool-point" class="btn small" title="click a point: its coordinates and what it snaps to">⌖ Pick point</button>
+          <button id="tool-stop" class="btn small" title="stop the tool (Esc)">■ Stop</button>
+          <span id="tool-status" class="hint"></span>
+        </div>
+      </div>
       <div class="card">
         <div class="card-title">Add</div>
         <div id="add-grid" class="add-grid"></div>
@@ -116,6 +131,7 @@
         <div id="el-list" class="el-list"></div>
       </div>
       <div id="el-form" class="card"></div>
+      <div id="controller-card" class="card"></div>
       <div id="physics-form" class="card"></div>
     </section>
 

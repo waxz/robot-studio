@@ -27,6 +27,8 @@ URL, so /viser/ works without changes to viser.
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
     GET  /api/drawings           DXF / DWG files in the project folder (for a layout)
+    POST /api/tool               {mode: place|line|curve|along|sketch|point, kind, yaw, reverse}: a click tool in the
+                                 3D view (snapping to the drawing, equipment ends, the grid); {} stops it
     POST /api/command            equipment (MuJoCo flow): {element, speed|run|push|stroke|level|steer|wheel_speed (row)|on|
                                  interval|empty|reset_count}, or {clear: true}
     POST /api/place              {element, layout, index, rotate}: move an element onto a block reference of a layout
@@ -43,6 +45,7 @@ URL, so /viser/ works without changes to viser.
     GET  /api/ik_solvers         your IK solvers (ik_solvers/ in the workspaces) and the examples
     POST /api/ik_solve           {"element", "frame", "pos", "rpy_deg"?, "solver", "orientation"?}: run, verify
     POST /api/ik_bench           {"element", "frame", "solver", "n"?, "orientation"?}: random reachable targets
+    POST /api/new_controller     controller.py in the project folder, from the template; the project uses it
     POST /api/ik_new_solver      {"name"}: a new solver file from the example, in the workspace
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
@@ -290,6 +293,12 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/reload":
                 app.reload()
                 return self._json({"ok": True})
+            if path == "/api/tool":  # place and draw: start a click tool in the 3D view, or stop it
+                if data.get("mode"):
+                    return self._json({"ok": True, "tool": app.start_tool(data["mode"], data.get("kind"),
+                                                                         float(data.get("yaw") or 0), bool(data.get("reverse")))})
+                app.stop_tool()
+                return self._json({"ok": True, "tool": None})
             if path == "/api/command":
                 return self._json({"ok": True, "flow": app.command(data)})
             if path == "/api/place":
@@ -345,6 +354,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **app.ik_benchmark(data["element"], data["frame"], data["solver"],
                                                                   int(data.get("n", 30)),
                                                                   bool(data.get("orientation", True)))})
+            if path == "/api/new_controller":
+                return self._json({"ok": True, "path": str(app.new_controller())})
             if path == "/api/ik_new_solver":
                 return self._json({"ok": True, "path": str(app.new_ik_solver(data.get("name") or "my solver"))})
             if path == "/api/joints":
