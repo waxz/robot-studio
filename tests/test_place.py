@@ -464,3 +464,66 @@ def test_hover_calibrated_by_clicks():
     app._calib_pairs = app._calib_pairs[:1]  # one click: the slope stays the model's, the offset fits
     assert app._hover_axes(0.2, 0.8, size, cam) == pytest.approx(truth(0.2, 0.8), abs=1e-9)
     assert app._hover_axes(0.5, 0.5, (800, 600, 1), cam) == pytest.approx((0.0, 0.0))  # another canvas: the model
+
+
+def test_rect_directions_walls_from_sketch_and_drawing_import(tmp_path):
+    """Rect at an angle and the 3-point rect; walls on sketch lines and arcs (curved walls), one undo step, also on a
+    whole sketch (an old whole-sketch wall setting goes); the import dialog lists DXF files and an import from
+    outside the project copies the drawing in."""
+    import shutil
+
+    from studio.app import StudioApp, _rect_corners
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    c = _rect_corners("rect", [(0, 0), (0.0, 2.0)], 45.0)  # sides at 45°: opposite corners (0,0), (0,2)
+    assert c[1] == pytest.approx([1.0, 1.0]) and c[3] == pytest.approx([-1.0, 1.0])
+    assert _rect_corners("rect", [(0, 0), (1.0, 1.0)], 45.0) is None  # on one side's line: no rectangle
+    c3 = _rect_corners("rect3", [(0, 0), (2, 2), (0, 1)])
+    assert c3[1] == pytest.approx([2, 2]) and np_side(c3[1], c3[2]) == pytest.approx(0.5 ** 0.5)
+    assert _rect_corners("rect3", [(0, 0), (2, 0), (3, 0)]) is None  # no width
+    path = tmp_path / "proj" / "project.yaml"
+    path.parent.mkdir()
+    save_project(Project(name="w", elements=[{"id": "ground", "type": "ground"}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        app.start_tool("rect3")
+        for t in ("0,0", "2,0", "1"):  # the width typed: 1 m to the left of the first side
+            app.tool_input(t)
+        sk = app._sketch()
+        assert len(sk.lines) == 4 and sk.lines[1] == pytest.approx((2, 0, 2, 1))
+        app.start_tool("arc")
+        for t in ("5,0", "6,0", "5,1"):
+            app.tool_input(t)
+        app.stop_tool()
+        app.edit({"action": "update", "id": sk.id, "changes": {"walls": {"SKETCH": 2.0}}})  # the old way
+        undo = len(app.undo_stack)
+        n = app.walls_from_sketch(sk.id, [{"kind": "line", "index": 0}, {"kind": "arc", "index": 0}], height=1.5)
+        walls = [e for e in app.project.elements if e.type == "generator"]
+        assert n == 2 and [w.kind for w in walls] == ["wall", "curved_wall"] and len(app.undo_stack) == undo + 1
+        assert walls[0].params["length"] == pytest.approx(2.0) and walls[1].params["radius"] == pytest.approx(1.0)
+        assert app._sketch().walls == {} and app.error is None  # the whole-sketch walls went
+        app.undo()
+        assert not [e for e in app.project.elements if e.type == "generator"]  # one step back: both gone
+        assert app.walls_from_sketch(sk.id) == 5  # all of it: 4 lines and the arc
+        # the import dialog: a DXF beside the project, copied in
+        src = ROOT / "examples" / "factory_layout" / "plan.dxf"
+        (tmp_path / "plans").mkdir()
+        shutil.copy(src, tmp_path / "plans" / "hall.dxf")
+        listing = app.browse(str(tmp_path / "plans"))
+        assert [f["name"] for f in listing["files"]] == ["hall.dxf"] and not listing["in_project"]
+        assert "proj" in app.browse(str(tmp_path))["dirs"]
+        rel = app.import_drawing(str(tmp_path / "plans" / "hall.dxf"))
+        assert rel == "drawings/hall.dxf" and (path.parent / rel).is_file()
+        assert app.project.elements[-1].type == "layout" and app.project.elements[-1].file == rel and app.error is None
+    finally:
+        app.close()
+
+
+def np_side(a, b):
+    import numpy as np
+
+    return float(np.hypot(b[0] - a[0], b[1] - a[1]))

@@ -133,11 +133,7 @@
           <button class="btn small" id="lay-new-sketch">+ New sketch</button>
           <button class="btn small" id="lay-import" title="a DXF (or DWG) floor plan as a drawing to snap to and place by">Import DXF…</button>
         </div>
-        <div id="add-layout-row" class="file-row hidden">
-          <input id="layout-file" class="text" type="text" placeholder="a DXF (or DWG) drawing, relative to the project folder" spellcheck="false" list="drawing-files">
-          <button id="layout-go" class="btn small primary">Add</button>
-          <button id="layout-cancel" class="btn small ghost">Cancel</button>
-        </div>
+        <div id="add-layout-row" class="file-browser hidden"></div>
         <div id="lay-entities"></div>
       </div>
       <div class="card hidden" id="lay-sketch">
@@ -145,7 +141,9 @@
         <div class="tool-row" id="lay-sketch-tools">
           <button class="btn small" data-t="select" title="click a line or arc: select it to edit its numbers (in the list above) or delete it">⬚ Select</button>
           <button class="btn small" data-t="line" title="a chain of lines: each click a line from the last point; Finish ends the chain">╱ Line</button>
-          <button class="btn small" data-t="rect" title="two opposite corners">▭ Rect</button>
+          <button class="btn small" data-t="rect" title="two opposite corners; its sides at the angle set (0: along x and y)">▭ Rect</button>
+          <button class="btn small" data-t="rect3" title="a rectangle in any direction: a corner, the end of its first side (direction and length), then its width">▱ Rect 3-pt</button>
+          <span class="hint" title="the Rect tool's direction: its first side's angle from +x">angle °</span><input id="rect-angle" class="num tiny" type="number" step="15" value="0" title="the Rect tool's direction: its first side's angle from +x (°)">
           <button class="btn small" data-t="circle" title="the centre, then a point on it (or type the radius)">◯ Circle</button>
           <button class="btn small" data-t="arc" title="the centre, the start (the radius), the end (the shorter way round)">◠ Arc</button>
           <span class="sep">|</span>

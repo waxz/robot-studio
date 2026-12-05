@@ -817,6 +817,18 @@ a bare number: a radius, or a length along the last direction).
   are ignored until it is created (Enter) or dropped (Esc). Reverse on a click-made one: a straight conveyor from its
   far end, a curve's start and end swapped, a polygon belt's travel or anything else turned half round. The banner
   also says what is being placed and the next click (step n of m).
+- Rect: `rect` takes the tool's `yaw` as its sides' angle (two opposite corners in that frame); `rect3`: a corner,
+  the end of the first side, then the width (a point, signed, or a typed number: to the left of the first side)
+  (`_rect_corners`).
+- Walls are elements (`wall`; `curved_wall`: radius, start_deg, end_deg, height, thickness, chords of at most 5°,
+  the origin at the circle's centre): `walls_from_sketch` (`POST /api/walls`) stands them on the chosen sketch lines
+  and arcs, or on all of a sketch, in one edit (`edit_many`: several edits, one undo step, one rebuild); a sketch's
+  old whole-sketch wall height (`walls: {SKETCH: h}`) is removed with it. The Place tools take walls along a sketch
+  line and curved walls along an arc, previewed. An update replaces a `walls` map whole (as `params`): before,
+  removing a layer's wall height in the table left it in place.
+- Drawing import: `POST /api/browse {path}` (a folder's subfolders and DXF / DWG files; places: the project folder,
+  the workspaces, home) and `POST /api/import_drawing {path, copy}` (inside the project: used where it is; from
+  elsewhere: copied into drawings/, a different file of the same name gets _1 ...).
 - Undo / redo: the Designer's buttons and Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, in the panel or with the 3D view focused (a
   waiting preview is dropped first: it is not an edit).
 - Snap marks are drawn in their own frame at the target (`position=`), under a name of their own: a node re-added

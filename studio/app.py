@@ -94,6 +94,29 @@ def _snap_glyph(snap: str, x: float, y: float, r: float):
                      for i in range(len(pts))], np.float32)
 
 
+def _rect_corners(mode: str, pts, angle_deg: float = 0.0):
+    """A rectangle's corners in order: `rect` from two opposite corners, its sides at `angle_deg` (0: along x and y);
+    `rect3` from a corner, the end of its first side (direction and length) and a point that sets its width."""
+    p = [np.asarray(x, float) for x in pts]
+    if mode == "rect":
+        a = np.radians(angle_deg)
+        u, n = np.array([np.cos(a), np.sin(a)]), np.array([-np.sin(a), np.cos(a)])
+        d = p[1] - p[0]
+        w, h = float(d @ u), float(d @ n)
+        if abs(w) < 1e-3 or abs(h) < 1e-3:
+            return None
+        return [p[0], p[0] + w * u, p[0] + w * u + h * n, p[0] + h * n]
+    e = p[1] - p[0]
+    L = float(np.linalg.norm(e))
+    if L < 1e-3:
+        return None
+    n = np.array([-e[1], e[0]]) / L
+    h = float((p[2] - p[0]) @ n)
+    if abs(h) < 1e-3:
+        return None
+    return [p[0], p[1], p[1] + h * n, p[0] + h * n]
+
+
 def _same_but_builtin_controllers(a, b) -> bool:
     """Two projects that differ at most in their built-in controllers (the joint hold): the scene stays."""
     da, db = a.model_dump(mode="json"), b.model_dump(mode="json")
@@ -703,7 +726,8 @@ class StudioApp:
     LINEAR = ("belt", "roller", "diverter", "wheel_sorter", "stairs", "ramp", "wall")  # start and end clicks
     CURVED = ("curved_belt", "curved_roller")                                         # centre, start, end
     SENSORS = ("ir_sensor", "laser_banner")
-    SKETCH_MODES = ("select", "line", "rect", "circle", "arc", "trim", "extend", "erase")
+    SKETCH_MODES = ("select", "line", "rect", "rect3", "circle", "arc", "trim", "extend", "erase")
+    CURVE_KINDS = ("curved_belt", "curved_roller", "curved_wall")  # the curve tool: centre, start, end
     PLACE_MODES = ("place", "conveyor", "curve", "along", "polygon", "shape")
     # align: x or y lined up with a point of the drawing (CAD object tracking); polar: from the last point at a
     # multiple of 15°. The panel switches them on; without settings (scripts, tests) the plain point snaps apply
@@ -775,7 +799,9 @@ class StudioApp:
             "select": ["select: click a line or arc of the sketch to edit it"],
             "polygon": [f"{what}: its corners; the first edge is the direction it carries"],
             "line": ["line: its start", "line: the next point (Finish ends the chain)"],
-            "rect": ["rectangle: a corner", "rectangle: the opposite corner"],
+            "rect": ["rectangle: a corner", "rectangle: the opposite corner (its sides at the angle set)"],
+            "rect3": ["rectangle: a corner", "rectangle: the end of its first side (its direction and length)",
+                      "rectangle: its width (a point beside the first side, or type it)"],
             "circle": ["circle: its centre", "circle: a point on it (or type the radius)"],
             "arc": ["arc: its centre", "arc: where it starts (the radius)", "arc: where it ends (the shorter way round)"],
             "trim": ["trim: click the piece to cut away (between the lines and arcs that cross it)"],
@@ -834,6 +860,103 @@ class StudioApp:
         pts = np.array([[[x0, y0, 0.03], [x1, y1, 0.03]] for x0, y0, x1, y1 in segs], np.float32)
         self.server.scene.add_line_segments("/tool/selected", points=pts, colors=(249, 115, 22), thickness=6.0,
                                             thickness_units="screen", position=(0.0, 0.0, 0.0))
+
+    def walls_from_sketch(self, sketch: str, items: list | None = None, height: float = 1.0,
+                          thickness: float = 0.1) -> int:
+        """Walls standing on sketch lines (a wall each) and arcs (a curved wall each): the ones given as {kind, index},
+        or every one of the sketch. One undo step. A sketch's old whole-drawing walls (walls: SKETCH) go with it."""
+        sk = next((e for e in self._sketches() if e.id == sketch), None)
+        if sk is None:
+            raise ValueError(f"no sketch '{sketch}'")
+        if items is None:
+            items = [{"kind": "line", "index": k} for k in range(len(sk.lines))] + \
+                    [{"kind": "arc", "index": k} for k in range(len(sk.arcs))]
+        h, t = round(float(height), 4), round(float(thickness), 4)
+        edits = []
+        for it in items:
+            k = int(it["index"])
+            if it["kind"] == "line" and 0 <= k < len(sk.lines):
+                x0, y0, x1, y1 = sk.lines[k]
+                L = float(np.hypot(x1 - x0, y1 - y0))
+                if L > 1e-3:
+                    edits.append({"action": "add", "kind": "wall", "pos": [x0, y0, 0.0],
+                                  "rpy_deg": [0.0, 0.0, round(float(np.degrees(np.arctan2(y1 - y0, x1 - x0))), 4)],
+                                  "params": {"length": round(L, 4), "height": h, "thickness": t}})
+            elif it["kind"] == "arc" and 0 <= k < len(sk.arcs):
+                cx, cy, r, a0, a1 = sk.arcs[k]
+                sweep = (a1 - a0) % 360 or 360.0
+                edits.append({"action": "add", "kind": "curved_wall", "pos": [cx, cy, 0.0], "rpy_deg": [0.0, 0.0, 0.0],
+                              "params": {"radius": round(float(r), 4), "start_deg": round(float(a0), 3),
+                                         "end_deg": round(float(a0 + sweep), 3), "height": h, "thickness": t}})
+        if not edits:
+            raise ValueError("no line or arc to stand a wall on")
+        if (sk.walls or {}).get("SKETCH"):
+            edits.append({"action": "update", "id": sk.id, "changes": {"walls": {}}})
+        self.edit_many(edits)
+        return len([e for e in edits if e["action"] == "add"])
+
+    # ---- drawings: browse the disk, import one (a DXF floor plan) ---------------------------------------------------
+    def browse(self, path: str | None = None) -> dict:
+        """A folder's subfolders and DXF / DWG files, for the import dialog; it starts in the project folder. Places to
+        jump to: the project folder, the workspaces, home."""
+        base = self._project_dir()
+        start = Path(path).expanduser() if path else (base or Path.home())
+        if not start.is_absolute():
+            start = (base or Path.home()) / start
+        start = start.resolve()
+        if start.is_file():
+            start = start.parent
+        if not start.is_dir():
+            raise ValueError(f"no folder {start}")
+        dirs, files = [], []
+        try:
+            entries = sorted(start.iterdir(), key=lambda q: q.name.lower())
+        except PermissionError as e:
+            raise ValueError(f"cannot read {start}: {e}")
+        for q in entries:
+            if q.name.startswith("."):
+                continue
+            try:
+                if q.is_dir():
+                    dirs.append(q.name)
+                elif q.suffix.lower() in (".dxf", ".dwg"):
+                    files.append({"name": q.name, "size": q.stat().st_size, "mtime": q.stat().st_mtime})
+            except OSError:
+                continue
+        places = ([{"label": "Project folder", "path": str(base)}] if base else []) + \
+                 [{"label": f"Workspace {Path(w).name}", "path": str(Path(w).resolve())} for w in self.workspaces] + \
+                 [{"label": "Home", "path": str(Path.home())}]
+        inside = base is not None and (start == base.resolve() or base.resolve() in start.parents)
+        return {"path": str(start), "parent": str(start.parent) if start.parent != start else None, "dirs": dirs[:500],
+                "files": files[:500], "places": places, "in_project": inside}
+
+    def import_drawing(self, path: str, copy: bool = True) -> str:
+        """Add a DXF / DWG floor plan as a layout. A file outside the project folder is copied into its drawings/
+        folder (copy), so the project keeps working when moved; else it is named by its absolute path."""
+        import shutil
+
+        base = self._project_dir()
+        if base is None:
+            raise ValueError("save the project first: a drawing is found relative to the project folder")
+        src = Path(path).expanduser().resolve()
+        if not src.is_file() or src.suffix.lower() not in (".dxf", ".dwg"):
+            raise ValueError(f"not a DXF or DWG file: {src}")
+        base = base.resolve()
+        if base in src.parents:
+            rel = src.relative_to(base).as_posix()
+        elif copy:
+            dest_dir = base / "drawings"
+            dest_dir.mkdir(exist_ok=True)
+            dest, k = dest_dir / src.name, 1
+            while dest.exists() and dest.read_bytes() != src.read_bytes():
+                dest, k = dest_dir / f"{src.stem}_{k}{src.suffix}", k + 1
+            if not dest.exists():
+                shutil.copy2(src, dest)
+            rel = dest.relative_to(base).as_posix()
+        else:
+            rel = str(src)
+        self.edit({"action": "add", "kind": "layout", "asset": rel})
+        return rel
 
     def _sketch_update(self, lines=None, arcs=None) -> None:
         sk = self._sketch()
@@ -1228,9 +1351,11 @@ class StudioApp:
         if not pts:
             return []
         a = pts[-1]
-        if mode == "rect":
-            (x0, y0), (x1, y1) = a, q
-            return [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]]
+        if mode in ("rect", "rect3"):
+            corners = _rect_corners(mode, [*pts, q], tool["yaw"]) if (mode == "rect" or len(pts) == 2) else None
+            if corners is None:
+                return [[a[0], a[1], q[0], q[1]]]  # the first side so far
+            return [[*corners[i], *corners[(i + 1) % 4]] for i in range(4)]
         if mode == "circle":
             r = float(np.linalg.norm(q - a))
             return flatten([[a[0], a[1], r, 0.0, 0.0]], 6.0) + [[a[0], a[1], q[0], q[1]]] if r > 1e-3 else []
@@ -1276,6 +1401,10 @@ class StudioApp:
                     raise ValueError("a bare number needs a last point")
                 if tool["mode"] in ("circle", "arc", "curve") and len(tool["points"]) == 1:
                     p = last + [value, 0.0]  # a radius
+                elif tool["mode"] == "rect3" and len(tool["points"]) == 2:  # the width, to the left of the first side
+                    e = last - np.array(tool["points"][0], float)
+                    n = np.array([-e[1], e[0]]) / max(np.linalg.norm(e), 1e-12)
+                    p = last + value * n
                 else:
                     prev = np.array(tool["points"][-2], float) if len(tool["points"]) > 1 else last - [1.0, 0.0]
                     d = (last - prev) / max(np.linalg.norm(last - prev), 1e-12)
@@ -1365,11 +1494,11 @@ class StudioApp:
                     sk = self._sketch()
                     self._sketch_update(arcs=[*(sk.arcs if sk else []), [c[0], c[1], r, 0.0, 0.0]])
                 tool["points"] = []
-            elif mode == "rect" and len(pts) == 2:
-                (x0, y0), (x1, y1) = pts
-                if abs(x1 - x0) > 1e-3 and abs(y1 - y0) > 1e-3:
+            elif (mode == "rect" and len(pts) == 2) or (mode == "rect3" and len(pts) == 3):
+                corners = _rect_corners(mode, pts, tool["yaw"])
+                if corners is not None:
                     sk = self._sketch()
-                    rect = [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]]
+                    rect = [[*corners[i], *corners[(i + 1) % 4]] for i in range(4)]
                     self._sketch_update(lines=[*(sk.lines if sk else []), *rect])
                 tool["points"] = []
             elif mode == "line" and len(pts) == 1:
@@ -1526,7 +1655,7 @@ class StudioApp:
         try:
             if tool["mode"] == "shape":
                 self._from_shape(tool["kind"], hit)
-            elif tool["kind"] in self.CURVED:
+            elif tool["kind"] in self.CURVE_KINDS:
                 self._along_arc(tool["kind"], hit)
             else:
                 self._along_line(tool["kind"], hit)
@@ -1539,8 +1668,14 @@ class StudioApp:
         pend = self.tool.pop("pending", None) if self.tool else None
         if not pend:
             return
-        for a in pend["adds"]:
-            self._add(**a)
+        self._batch = []
+        try:
+            for a in pend["adds"]:
+                self._add(**a)
+            edits = self._batch
+        finally:
+            self._batch = None
+        self.edit_many(edits)
         self.tool["note"] = f"added: {self._pending_note(pend['adds'], short=True)}"
 
     @staticmethod
@@ -1683,8 +1818,21 @@ class StudioApp:
             h = next((c["height"] for c in map(self._on_conveyor, near if near is not None else [xy]) if c), None)
             if h is not None and abs(h - GENERATOR_DEFAULTS[kind]["height"]) > 1e-6:
                 params["height"] = round(float(h), 4)
-        self.edit({"action": "add", "kind": kind, "pos": [float(xy[0]), float(xy[1]), 0.0],
-                   "rpy_deg": [0.0, 0.0, round(float(yaw), 3)], "params": params})
+        e = {"action": "add", "kind": kind, "pos": [float(xy[0]), float(xy[1]), 0.0],
+             "rpy_deg": [0.0, 0.0, round(float(yaw), 3)], "params": params}
+        if getattr(self, "_batch", None) is not None:  # several at once: one edit (one undo step)
+            self._batch.append(e)
+            return
+        self.edit(e)
+
+    def edit_many(self, edits: list[dict]) -> None:
+        """Several edits as one step on the undo stack (and one rebuild); the last added element is selected."""
+        new = self.project
+        for e in edits:
+            new = apply_edit(new, e)
+        if edits:
+            added = [x.id for x in new.elements if x.id not in {y.id for y in self.project.elements}]
+            self._commit(new, added[-1] if added else None)
 
     def _place(self, kind: str, xy, yaw: float) -> None:
         """One click: sensors and sources on a conveyor turn with it and take its height and width."""
@@ -1755,8 +1903,14 @@ class StudioApp:
         x, y = el["pose"]["pos"][:2]
         yaw = np.radians(el["pose"]["rpy_deg"][2])
         R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
-        if "length" in p and "width" in p:
-            L, W = float(p["length"]), float(p["width"])
+        if el["kind"] == "curved_wall":  # the band it stands on
+            r, t = float(p["radius"]), max(float(p["thickness"]), 0.05)
+            a = np.radians(np.linspace(float(p["start_deg"]), float(p["end_deg"]), 25))
+            ring = [[(r + t / 2) * np.cos(v), (r + t / 2) * np.sin(v)] for v in a] + \
+                   [[(r - t / 2) * np.cos(v), (r - t / 2) * np.sin(v)] for v in a[::-1]]
+            return [np.asarray(ring, float) @ R.T + [x, y]]
+        if "length" in p and ("width" in p or "thickness" in p):
+            L, W = float(p["length"]), max(float(p.get("width", p.get("thickness", 0.1))), 0.05)
             x0 = -float(p.get("slide") or 0.0) if el["kind"] == "chute" else 0.0
             box = [[x0, -W / 2], [L, -W / 2], [L, W / 2], [x0, W / 2]]
         elif "span" in p:
@@ -1775,10 +1929,10 @@ class StudioApp:
         x, y = el["pose"]["pos"][:2]
         yaw = np.radians(el["pose"]["rpy_deg"][2])
         R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
-        if "length" not in p and el["kind"] not in ("curved_belt", "curved_roller", "polygon_belt"):  # its facing
+        if "length" not in p and el["kind"] not in ("curved_belt", "curved_roller", "curved_wall", "polygon_belt"):  # its facing
             line = [np.array([x, y]), R @ [0.45, 0.0] + [x, y]]
-        elif el["kind"] in ("curved_belt", "curved_roller"):
-            rc = max(p["radius"], p["width"] / 2 + 0.05)
+        elif el["kind"] in ("curved_belt", "curved_roller", "curved_wall"):
+            rc = max(p["radius"], p.get("width", 0.0) / 2 + 0.05) if "width" in p else float(p["radius"])
             a0, sweep, _ = arc_sweep(p)
             ts = np.linspace(a0, a0 + sweep, 24)
             line = [R @ [rc * np.cos(t), rc * np.sin(t)] + [x, y] for t in ts]

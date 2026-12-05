@@ -379,3 +379,15 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .callout.pending b { color: #15803d; }
 .callout .step { font-weight: 600; }
 .callout-actions { display: flex; gap: 6px; margin-top: 6px; }
+.wall-bar { margin: 4px 0 6px; padding: 6px 8px; background: #f8fafc; border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
+.wall-bar .num { width: 56px; }
+.file-browser { margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.fb-head, .fb-places, .fb-crumbs, .fb-foot { display: flex; align-items: center; gap: 6px; padding: 6px 8px; flex-wrap: wrap; }
+.fb-head { border-bottom: 1px solid var(--line); }
+.fb-crumbs { font-size: 12px; }
+.crumb { cursor: pointer; color: var(--brand); }
+.fb-list { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.fb-row { display: flex; align-items: center; gap: 8px; padding: 4px 10px; cursor: pointer; font-size: 13px; }
+.fb-row:hover { background: #f3f5f8; }
+.fb-row.on { background: var(--sel); box-shadow: inset 3px 0 var(--sel-line); }
+.fb-row.dir { color: #374151; }

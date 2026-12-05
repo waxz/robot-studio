@@ -35,6 +35,10 @@ URL, so /viser/ works without changes to viser.
                                  {} stops it
     POST /api/controllers        the controllers to choose from: built in (joint hold), the project's step(io) files,
                                  the workspace's controllers/ folder; and which the project uses
+    POST /api/walls              {sketch, items?: [{kind: line|arc, index}], height, thickness}: walls on sketch
+                                 lines (wall) and arcs (curved_wall), all of the sketch without items; one undo step
+    POST /api/browse             {path?}: a folder's subfolders and DXF / DWG files (the import dialog)
+    POST /api/import_drawing     {path, copy}: a floor plan as a layout; from outside the project copied into drawings/
     POST /api/hover              {u, v}: the pointer over the 3D view (0..1) while a tool is on: the snapped point,
                                  drawn live with its guide lines and a preview
     POST /api/view               {view: top|front|side|iso|fit|focus}: every browser's camera (focus: the selection)
@@ -332,6 +336,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "tool": None})
             if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
                 return self._json({"ok": True, **app.controllers_available()})
+            if path == "/api/walls":  # walls on sketch lines and arcs: {sketch, items?: [{kind, index}], height, thickness}
+                n = app.walls_from_sketch(data["sketch"], data.get("items"), float(data.get("height", 1.0)),
+                                          float(data.get("thickness", 0.1)))
+                return self._json({"ok": True, "walls": n})
+            if path == "/api/browse":  # the import dialog: a folder's subfolders and DXF / DWG files
+                return self._json({"ok": True, **app.browse(data.get("path"))})
+            if path == "/api/import_drawing":  # {path, copy}: a floor plan as a layout (copied into the project)
+                return self._json({"ok": True, "file": app.import_drawing(data["path"], bool(data.get("copy", True)))})
             if path == "/api/hover" and data.get("down"):  # the pointer went down: pairs with viser's click
                 app.pointer_down(float(data["u"]), float(data["v"]), data.get("size"))
                 return self._json({"ok": True})

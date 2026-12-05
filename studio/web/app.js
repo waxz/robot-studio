@@ -788,13 +788,13 @@ const doc = () => st().project.doc;
 const docEl = (id) => doc().elements.find((e) => e.id === id);
 const ADD = [
   ["box", "■", "Box"], ["sphere", "●", "Sphere"], ["cylinder", "▮", "Cylinder"], ["capsule", "⬭", "Capsule"],
-  ["stairs", "▟", "Stairs"], ["ramp", "◢", "Ramp"], ["wall", "▌", "Wall"], ["robot", "◆", "Robot…"], ["layout", "▦", "Layout…"],
+  ["stairs", "▟", "Stairs"], ["ramp", "◢", "Ramp"], ["wall", "▌", "Wall"], ["curved_wall", "◠", "Curved wall"], ["robot", "◆", "Robot…"], ["layout", "▦", "Layout…"],
   ["belt", "▭", "Belt"], ["roller", "☰", "Roller"], ["curved_belt", "◜", "Curved belt"], ["curved_roller", "◝", "Curved roller"],
   ["polygon_belt", "⬠", "Polygon belt"],
   ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
   ["source", "⊕", "Source"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
 ];
-const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"]];
+const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"], ["curved_wall", "curved wall"]];
 const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["polygon_belt", "polygon"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
 const FLOWPARTS = [["source", "source"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
 const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams"]);
@@ -1269,10 +1269,10 @@ async function loadControllers() {
 
 // ---------- the Layout tab: modes, sketch (CAD-like), place, snaps, views ----------
 const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "stairs", "ramp", "wall"]);
-const CURVED_KINDS = new Set(["curved_belt", "curved_roller"]);
+const CURVED_KINDS = new Set(["curved_belt", "curved_roller", "curved_wall"]);
 const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 const PLACEABLE = ["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator",
-  "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "stairs", "ramp"];
+  "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "curved_wall", "stairs", "ramp"];
 S.placeFrom = "clicks";
 const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"],
   ["align", "align (tracking)"], ["polar", "polar 15°"], ["grid", "grid"]];
@@ -1292,10 +1292,10 @@ async function placeTool(kind) {
   S.placeKind = kind;
   const fromSketch = S.placeFrom === "sketch";
   const mode = kind === "polygon_belt" ? (fromSketch ? "shape" : "polygon") : CURVED_KINDS.has(kind) ? (fromSketch ? "along" : "curve")
-    : LINEAR_KINDS.has(kind) ? (fromSketch && CONVEYOR_KINDS.has(kind) ? "along" : "conveyor") : "place";
+    : LINEAR_KINDS.has(kind) ? (fromSketch && (CONVEYOR_KINDS.has(kind) || kind === "wall") ? "along" : "conveyor") : "place";
   await toolApi({ mode, kind, yaw: Number($("#place-yaw").value) || 0, reverse: $("#place-reverse").checked, snaps: [...S.snaps], grid: S.grid });
 }
-async function sketchTool(t) { S.sketchTool = t; await toolApi({ mode: t, snaps: [...S.snaps], grid: S.grid }); }
+async function sketchTool(t) { S.sketchTool = t; await toolApi({ mode: t, yaw: t === "rect" ? Number($("#rect-angle").value) || 0 : 0, snaps: [...S.snaps], grid: S.grid }); }
 async function moveByClick(eid) { applyLock(); await toolApi({ mode: "move", target: { element: eid }, snaps: [...S.snaps], grid: S.grid }); renderLayoutTab(); }
 async function pickPoint(target) { await toolApi({ mode: "pick", target, snaps: [...S.snaps], grid: S.grid }); }
 async function stopTool() { await api("/api/tool", {}); st().tool = null; renderToolStatus(); }
@@ -1435,6 +1435,11 @@ function renderLayoutTab() {
 // ---- the sketch manager: sketches and drawings, the active sketch's lines and arcs ----
 const isSketch = (e) => e.type === "layout" && !e.file;
 function sketchSel() { return (st() && st().sketch && st().sketch.selection) || null; }
+S.wallH = 1.0; S.wallT = 0.1;
+async function wallsFrom(sketch, items, height) {   // walls on sketch lines and arcs (all of the sketch: items null)
+  const r = await api("/api/walls", { sketch, items, height: height || S.wallH, thickness: S.wallT });
+  if (r.ok) toast("info", `${r.walls} wall${r.walls === 1 ? "" : "s"} added (one undo step)`);
+}
 async function selectEntity(sel) { await api("/api/sketch", { select: sel }); st().sketch = { ...(st().sketch || {}), selection: sel }; renderSketchManager(); }
 function renderSketchManager() {
   const box = $("#lay-sketch-list");
@@ -1480,7 +1485,14 @@ function renderSketchManager() {
       h("span", { class: "hint" }, info));
   };
   const items = [...sk.lines.map((v, k) => entRow("line", k, v)), ...(sk.arcs || []).map((v, k) => entRow("arc", k, v))];
-  list.replaceChildren(h("div", { class: "h" }, `${sk.id}: lines and arcs`, h("span", { class: "hint" }, " click one to select and edit it (or Select in the 3D view) · Focus frames it")),
+  const selHere = sel && sel.sketch === sk.id;
+  const wallBar = h("div", { class: "tool-row wall-bar" }, h("b", {}, "Walls"),
+    h("span", { class: "hint" }, "height"), numInput(S.wallH, (v) => { S.wallH = v; }, { step: 0.1, min: 0.05 }),
+    h("span", { class: "hint" }, "thick"), numInput(S.wallT, (v) => { S.wallT = v; }, { step: 0.05, min: 0.01 }),
+    h("button", { class: "btn small", disabled: !selHere, title: selHere ? `a wall on ${sel.kind} ${sel.index}` : "select a line or arc first (in the list or with Select)",
+      onclick: () => wallsFrom(sk.id, [{ kind: sel.kind, index: sel.index }]) }, selHere ? `▌ on ${sel.kind} ${sel.index}` : "▌ on the selection"),
+    h("button", { class: "btn small", disabled: !items.length, title: "a wall on every line and arc of this sketch (one undo step)", onclick: () => wallsFrom(sk.id, null) }, `▌ on all ${items.length}`));
+  list.replaceChildren(wallBar, h("div", { class: "h" }, `${sk.id}: lines and arcs`, h("span", { class: "hint" }, " click one to select and edit it (or Select in the 3D view) · Focus frames it")),
     h("div", { class: "ent-list" }, ...items.slice(0, 300)),
     items.length > 300 ? h("div", { class: "hint" }, `first 300 of ${items.length}`) : null);
 }
@@ -1543,22 +1555,53 @@ function renderToolStatus() {
 const layoutOf = (id) => ((st().elements || []).find((x) => x.id === id) || {}).layout || null;
 const SKIPPABLE = [["DIMENSION", "dimensions"], ["HATCH", "hatches"], ["LEADER", "leaders"]];
 
-async function showLayoutRow() {
+// ---- importing a drawing: browse the disk for a DXF / DWG (studio/app.py browse, import_drawing) ----
+const FB = { path: null, data: null, pick: null, copy: true };
+async function showLayoutRow() {   // the import dialog (in the sketch manager)
   hideLibrary();
-  $("#add-layout-row").classList.remove("hidden");
-  const r = await api("/api/drawings");
-  $("#drawing-files").replaceChildren(...(r.files || []).map((f) => h("option", { value: f })));
-  const inp = $("#layout-file");
-  if (!inp.value && r.files && r.files.length) inp.value = r.files[0];
-  inp.focus();
-  if (!st().project.path) toast("info", "Save the project first: a layout's drawing is found relative to the project folder.");
+  const box = $("#add-layout-row");
+  if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  if (!st().project.path) toast("info", "Save the project first: a drawing is kept next to it.");
+  await browseTo(FB.path);
 }
-
-async function addLayout() {
-  const file = $("#layout-file").value.trim();
-  if (!file) return;
-  const r = await edit({ action: "add", kind: "layout", asset: file });
-  if (r.ok) $("#add-layout-row").classList.add("hidden");
+async function browseTo(path) {
+  const r = await api("/api/browse", path ? { path } : {});
+  if (!r.ok) return;
+  FB.data = r; FB.path = r.path; FB.pick = null;
+  renderBrowser();
+}
+function renderBrowser() {
+  const box = $("#add-layout-row"), d = FB.data;
+  if (!d) return;
+  const kb = (n) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`);
+  const parts = d.path.split("/").filter(Boolean);
+  const crumbs = parts.map((name, i) => h("a", { class: "crumb", onclick: () => browseTo("/" + parts.slice(0, i + 1).join("/")) }, name));
+  const pickedPath = FB.pick ? `${d.path}/${FB.pick}` : null;
+  box.replaceChildren(
+    h("div", { class: "fb-head" }, h("b", {}, "Import a drawing"), h("span", { class: "hint" }, " DXF or DWG floor plan"), h("span", { style: "flex:1" }),
+      h("button", { class: "btn small ghost", onclick: () => box.classList.add("hidden") }, "✕")),
+    h("div", { class: "fb-places" }, ...d.places.map((p) => h("button", { class: "btn small " + (p.path === d.path ? "on" : ""), onclick: () => browseTo(p.path) }, p.label))),
+    h("div", { class: "fb-crumbs" }, h("button", { class: "btn small", disabled: !d.parent, title: "the folder above", onclick: () => browseTo(d.parent) }, "↑"),
+      h("a", { class: "crumb", onclick: () => browseTo("/") }, "/"), ...crumbs.flatMap((c, i) => (i ? [h("span", { class: "hint" }, "/"), c] : [c]))),
+    h("div", { class: "fb-list" },
+      ...d.dirs.map((n) => h("div", { class: "fb-row dir", ondblclick: () => browseTo(`${d.path}/${n}`), onclick: () => browseTo(`${d.path}/${n}`) }, h("span", { class: "icon" }, "📁"), h("span", {}, n))),
+      ...d.files.map((f) => h("div", { class: "fb-row file " + (FB.pick === f.name ? "on" : ""), onclick: () => { FB.pick = f.name; renderBrowser(); },
+        ondblclick: () => { FB.pick = f.name; importPicked(); } },
+        h("span", { class: "icon" }, "▦"), h("span", {}, f.name), h("span", { class: "hint", style: "margin-left:auto" }, kb(f.size)))),
+      !d.dirs.length && !d.files.length ? h("div", { class: "hint", style: "padding:8px" }, "no folders and no DXF / DWG files here") : null),
+    h("div", { class: "fb-foot" },
+      d.in_project ? h("span", { class: "hint" }, "in the project folder: used where it is")
+        : h("label", { class: "chk", title: "copy it into the project's drawings/ folder, so the project keeps working when moved or shared" },
+          h("input", { type: "checkbox", checked: FB.copy, onchange: (ev) => { FB.copy = ev.target.checked; } }), " copy into the project"),
+      h("span", { style: "flex:1" }),
+      h("span", { class: "hint mono" }, pickedPath ? FB.pick : "pick a file"),
+      h("button", { class: "btn small primary", disabled: !pickedPath, onclick: importPicked }, "Import")));
+}
+async function importPicked() {
+  if (!FB.pick || !FB.data) return;
+  const r = await api("/api/import_drawing", { path: `${FB.data.path}/${FB.pick}`, copy: FB.copy });
+  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); }
 }
 
 function layoutForm(e, row) {
@@ -1567,8 +1610,10 @@ function layoutForm(e, row) {
     row("sketch", h("span", { class: "xyz" }, h("i", { class: "hint" }, `${e.lines.length} lines, drawn with Sketch (Place and draw)`),
       h("button", { class: "btn small", onclick: () => update(e.id, { lines: e.lines.slice(0, -1) }), disabled: !e.lines.length }, "Undo line"),
       h("button", { class: "btn small", onclick: () => update(e.id, { lines: [] }) }, "Clear")));
-    row("walls", h("span", { class: "xyz" }, numInput((e.walls || {}).SKETCH ?? 0, (v) => { const w = { ...e.walls }; if (v > 0) w.SKETCH = v; else delete w.SKETCH; update(e.id, { walls: w }); }, { step: 0.1, min: 0 }),
-      h("i", { class: "hint" }, "m high (0: lines only)")));
+    row("walls", (e.walls || {}).SKETCH
+      ? h("span", { class: "xyz" }, h("i", { class: "hint" }, `the whole sketch stands as walls ${e.walls.SKETCH} m high (the old way)`),
+          h("button", { class: "btn small", title: "a wall element for each line and arc instead (each one movable, removable)", onclick: () => wallsFrom(e.id, null, e.walls.SKETCH) }, "Make them wall elements"))
+      : h("span", { class: "hint" }, "walls are elements: select a line or arc in the sketch manager (Sketch mode), or Place → Wall from the sketch"));
     return;
   }
   row("drawing", h("input", { class: "text", type: "text", value: e.file, spellcheck: "false", list: "drawing-files", title: "a DXF (or DWG) file, relative to the project folder",
@@ -2299,7 +2344,6 @@ function wire() {
   $("#robot-go").addEventListener("click", addRobot);
   $("#robot-asset").addEventListener("keydown", (e) => { if (e.key === "Enter") addRobot(); if (e.key === "Escape") $("#add-robot-row").classList.add("hidden"); });
   $("#robot-cancel").addEventListener("click", hideLibrary);
-  $("#layout-go").addEventListener("click", addLayout);
   $$("#place-from button").forEach((b) => b.addEventListener("click", () => { S.placeFrom = b.dataset.f; renderLayoutTab(); if (S.placeKind) placeTool(S.placeKind); }));
   $("#lay-lock").addEventListener("change", (ev) => { S.viewLock = ev.target.checked; applyLock(); });
   $("#lay-new-sketch").addEventListener("click", () => api("/api/sketch", { new: true }));
@@ -2321,8 +2365,7 @@ function wire() {
   });
   document.addEventListener("keydown", toolKeys);
   $("#tool-close").addEventListener("click", () => toolApi({ finish: true, close: true }));
-  $("#layout-cancel").addEventListener("click", () => $("#add-layout-row").classList.add("hidden"));
-  $("#layout-file").addEventListener("keydown", (ev) => { if (ev.key === "Enter") addLayout(); });
+  $("#rect-angle").addEventListener("change", () => { if (st().tool && st().tool.mode === "rect") sketchTool("rect"); });
   document.addEventListener("keydown", editKeys);
   $("#lay-redo").addEventListener("click", () => undoRedo(true));
   $("#tool-undo").addEventListener("click", () => undoRedo(false));

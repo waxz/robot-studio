@@ -15,6 +15,8 @@ GENERATOR_DEFAULTS = {
     "stairs": {"steps": 6, "rise": 0.15, "run": 0.30, "width": 1.5},
     "ramp": {"length": 2.0, "width": 1.5, "angle_deg": 15.0, "thickness": 0.05},
     "wall": {"length": 2.0, "height": 1.0, "thickness": 0.1},
+    # a wall along an arc: the origin is the circle's centre (as a curved conveyor's); start_deg -> end_deg
+    "curved_wall": {"radius": 1.0, "start_deg": 0.0, "end_deg": 90.0, "height": 1.0, "thickness": 0.1},
 }
 
 
@@ -55,6 +57,18 @@ def _local_boxes(kind: str, p: dict) -> list[tuple[list, list, list]]:
         return [([length, width, t], centre, q)]
     if kind == "wall":
         return [([p["length"], p["thickness"], p["height"]], [p["length"] / 2, 0, p["height"] / 2], [1, 0, 0, 0])]
+    if kind == "curved_wall":  # chords of at most 5 degrees, a little long so the joints close
+        r, h, t = float(p["radius"]), float(p["height"]), float(p["thickness"])
+        a0, a1 = np.radians(float(p["start_deg"])), np.radians(float(p["end_deg"]))
+        sweep = a1 - a0 if abs(a1 - a0) > 1e-9 else np.pi / 2
+        n = max(1, int(np.ceil(abs(np.degrees(sweep)) / 5)))
+        da = sweep / n
+        out = []
+        for k in range(n):
+            a = a0 + da * (k + 0.5)
+            out.append(([2 * r * abs(np.sin(da / 2)) + t * 0.5, t, h], [r * np.cos(a), r * np.sin(a), h / 2],
+                        rpy_quat([0, 0, np.degrees(a) + 90])))
+        return out
     raise ValueError(f"unknown generator '{kind}'")
 
 
@@ -455,7 +469,7 @@ def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
     return [([0.0, -span / 2, float(z)], [0.0, span / 2, float(z)]) for z in zs]
 
 
-TERRAIN = ("stairs", "ramp", "wall")
+TERRAIN = ("stairs", "ramp", "wall", "curved_wall")
 # Numbers: metres, m/s, m/s², degrees, seconds, kg. `speed` is a motor's set speed when the simulation starts
 # (negative: reverse); the motors are changed live with commands (studio/workers/flow.py).
 EQUIPMENT_DEFAULTS = {

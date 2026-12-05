@@ -20,7 +20,7 @@ import numpy as np
 from studio.project import Project
 
 SHAPES = ("box", "sphere", "cylinder", "capsule")
-GENERATORS = ("stairs", "ramp", "wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
+GENERATORS = ("stairs", "ramp", "wall", "curved_wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
               "elevator", "source", "chute", "ir_sensor", "laser_banner")
 KINDS = (*SHAPES, *GENERATORS, "robot", "ground", "layout")
 
@@ -82,7 +82,8 @@ def new_element(kind: str, taken, asset: str | None = None, pos=None, base: str 
 def _merge(base: dict, changes: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in changes.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "params":
+        # name -> value maps are replaced whole (a key left out is gone): a generator's params, a layout's walls
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("params", "walls"):
             out[k] = _merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)
