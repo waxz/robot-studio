@@ -129,10 +129,14 @@ def test_cli(ws):
 
 
 def test_example_library():
+    """Every folder in examples/robots is an entry, whatever is there (a checkout may hold local models too), and
+    the ones the repository ships are among them."""
     entries = {e["id"]: e for e in scan([EXAMPLES / "robots"])}
-    assert set(entries) == {"anymal_d", "fanuc_crx10ia", "fanuc_lrmate200id", "abb_irb1200", "kuka_kr6r900", "ur5e",
-                            "franka_fr3", "microduck"}
-    assert all(not e["error"] for e in entries.values())
+    folders = {p.name for p in (EXAMPLES / "robots").iterdir() if p.is_dir() and not p.name.startswith((".", "_"))}
+    assert set(entries) == folders
+    assert {"anymal_d", "fanuc_crx10ia", "fanuc_lrmate200id", "abb_irb1200", "kuka_kr6r900", "ur5e",
+            "franka_fr3"} <= set(entries)
+    assert {k: e["error"] for k, e in entries.items() if e["error"]} == {}
     for project in ("anymal_d", "industrial_arms"):
         text = (EXAMPLES / project / "project.yaml").read_text()
         assert "lib://" in text and ".urdf" not in text.split("elements:")[1]
