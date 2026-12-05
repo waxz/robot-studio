@@ -218,8 +218,18 @@ class MujocoWorker(SimWorker, ContactLimits):
                         extra = {"contype": 0, "conaffinity": 0}
                     elif shape.get("role") == "surface":  # a conveying surface: slippery, the flow's traction drives
                         extra = {"priority": 1, "friction": fl.SURFACE_FRICTION}
-                    body.add_geom(type=GEOM_TYPES[shape["type"]], size=_mj_size(shape), rgba=shape["rgba"],
-                                  **{"friction": [shape["friction"], 0.005, 0.0001], **mass, **extra})
+                    if shape["type"] == "prism":  # a polygon slab: a mesh (convex: MuJoCo collides its hull)
+                        from studio.workers.shapes import prism_mesh
+
+                        pts, faces = prism_mesh(shape["verts"], shape["size"][0])
+                        mesh = world.add_mesh(name=f"{shape['name']}_mesh")
+                        mesh.uservert = pts.ravel().tolist()
+                        mesh.userface = faces.ravel().tolist()
+                        body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh.name, rgba=shape["rgba"],
+                                      **{"friction": [shape["friction"], 0.005, 0.0001], **mass, **extra})
+                    else:
+                        body.add_geom(type=GEOM_TYPES[shape["type"]], size=_mj_size(shape), rgba=shape["rgba"],
+                                      **{"friction": [shape["friction"], 0.005, 0.0001], **mass, **extra})
                     flow_parts.setdefault(el["id"], []).append((shape["name"], shape))
                 if el["type"] == "generator" and el.get("kind") == "source":  # its parcels, parked until spawned
                     slots = []

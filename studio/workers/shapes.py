@@ -150,6 +150,118 @@ def _belt_section(length, width, height, frame_h, leg_pitch, drum_d, frame=None,
     return parts + _legs(0, length, hw, height + 0.02 - frame_h, leg_pitch)
 
 
+def parse_outline(text) -> list[tuple[float, float]]:
+    """A polygon belt's outline: "x,y x,y x,y ..." (metres, its own frame), at least three corners."""
+    pts = []
+    for item in str(text).replace(";", " ").split():
+        x, _, y = item.partition(",")
+        pts.append((float(x), float(y)))
+    if len(pts) < 3:
+        raise ValueError(f"an outline needs 3 corners or more: '{text}'")
+    return pts
+
+
+def _area(poly) -> float:
+    a = np.asarray(poly, float)
+    return 0.5 * float(np.sum(a[:, 0] * np.roll(a[:, 1], -1) - np.roll(a[:, 0], -1) * a[:, 1]))
+
+
+def _is_convex(poly) -> bool:
+    a = np.asarray(poly, float)
+    d1, d2 = np.roll(a, -1, 0) - a, np.roll(a, -2, 0) - np.roll(a, -1, 0)
+    cross = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+    return bool(np.all(cross >= -1e-12) or np.all(cross <= 1e-12))
+
+
+def triangulate(poly) -> list[tuple[int, int, int]]:
+    """Ear clipping: the triangles (corner indices) of a simple polygon, counter-clockwise."""
+    idx = list(range(len(poly)))
+    if _area(poly) < 0:
+        idx.reverse()
+    a = np.asarray(poly, float)
+    out = []
+
+    def inside(p, t):
+        (x1, y1), (x2, y2), (x3, y3) = t
+        d = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        if abs(d) < 1e-15:
+            return False
+        l1 = ((y2 - y3) * (p[0] - x3) + (x3 - x2) * (p[1] - y3)) / d
+        l2 = ((y3 - y1) * (p[0] - x3) + (x1 - x3) * (p[1] - y3)) / d
+        return l1 > 1e-9 and l2 > 1e-9 and 1 - l1 - l2 > 1e-9
+
+    guard = 0
+    while len(idx) > 3 and guard < 10000:
+        guard += 1
+        for k in range(len(idx)):
+            i0, i1, i2 = idx[k - 1], idx[k], idx[(k + 1) % len(idx)]
+            p0, p1, p2 = a[i0], a[i1], a[i2]
+            if (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]) <= 1e-12:
+                continue  # a reflex corner
+            if any(inside(a[j], (p0, p1, p2)) for j in idx if j not in (i0, i1, i2)):
+                continue
+            out.append((i0, i1, i2))
+            idx.pop(k)
+            break
+        else:
+            break
+    if len(idx) == 3:
+        out.append(tuple(idx))
+    return out
+
+
+def prism_mesh(verts, thickness: float) -> tuple[np.ndarray, np.ndarray]:
+    """A flat polygon slab: vertices (2n, 3) and triangles, centred on z = 0 (from -thickness/2 to +thickness/2)."""
+    v = np.asarray(verts, float)
+    if _area(v) < 0:
+        v = v[::-1]
+    n = len(v)
+    h = thickness / 2
+    pts = np.vstack([np.c_[v, np.full(n, -h)], np.c_[v, np.full(n, h)]])
+    faces = []
+    for i0, i1, i2 in triangulate(v):
+        faces += [(n + i0, n + i1, n + i2), (i2, i1, i0)]  # top up, bottom down
+    for i in range(n):
+        j = (i + 1) % n
+        faces += [(i, j, n + j), (i, n + j, n + i)]
+    return pts, np.asarray(faces, np.int64)
+
+
+def _prism(verts, thickness, centre, rgba=None, name="slab", **tags) -> dict:
+    return {"type": "prism", "size": [float(thickness), 0.0, 0.0], "verts": [[float(x), float(y)] for x, y in verts],
+            "centre": [float(c) for c in centre], "quat": [1.0, 0.0, 0.0, 0.0], "rgba": rgba, "name": name, **tags}
+
+
+def _polygon_belt(p: dict) -> list[dict]:
+    """A belt of any outline (a merge piece, a wedge after a sorter): the slab (one convex piece, or triangles), side
+    frames on the edges listed in `frame_edges` (edge i runs from corner i to corner i + 1), legs at the corners."""
+    poly = parse_outline(p["outline"])
+    h = p["height"]
+    pieces = [poly] if _is_convex(poly) else [[poly[i] for i in t] for t in triangulate(poly)]
+    parts = [_prism(piece, BELT_T, [0, 0, h - BELT_T / 2], BELT, name="belt", role="surface") for piece in pieces]
+    ccw = _area(poly) > 0
+    a = np.asarray(poly, float)
+    for item in str(p.get("frame_edges") or "").replace(";", ",").split(","):
+        if not item.strip():
+            continue
+        i = int(item) % len(poly)
+        p0, p1 = a[i], a[(i + 1) % len(poly)]
+        e = p1 - p0
+        length = float(np.hypot(*e))
+        if length < 0.02:
+            continue
+        out = np.array([e[1], -e[0]]) / length * (1 if ccw else -1)  # outwards
+        mid = (p0 + p1) / 2 + out * 0.02
+        parts.append(_box([length, 0.04, p["frame"]], [mid[0], mid[1], h + 0.02 - p["frame"] / 2],
+                          q=rpy_quat([0, 0, np.degrees(np.arctan2(e[1], e[0]))]), name="frame"))
+    c = a.mean(axis=0)
+    top = h - BELT_T
+    for v in a:  # a leg under each corner, a little inside
+        q = v + (c - v) / max(np.linalg.norm(c - v), 1e-9) * 0.08
+        parts.append(_box([0.05, 0.05, top], [q[0], q[1], top / 2], LEG, name="leg"))
+    return parts
+
+
 def arc_sweep(p: dict) -> tuple[float, float, float]:
     """A curved conveyor's start angle, signed sweep (rad; + counter-clockwise) and travel sign."""
     a0, a1 = np.radians(p["start_deg"]), np.radians(p["end_deg"])
@@ -216,6 +328,8 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         return parts + _legs(0, length, hw, height + 0.01 - p["frame"], p["leg_pitch"])
     if kind in ("curved_belt", "curved_roller"):
         return _curved(p, rollers=kind == "curved_roller")
+    if kind == "polygon_belt":
+        return _polygon_belt(p)
     if kind == "diverter":  # a paddle pusher over a belt section (equipment_geometry.pusher_parts)
         length, width, height = p["length"], p["width"], p["height"]
         g = pusher_geometry(p)
@@ -351,6 +465,8 @@ EQUIPMENT_DEFAULTS = {
                     "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
     "curved_roller": {"radius": 1.0, "width": 0.6, "start_deg": 0.0, "end_deg": 90.0, "height": 0.75, "roller_d": 0.05,
                       "pitch": 0.1, "frame": 0.12, "leg_pitch": 1.5, "speed": 0.5, "accel": 1.0},
+    "polygon_belt": {"outline": "0,-0.3 1,-0.3 1,0.3 0,0.3", "travel_deg": 0.0, "height": 0.75, "frame": 0.12,
+                     "frame_edges": "", "speed": 0.5, "accel": 1.0},
     "diverter": {"length": 1.0, "width": 0.6, "height": 0.75, "stroke": 0.0, "side": 1.0, "speed": 0.5, "accel": 1.0,
                  "push_speed": 1.0},
     "wheel_sorter": {"length": 1.0, "width": 0.6, "height": 0.75, "rows": 6, "columns": 5, "steer_deg": 0.0,
@@ -369,6 +485,7 @@ EQUIPMENT_DEFAULTS = {
 _SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
 GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"]}, "wheel_sorter": {"open_side": _SIDES},
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
+                     "polygon_belt": {"outline": None, "frame_edges": None},
                      "laser_banner": {"mount": ["side", "top"]}}
 GENERATOR_DEFAULTS.update(EQUIPMENT_DEFAULTS)
 
@@ -404,6 +521,7 @@ def expand(el: dict) -> list[dict]:
                         "rgba": ([*c, 1.0] if len(c) == 3 else list(c)) if c else rgba,
                         "dynamic": False, "mass": 1.0, "friction": float(part.get("friction", el.get("friction", 0.8))),
                         "role": part.get("role"), "group": part.get("group"), "collide": part.get("collide", True),
+                        **({"verts": part["verts"]} if "verts" in part else {}),
                         "local": {"pos": part["centre"], "quat": part["quat"]}})
         return out
     return []

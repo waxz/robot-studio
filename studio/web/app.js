@@ -710,14 +710,15 @@ const ADD = [
   ["box", "■", "Box"], ["sphere", "●", "Sphere"], ["cylinder", "▮", "Cylinder"], ["capsule", "⬭", "Capsule"],
   ["stairs", "▟", "Stairs"], ["ramp", "◢", "Ramp"], ["wall", "▌", "Wall"], ["robot", "◆", "Robot…"], ["layout", "▦", "Layout…"],
   ["belt", "▭", "Belt"], ["roller", "☰", "Roller"], ["curved_belt", "◜", "Curved belt"], ["curved_roller", "◝", "Curved roller"],
+  ["polygon_belt", "⬠", "Polygon belt"],
   ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
   ["source", "⊕", "Source"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
 ];
 const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"]];
-const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
+const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["polygon_belt", "polygon"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
 const FLOWPARTS = [["source", "source"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
 const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams"]);
-const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed"]);
+const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed", "travel_deg"]);
 const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "the push plate: 0 home at the belt edge … 1 across",
   side: "+1 pushes to the left (+y), −1 to the right", steer_deg: "where the wheels point: 0 straight on", platform: "the platform's level: 0 … levels − 1",
   pitch: "roller spacing", leg_pitch: "a pair of legs every …", frame: "side frame height", level_height: "between two levels",
@@ -727,11 +728,13 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   every: "push every n-th parcel the trigger sees", delay: "from the trigger to the push", hold: "how long the plate stays out",
   auto: "cycle: load at level 0, lift, unload at the top, come back", infeed: "the conveyor stopped while the elevator is busy",
   interval: "between two parcels (± jitter)", pool: "parcels out at once at most", mode: "delete: removed and counted; keep: they pile up, full at capacity",
-  capacity: "full at this many parcels (keep)", span: "beam length, across the belt", beam_height: "above the floor" };
+  capacity: "full at this many parcels (keep)", span: "beam length, across the belt", beam_height: "above the floor",
+  outline: "its corners, x,y in metres in its own frame (x,y x,y x,y ...): draw it with Click to place", travel_deg: "the direction it carries, in its frame (0 = +x)",
+  frame_edges: "edges with a side frame: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open" };
 const PARAM_UNITS_MORE = { radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
-  span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m" };
+  span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m", travel_deg: "°", outline: "", frame_edges: "" };
 const SIZE_LABELS = { box: ["x", "y", "z"], sphere: ["r"], cylinder: ["r", "len"], capsule: ["r", "len"] };
 const PARAM_UNITS = { steps: "", rise: "m", run: "m", width: "m", length: "m", angle_deg: "°", thickness: "m", height: "m",
   frame: "m", leg_pitch: "m", drum_d: "m", roller_d: "m", pitch: "m", stroke: "", side: "", rows: "", columns: "", steer_deg: "°",
@@ -1013,7 +1016,7 @@ const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "sta
 const CURVED_KINDS = new Set(["curved_belt", "curved_roller"]);
 const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 async function placeTool(kind) {
-  const mode = CURVED_KINDS.has(kind) ? "curve" : LINEAR_KINDS.has(kind) ? (S.placeAlong && CONVEYOR_KINDS.has(kind) ? "along" : "line") : "place";
+  const mode = kind === "polygon_belt" ? "polygon" : CURVED_KINDS.has(kind) ? "curve" : LINEAR_KINDS.has(kind) ? (S.placeAlong && CONVEYOR_KINDS.has(kind) ? "along" : "line") : "place";
   const r = await api("/api/tool", { mode, kind, yaw: Number($("#place-yaw").value) || 0, reverse: $("#place-reverse").checked });
   if (r.ok) { st().tool = r.tool; renderToolStatus(); }
 }
@@ -1023,6 +1026,7 @@ function renderToolStatus() {
   const t = st() && st().tool, box = $("#tool-status");
   if (!box) return;
   $("#tool-stop").disabled = !t;
+  $("#tool-finish").classList.toggle("hidden", !(t && t.mode === "polygon"));
   document.body.classList.toggle("tool-on", !!t);
   if (!t) { box.textContent = S.placeClick ? "pick something to place in Add below" : ""; return; }
   const last = t.last ? ` · last: ${t.last.point.map((v) => v.toFixed(3)).join(", ")} m (${t.last.snap})` : "";
@@ -1793,6 +1797,7 @@ function wire() {
   $("#tool-sketch").addEventListener("click", () => toolMode("sketch"));
   $("#tool-point").addEventListener("click", () => toolMode("point"));
   $("#tool-stop").addEventListener("click", stopTool);
+  $("#tool-finish").addEventListener("click", async () => { const r = await api("/api/tool", { finish: true }); if (r.ok) { st().tool = r.tool; renderToolStatus(); } });
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && st() && st().tool) stopTool(); });
   $("#layout-cancel").addEventListener("click", () => $("#add-layout-row").classList.add("hidden"));
   $("#layout-file").addEventListener("keydown", (ev) => { if (ev.key === "Enter") addLayout(); });

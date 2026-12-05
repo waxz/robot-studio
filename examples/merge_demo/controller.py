@@ -10,8 +10,8 @@ studio/workers/controls.py.
 from studio.workers.controls import MergeGate, SteerOnSensor
 
 LOGIC = [
-    MergeGate("gate_left", ["ind_left"], "main", merge_at=1.3),
-    MergeGate("gate_right", ["ind_right"], "main", merge_at=3.4),
+    MergeGate("gate_left", ["ind_left"], "main", merge_at=1.5),
+    MergeGate("gate_right", ["ind_right"], "main", merge_at=3.5),
     SteerOnSensor("sorter", "eye_sort", angle=-30, every=2, delay=0.1, hold=0.9),
 ]
 

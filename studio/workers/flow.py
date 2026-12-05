@@ -36,7 +36,7 @@ import mujoco
 from studio.workers.shapes import (GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, pusher_geometry,
                                    rpy_quat, sensor_beams)
 
-CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter", "elevator"}
+CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
 FLOW_KINDS = CONVEYORS | {"source", "chute", "ir_sensor", "laser_banner"}
 PARCEL_GROUP = 3
 PARK_Z = -50.0
@@ -164,6 +164,9 @@ class Unit:
         if self.kind in ("curved_belt", "curved_roller"):
             w = self.sign * speed / self.rc
             return self.world_dir(np.array([-w * loc[1], w * loc[0], 0.0])), w
+        if self.kind == "polygon_belt":
+            a = np.radians(self.p["travel_deg"])
+            return self.world_dir(np.array([speed * np.cos(a), speed * np.sin(a), 0.0])), 0.0
         return self.world_dir(np.array([speed, 0.0, 0.0])), 0.0
 
     # ---- moving parts --------------------------------------------------------------------------------------------

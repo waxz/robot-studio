@@ -103,8 +103,13 @@ follow. `examples/factory_layout` has both: the drawing comes from `tools/make_e
 
 ![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
 
+Belts come straight, curved, or of any outline: a polygon belt (its corners, the direction it carries, side frames
+on the edges you choose) is the triangular merge piece where a side induction meets the main line flush, or the
+wedge after a wheel sorter.
+
 Lay the equipment out in the 3D view: with "Click to place" on (Project tab, Place and draw), a conveyor goes from
-its start click to its end click (the next one starts where it ended), a curve from its centre, start and end, a
+its start click to its end click (the next one starts where it ended), a polygon belt from its corners (closed on
+the first one again; it carries along the first edge), a curve from its centre, start and end, a
 conveyor "along a drawing line" follows the line of the plan you click, and the rest goes where you click (a sensor
 or a source on a conveyor turns with it and takes its height). Every click snaps to the drawing's endpoints and
 block references, to the ends of the equipment already placed, to midpoints, onto a line, or to a 5 cm grid. Sketch
@@ -210,8 +215,9 @@ above.
   diverter, a wheel sorter and an elevator, and two arms placed on the plan's robot bases.
 - `examples/conveyor_line`: a running line in MuJoCo: a source, belts, curved belt and rollers, a diverter on a
   photo-eye, a reject chute, a laser banner, an elevator to a second level, a wheel sorter and a chute that fills.
-- `examples/merge_demo`: a merge line after plc_simulator's demo: two side inductions with merge gates, a measuring
-  light curtain, a wheel sorter and a branch, chutes with slides; its logic in `controller.py`.
+- `examples/merge_demo`: a merge line after plc_simulator's demo: two side inductions with merge gates and triangular
+  merge pieces, a measuring light curtain, a wheel sorter with a wedge and a branch, chutes with slides; its logic in
+  `controller.py`.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

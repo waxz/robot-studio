@@ -65,7 +65,7 @@ class GeneratorElement(_Strict):
     origin is at the start of the shape, on the ground: everything runs or climbs along +x."""
     id: str
     type: Literal["generator"] = "generator"
-    kind: Literal["stairs", "ramp", "wall", "belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter",
+    kind: Literal["stairs", "ramp", "wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
                   "elevator", "source", "chute", "ir_sensor", "laser_banner"] = "stairs"
     params: dict[str, float | str] = Field(default_factory=dict)  # numbers; a few are words (GENERATOR_CHOICES)
     pose: Pose = Field(default_factory=Pose)

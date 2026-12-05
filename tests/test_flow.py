@@ -199,3 +199,17 @@ def test_controller_and_measuring_curtain(tmp_path):
         w.request({"op": "build", "project": worker_payload(p, tmp_path)})
         c = _run(w, 0.5)["flow"]["controller"]
         assert "nope" in c["error"] and not c["running"]
+
+
+@needs_mujoco
+def test_polygon_belt_carries_along_its_travel():
+    proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=30, pool=1, max_length=0.25, max_width=0.25),
+                    _gen("feed", "belt", length=1.0, speed=0.5),
+                    _gen("tri", "polygon_belt", pos=(1.0, 0, 0), outline="0,-0.3 1.5,-0.3 1.5,0.3 0,0.3",
+                         travel_deg=30, speed=0.5))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        scene = w.request({"op": "build", "project": proj})["scene"]
+        a = _parcels(scene, _run(w, 2.6))[0]
+        b = _parcels(scene, _run(w, 0.6))[0]
+        v = (b - a)[:2] / 0.6
+        assert np.degrees(np.arctan2(v[1], v[0])) == pytest.approx(30, abs=4) and np.hypot(*v) == pytest.approx(0.5, rel=0.1)

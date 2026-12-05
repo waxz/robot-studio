@@ -765,10 +765,19 @@ clock stuck near zero. The worker now reports MuJoCo's own resets as unstable (t
 fix is per-joint gains or implicit damping and motor inertia (armature). The KUKA KR 6 and LR Mate models have no
 inertia and cannot run in MuJoCo at all.
 
+Polygon belts (`polygon_belt`): `outline` "x,y x,y ..." in the element's frame, `travel_deg` (the direction it
+carries), `frame_edges` (edge i: corner i to i + 1). The slab is a new primitive, `prism` (an extruded polygon,
+`shapes.prism_mesh`): one piece when the outline is convex, else ear-clipped triangles, since every backend collides
+convex shapes (built-in: FCL convex hull; MuJoCo: a mesh geom, its hull; Isaac: a USD mesh, convexHull). The merge
+demo's induction ends where its first side corner reaches the main belt's edge, and a triangle fills the rest flush
+along that edge; its branch starts with a wedge flush against the deck's open side: 90 s, 75 parcels, none lost.
+
 ### 3.17 Place and draw
 
 Click tools in the 3D view (viser's scene click: a ray, met with the floor): `POST /api/tool {mode, kind}`.
-`place` (one click), `line` (start, end; the next starts at the end, so a run of conveyors is a polyline), `curve`
+`place` (one click), `line` (start, end; the next starts at the end, so a run of conveyors is a polyline), `polygon`
+(corners; closed on the first corner again or with Finish; the frame at the first corner, x along the first edge),
+`curve`
 (centre, start, end; the shorter way round), `along` (the straight run of drawing lines through the clicked one:
 pieces on the same line that touch), `sketch` (lines kept in the project as a layout with no file), `point`. A click
 snaps, in order, to drawing endpoints and block references and to equipment ends (start and end of straight

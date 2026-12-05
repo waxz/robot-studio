@@ -78,3 +78,52 @@ def test_click_tools(tmp_path):
         assert app.tool is None and app.error is None
     finally:
         app.close()
+
+
+def test_polygon_belt_geometry():
+    from studio.workers.shapes import prism_mesh, triangulate
+
+    tri = expand({"id": "m", "type": "generator", "kind": "polygon_belt", "pose": {"pos": [0, 0, 0]},
+                  "params": {"outline": "0,-0.25 0.873,0.25 0,0.25", "frame_edges": "1"}})
+    slabs = [q for q in tri if q["type"] == "prism"]
+    assert len(slabs) == 1 and slabs[0]["role"] == "surface" and len(slabs[0]["verts"]) == 3
+    assert len([q for q in tri if "frame" in q["name"]]) == 1 and len([q for q in tri if "leg" in q["name"]]) == 3
+    concave = [(0, 0), (2, 0), (2, 2), (1, 1), (0, 2)]
+    assert len(triangulate(concave)) == 3
+    parts = expand({"id": "c", "type": "generator", "kind": "polygon_belt", "pose": {"pos": [0, 0, 0]},
+                    "params": {"outline": " ".join(f"{x},{y}" for x, y in concave)}})
+    assert len([q for q in parts if q["type"] == "prism"]) == 3  # convex pieces for collision
+    import trimesh
+
+    m = trimesh.Trimesh(*prism_mesh(concave, 0.05))
+    assert m.is_watertight and m.volume == pytest.approx(3.0 * 0.05)
+
+
+def test_polygon_tool_and_builtin_collision(tmp_path):
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, save_project
+
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="p", elements=[{"id": "ground", "type": "ground"}]), path)
+    from studio.project import load_project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        click = lambda x, y: app._tool_click(NS(ray_origin=(x, y, 10.0), ray_direction=(0.0, 0.0, -1.0)))  # noqa: E731
+        app.start_tool("polygon", "polygon_belt")
+        for x, y in ((1, 1), (2, 2), (1, 3)):
+            click(x, y)
+        click(1.01, 1.01)  # the first corner again: closed
+        e = app.project.elements[-1]
+        assert e.kind == "polygon_belt" and e.pose.pos[:2] == pytest.approx((1.0, 1.0))
+        assert e.pose.rpy_deg[2] == pytest.approx(45.0)  # the first edge carries
+        assert e.params["outline"].split()[1] == "1.4142,0.0000"
+        assert app.scene is not None and app.error is None  # the built-in backend built the slab (and its collision)
+        assert app._on_conveyor([1.3, 2.0])["id"] == e.id
+        assert app._snap((2.02, 1.98, 10), (0, 0, -1))["snap"].startswith("end of")  # its corners snap
+    finally:
+        app.close()

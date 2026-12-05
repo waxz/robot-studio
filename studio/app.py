@@ -25,6 +25,16 @@ from studio.workers.shapes import GENERATOR_CHOICES, GENERATOR_DEFAULTS, rpy_qua
 from studio.worker_client import WorkerClient, WorkerError
 
 HIGHLIGHT = (255, 170, 0)
+
+
+def _point_in_polygon(p, poly) -> bool:
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (x1, y1), (x2, y2) = poly[i], poly[(i + 1) % n]
+        if (y1 > p[1]) != (y2 > p[1]) and p[0] < (x2 - x1) * (p[1] - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
 CONTACT = (220, 38, 38)
 
 
@@ -603,9 +613,9 @@ class StudioApp:
     def start_tool(self, mode: str, kind: str | None = None, yaw: float = 0.0, reverse: bool = False) -> dict:
         """mode: place (one click: a kind), line (start, end: a conveyor; the next starts at its end), curve (centre,
         start, end), along (a conveyor along the straight run of drawing lines clicked), sketch (lines), point."""
-        if mode not in ("place", "line", "curve", "along", "sketch", "point"):
+        if mode not in ("place", "line", "curve", "along", "sketch", "point", "polygon"):
             raise ValueError(f"unknown tool '{mode}'")
-        if mode in ("place", "line", "curve", "along") and not kind:
+        if mode in ("place", "line", "curve", "along", "polygon") and not kind:
             raise ValueError("pick what to place")
         if self.tool is None:
             self.server.scene.on_click()(self._tool_click)
@@ -634,6 +644,9 @@ class StudioApp:
             return f"{what}: click a line of the drawing: the conveyor runs along it"
         if mode == "sketch":
             return "sketch: click points; each click draws a line from the last one (Stop: end the line)"
+        if mode == "polygon":
+            return (f"{what}: click its corners; the first edge is the direction it carries"
+                    + (" · click the first corner again (or Finish) to close it" if n >= 3 else ""))
         if mode == "point":
             return "click a point: its coordinates and what it snapped to"
         return f"{what}: click where it goes"
@@ -669,6 +682,11 @@ class StudioApp:
         p = el.resolved()
         x, y = el.pose.pos[0], el.pose.pos[1]
         yaw = np.radians(el.pose.rpy_deg[2])
+        if el.kind == "polygon_belt":  # its corners
+            from studio.workers.shapes import parse_outline
+
+            c, s_ = np.cos(yaw), np.sin(yaw)
+            return [[x + c * u - s_ * v, y + s_ * u + c * v] for u, v in parse_outline(p["outline"])]
         if el.kind in self.CURVED:
             rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
             return [[x + rc * np.cos(yaw + np.radians(a)), y + rc * np.sin(yaw + np.radians(a))]
@@ -685,6 +703,9 @@ class StudioApp:
         p = (o + t * dvec)[:2]
         radius = max(0.04, 0.012 * t)  # about the same size on screen at any distance
         pts, kinds, segs = self._snap_targets()
+        if self.tool and self.tool["mode"] == "polygon" and self.tool["points"]:  # close on the first corner
+            pts.append(np.array(self.tool["points"][:1]))
+            kinds.append("first corner")
         best = None
         for arr, kind in zip(pts, kinds):
             if not len(arr):
@@ -711,12 +732,20 @@ class StudioApp:
     def _on_conveyor(self, xy) -> dict | None:
         """The conveyor under a point: its yaw there (the travel) and its height, for sensors and sources."""
         for el in self.project.elements:
-            if el.type != "generator" or el.kind not in (*self.LINEAR[:4], *self.CURVED, "elevator"):
+            if el.type != "generator" or el.kind not in (*self.LINEAR[:4], *self.CURVED, "elevator", "polygon_belt"):
                 continue
             p = el.resolved()
             yaw = np.radians(el.pose.rpy_deg[2])
             rel = np.array(xy) - el.pose.pos[:2]
             loc = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]]) @ rel
+            if el.kind == "polygon_belt":
+                from studio.workers.shapes import parse_outline
+
+                poly = np.array(parse_outline(p["outline"]))
+                if _point_in_polygon(loc, poly):
+                    return {"id": el.id, "yaw": el.pose.rpy_deg[2] + float(p["travel_deg"]), "height": float(p["height"]),
+                            "width": float(np.ptp(poly[:, 1]))}
+                continue
             if el.kind in self.CURVED:
                 rc = max(float(p["radius"]), float(p["width"]) / 2 + 0.05)
                 r, a = float(np.hypot(*loc)), float(np.degrees(np.arctan2(loc[1], loc[0])))
@@ -772,6 +801,11 @@ class StudioApp:
                     self._add(kind, [x0, y0], np.degrees(np.arctan2(y1 - y0, x1 - x0)),
                               {"length": round(float(np.hypot(x1 - x0, y1 - y0)), 4)})
                 tool["points"] = []
+            elif mode == "polygon":
+                if len(pts) >= 4 and hit.get("snap") == "first corner":
+                    pts.pop()
+                    self.finish_tool()
+                    return
             elif mode == "sketch" and len(pts) >= 2:
                 (x0, y0), (x1, y1) = pts[-2:]
                 if np.hypot(x1 - x0, y1 - y0) > 1e-3:
@@ -780,6 +814,28 @@ class StudioApp:
             self.emit("toast", kind="error", text=str(e))
             tool["points"] = []
         tool["message"] = self._tool_hint(mode, kind, len(tool["points"]))
+        self._draw_tool()
+        self.emit("tool", tool=tool)
+
+    def finish_tool(self) -> None:
+        """Close a polygon: a polygon belt with these corners, carrying along the first edge (or the turn set)."""
+        tool = self.tool
+        if not tool or tool["mode"] != "polygon":
+            return
+        pts = np.array(tool["points"], float)
+        tool["points"] = []
+        if len(pts) >= 3:
+            e = pts[1] - pts[0]
+            yaw = float(np.degrees(np.arctan2(e[1], e[0])))
+            c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
+            loc = (pts - pts[0]) @ np.array([[c, -s_], [s_, c]])  # into the frame at the first corner, x along edge 0
+            outline = " ".join(f"{u:.4f},{v:.4f}" for u, v in loc)
+            params = {"outline": outline, "travel_deg": float(tool["yaw"])}
+            try:
+                self._add(tool["kind"], pts[0], yaw, params)
+            except Exception as ex:
+                self.emit("toast", kind="error", text=str(ex))
+        tool["message"] = self._tool_hint("polygon", tool["kind"], 0)
         self._draw_tool()
         self.emit("tool", tool=tool)
 

@@ -294,6 +294,9 @@ class _Handler(BaseHTTPRequestHandler):
                 app.reload()
                 return self._json({"ok": True})
             if path == "/api/tool":  # place and draw: start a click tool in the 3D view, or stop it
+                if data.get("finish"):
+                    app.finish_tool()
+                    return self._json({"ok": True, "tool": app.tool})
                 if data.get("mode"):
                     return self._json({"ok": True, "tool": app.start_tool(data["mode"], data.get("kind"),
                                                                          float(data.get("yaw") or 0), bool(data.get("reverse")))})

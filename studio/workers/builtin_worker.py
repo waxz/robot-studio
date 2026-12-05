@@ -68,6 +68,10 @@ def shape_mesh(shape: dict):
         m = trimesh.creation.icosphere(subdivisions=3, radius=size[0])
     elif kind == "cylinder":
         m = trimesh.creation.cylinder(radius=size[0], height=size[1], sections=48)
+    elif kind == "prism":  # a polygon slab (a polygon belt)
+        from studio.workers.shapes import prism_mesh
+
+        m = trimesh.Trimesh(*prism_mesh(shape["verts"], size[0]), process=False)
     else:
         m = trimesh.creation.capsule(height=size[1], radius=size[0], count=[48, 24])
     return m
@@ -145,7 +149,9 @@ class BuiltinWorker(SimWorker, ContactLimits):
                     data = glb([(mesh, Look(rgba=tuple(rgba)))])
                     meshes += [{"body": k, "kind": "collision", "glb": data}, {"body": k, "kind": "visual", "glb": data}]
                     self.visual[k] = [mesh]
-                    if shape.get("collide", True):
+                    if shape.get("collide", True) and shape["type"] == "prism":
+                        coll.add_mesh(k, mesh)
+                    elif shape.get("collide", True):
                         coll.add_primitive(k, shape["type"], _fcl_size(shape))
                     if not dyn:
                         static.add(k)  # no physics here: a dynamic prop is just another body that does not move

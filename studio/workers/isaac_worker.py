@@ -302,6 +302,10 @@ def shape_mesh(shape: dict):
         return trimesh.creation.cylinder(radius=size[0], height=size[1], sections=48)
     if kind == "capsule":
         return trimesh.creation.capsule(height=size[1], radius=size[0], count=[48, 24])
+    if kind == "prism":
+        from studio.workers.shapes import prism_mesh
+
+        return trimesh.Trimesh(*prism_mesh(shape["verts"], size[0]), process=False)
     raise ValueError(f"unknown shape type '{kind}'")
 
 
@@ -470,6 +474,15 @@ def add_shape_prim(stage, path: str, shape: dict, t: np.ndarray, body: str | Non
     elif kind == "sphere":
         g = UsdGeom.Sphere.Define(stage, path)
         g.CreateRadiusAttr(float(size[0]))
+    elif kind == "prism":  # a polygon slab: a mesh, collided as its convex hull (the pieces are convex)
+        from studio.workers.shapes import prism_mesh
+
+        pts, faces = prism_mesh(shape["verts"], size[0])
+        g = UsdGeom.Mesh.Define(stage, path)
+        g.CreatePointsAttr([Gf.Vec3f(*map(float, v)) for v in pts])
+        g.CreateFaceVertexCountsAttr([3] * len(faces))
+        g.CreateFaceVertexIndicesAttr([int(i) for f in faces for i in f])
+        UsdPhysics.MeshCollisionAPI.Apply(g.GetPrim()).CreateApproximationAttr("convexHull")
     else:
         g = UsdGeom.Cylinder.Define(stage, path) if kind == "cylinder" else UsdGeom.Capsule.Define(stage, path)
         g.CreateRadiusAttr(float(size[0]))
