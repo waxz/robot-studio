@@ -13,15 +13,24 @@ for them to see an edit.
 
 A line "<t> <LEVEL> <text>" (as studio.external_controller prints) is logged at that level and simulated time;
 other lines at info (a traceback, "Error" lines: error), at seconds since the process started.
+
+They run commands on this machine, so a project's entries start only once the user has allowed them: each entry
+(the project file, its `use` and `args`) is asked about once in the Project tab and remembered in
+~/.config/robot_studio/trusted_controllers.json. The studio's own robot program needs no approval. A process runs in
+a process group of its own, which Stop ends as a whole (what it started too), and it dies with the studio
+(studio/_launch.py sets the parent-death signal, then runs the command).
 """
 
 from __future__ import annotations
 
 import ast
 import collections
+import hashlib
+import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -32,16 +41,21 @@ STUDIO_ROOT = Path(__file__).resolve().parents[1]
 LINE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s+(DEBUG|INFO|WARN|ERROR)\s+(.*)$")
 
 
-def _die_with_parent() -> None:
-    """In the child, before it runs: the kernel sends it SIGTERM when the studio dies (killed, crashed), so no
-    controller outlives it (Linux; elsewhere the studio's own exit stops them)."""
-    try:
-        import ctypes
-        import signal
+BUILTIN_PROGRAMS = ("studio:robot_program", "studio:robot_program.py")  # the studio's own: no approval needed
 
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, int(signal.SIGTERM))  # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
+
+def _trust_file() -> Path:
+    from studio.config import DEFAULT_PATH
+
+    return DEFAULT_PATH.with_name("trusted_controllers.json")
+
+
+def _launched(cmd: list[str]) -> list[str]:
+    """The command run through studio/_launch.py, which makes it die with the studio (Linux): the parent-death signal
+    is set in the child itself rather than with preexec_fn, which is unsafe in a process with threads."""
+    if not sys.platform.startswith("linux"):
+        return cmd
+    return [sys.executable, "-m", "studio._launch", *cmd]
 
 
 class _Spawner:
@@ -122,9 +136,10 @@ class Process:
         self.returncode = None
         self.started = time.monotonic()
         try:
-            self.proc = _popen(self.cmd, cwd=self.cwd, env=self.env, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
-                                         preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None)
+            env = {**self.env, "STUDIO_PARENT_PID": str(os.getpid())}
+            self.proc = _popen(_launched(self.cmd), cwd=self.cwd, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", bufsize=1,
+                               start_new_session=True)
         except OSError as e:
             self.state = "failed"
             self._add("error", f"could not start {shlex.join(self.cmd)}: {e}")
@@ -135,18 +150,23 @@ class Process:
 
     def _read(self, proc: subprocess.Popen) -> None:
         tb = False
-        for raw in proc.stdout:
-            line = raw.rstrip("\n")
-            m = LINE.match(line)
-            if m:
-                self._add(m.group(2).lower(), m.group(3), t=float(m.group(1)))
-                tb = False
-                continue
-            if line.startswith("Traceback"):
-                tb = True
-            low = line.lower()
-            level = "error" if tb or re.search(r"\berror\b", low) else "warn" if re.search(r"\bwarn(ing)?\b", low) else "info"
-            self._add(level, line, sim=False)
+        try:
+            for raw in proc.stdout:
+                line = raw.rstrip("\n")
+                m = LINE.match(line)
+                if m:
+                    self._add(m.group(2).lower(), m.group(3), t=float(m.group(1)))
+                    tb = False
+                    continue
+                if line.startswith("Traceback"):
+                    tb = True
+                low = line.lower()
+                level = "error" if tb or re.search(r"\berror\b", low) else "warn" if re.search(r"\bwarn(ing)?\b", low) else "info"
+                self._add(level, line, sim=False)
+        except Exception as e:  # never leave the process unwatched (its pipe would fill and block it)
+            self._add("error", f"its output could not be read: {e}", sim=False)
+            for _ in proc.stdout:  # keep draining
+                pass
         code = proc.wait()
         if proc is self.proc:
             self.returncode = code
@@ -161,19 +181,34 @@ class Process:
         self.log.append({"t": round(t, 3), "level": level, "text": text, "sim": sim})
         self._on_change()
 
+    @staticmethod
+    def _signal_group(p: subprocess.Popen, sig: int) -> None:
+        """The process and everything it started (its own process group: start_new_session)."""
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     def stop(self) -> None:
         p = self.proc
-        if p is None or p.poll() is not None:
+        if p is None:
+            return
+        if p.poll() is not None:
             if self.state == "running":
                 self.state = "stopped"
+            self._signal_group(p, signal.SIGKILL)  # it ended: what it started may still run
             return
         self.state = "stopped"
-        p.terminate()
+        self._signal_group(p, signal.SIGTERM)
         try:
             p.wait(3)
         except subprocess.TimeoutExpired:
-            p.kill()
+            pass
+        self._signal_group(p, signal.SIGKILL)  # the stragglers (and the process itself if it did not stop)
+        try:
             p.wait(3)
+        except subprocess.TimeoutExpired:
+            pass
 
     def info(self) -> dict:
         return {"key": self.key, "use": self.use, "args": self.args, "cmd": shlex.join(self.cmd), "state": self.state,
@@ -185,11 +220,17 @@ class ExternalControllers:
     """The project's external controllers as processes. sync() makes them match the project: start the enabled ones,
     stop the ones gone or switched off, restart the ones whose entry changed."""
 
-    def __init__(self, on_change=None):
+    def __init__(self, on_change=None, ask: bool = True, trust_file: Path | None = None):
+        """ask: start a project's commands only once the user has allowed them (see the module's docstring); False
+        runs them all (tests, scripts). trust_file: where the allowed entries are remembered."""
         self.procs: dict[str, Process] = {}
         self._on_change = on_change or (lambda: None)
         self._lock = threading.Lock()
         self.note = ""  # why nothing runs (the project is not saved, ...)
+        self.ask = ask
+        self.trust_file = trust_file or _trust_file()
+        self.pending: dict[str, dict] = {}  # entries waiting for the user's approval: key -> {use, args, cmd}
+        self._last = None  # the last sync's arguments: approving an entry syncs again
         import atexit
 
         atexit.register(self.close)  # the studio exits normally: its controllers stop with it
@@ -198,12 +239,50 @@ class ExternalControllers:
     def key(use: str) -> str:
         return use
 
+    # ---- approval: a project's commands run only once allowed --------------------------------------------------
+    @staticmethod
+    def _entry_id(project_path: Path, use: str, args: str) -> str:
+        return hashlib.sha256(json.dumps([str(Path(project_path).resolve()), use, args or ""]).encode()).hexdigest()
+
+    def _trusted_ids(self) -> set[str]:
+        try:
+            return set(json.loads(self.trust_file.read_text()).get("allowed", []))
+        except (OSError, ValueError, AttributeError):
+            return set()
+
+    def _is_trusted(self, project_path: Path, c) -> bool:
+        if not self.ask or c.use in BUILTIN_PROGRAMS:
+            return True
+        return self._entry_id(project_path, c.use, c.args) in self._trusted_ids()
+
+    def _trust(self, project_path: Path, use: str, args: str) -> None:
+        ids = self._trusted_ids() | {self._entry_id(project_path, use, args)}
+        self.trust_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.trust_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"allowed": sorted(ids)}, indent=1))
+        os.chmod(tmp, 0o600)
+        tmp.replace(self.trust_file)
+
     def sync(self, project, project_path: Path | None, simulator_ok: bool = True) -> None:
         with self._lock:
+            self._last = (project, project_path, simulator_ok)
             want = {self.key(c.use): c for c in project.external_controllers()} if project_path and simulator_ok else {}
             self.note = "" if project_path else "save the project: an external controller reads its file"
             if project_path and not simulator_ok:
                 self.note = "external controllers run beside MuJoCo: switch the simulator to MuJoCo"
+            self.pending = {}
+            for key, c in list(want.items()):
+                if not self._is_trusted(Path(project_path), c):
+                    try:
+                        cmd = shlex.join(command_of(c.use, c.args, Path(project_path)))
+                    except (ValueError, OSError) as e:
+                        cmd = f"{c.use} {c.args or ''} ({e})"
+                    self.pending[key] = {"use": c.use, "args": c.args or "", "cmd": cmd}
+                    del want[key]  # not started (and stopped below if it ran with other arguments)
+            if self.pending:
+                n = len(self.pending)
+                self.note = (f"{n} external controller{'s' if n > 1 else ''} not started: {'they run commands' if n > 1 else 'it runs a command'}"
+                             " on this machine. Check and allow it (once for this project).")
             for key in list(self.procs):
                 p = self.procs[key]
                 c = want.get(key)
@@ -231,7 +310,16 @@ class ExternalControllers:
                        self._on_change)
 
     def action(self, use: str, what: str) -> None:
-        p = self.procs.get(self.key(use))
+        key = self.key(use)
+        if what == "approve":  # the user allows this entry: remembered, then started
+            entry, last = self.pending.get(key), self._last
+            if entry is None or last is None:
+                raise KeyError(f"'{use}' is not waiting for approval")
+            self._trust(Path(last[1]), entry["use"], entry["args"])
+            self.sync(*last)
+            self._on_change()
+            return
+        p = self.procs.get(key)
         if p is None:
             raise KeyError(f"'{use}' is not a running external controller of this project (enabled, project saved?)")
         if what == "start":
@@ -248,7 +336,8 @@ class ExternalControllers:
         self._on_change()
 
     def state(self) -> dict:
-        return {"note": self.note, "procs": {k: p.info() for k, p in self.procs.items()}}
+        return {"note": self.note, "procs": {k: p.info() for k, p in self.procs.items()},
+                "pending": dict(self.pending)}
 
     def close(self) -> None:
         with self._lock:

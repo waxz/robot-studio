@@ -236,6 +236,14 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
     a camera would report);
   - **any command** (a C++ driver, ...), with `STUDIO_PROJECT` and `STUDIO_LINK_NS` set.
 
+  A project's external controllers run commands on your machine, so each one starts only after you allow it once in
+  the Project tab ("Allow and start", which shows the exact command); the studio remembers it for that project
+  (`~/.config/robot_studio/trusted_controllers.json`). The studio's own robot program needs no approval. Stop ends
+  the process and everything it started.
+
+The panel's API takes requests only from the studio's own page: a token per session, and checks of the Host and
+Origin headers, so another website open in your browser cannot drive the studio.
+
 They all talk over fastmq shared memory (`studio/robot_link.py`: per robot `state`, `command`, `task`, `status`; the
 bridge's `inputs` and `outputs`; JSON messages). The fastmq Python binding goes into the studio's venv and the
 MuJoCo worker's (Install, below); without it the scene still runs, with a warning, and an external robot stays where it is. Its subscribers

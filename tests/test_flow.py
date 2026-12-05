@@ -402,7 +402,7 @@ def test_pallet_cell_with_inner_bridge_external_plc_and_robot_program(link_ns, m
         if e["id"] == "arm":
             e["sync"] = "lockstep"
     proj["controller_params"] = {f: {"lockstep": 1.0} for f in proj["controller_files"]}
-    ext = ExternalControllers()
+    ext = ExternalControllers(ask=False)
     try:
         with WorkerClient("mujoco", MUJOCO_PY, env={**os.environ, "STUDIO_LINK_NS": link_ns}) as w:
             scene = w.request({"op": "build", "project": proj}, timeout=120)["scene"]
@@ -470,7 +470,7 @@ def test_external_controllers_run_as_processes(tmp_path, monkeypatch):
     def project(entries):
         return Project.model_validate({"name": "x", "controllers": entries})
 
-    ext = ExternalControllers()
+    ext = ExternalControllers(ask=False)
     try:
         ext.sync(project([{"use": "tool.py", "type": "external"}, {"use": "plc.py"}]), proj_file)
         assert list(ext.state()["procs"]) == ["tool.py"]  # the inner one is not a process
@@ -492,6 +492,73 @@ def test_external_controllers_run_as_processes(tmp_path, monkeypatch):
         assert ext.state()["procs"] == {} and "save the project" in ext.state()["note"]
     finally:
         ext.close()
+
+
+def test_external_controllers_ask_first_stop_their_children_and_survive_bad_bytes(tmp_path):
+    """A project's commands start only once allowed (remembered per entry); the studio's robot program needs no
+    approval. Stop ends what the process started too. Output that is not UTF-8 keeps its log going."""
+    import os
+    import signal
+    import time
+
+    from studio.external import ExternalControllers
+
+    proj_file = tmp_path / "project.yaml"
+    proj_file.write_text("schema_version: 1\nname: x\n")
+    child_pid = tmp_path / "child.pid"
+    (tmp_path / "tool.py").write_text(
+        "import subprocess, sys, time\n"
+        f"c = subprocess.Popen(['sleep', '60']); open({str(child_pid)!r}, 'w').write(str(c.pid))\n"
+        "sys.stdout.buffer.write(b'bad \\xff\\xfe bytes\\n'); sys.stdout.flush()\n"
+        "print('still here', flush=True)\ntime.sleep(60)\n")
+    project = Project.model_validate({"name": "x", "controllers": [{"use": "tool.py", "type": "external"}]})
+    trust = tmp_path / "trusted.json"
+
+    def wait_for(cond, what):
+        t0 = time.monotonic()
+        while not cond():
+            assert time.monotonic() - t0 < 15, what
+            time.sleep(0.05)
+
+    ext = ExternalControllers(trust_file=trust)
+    try:
+        ext.sync(project, proj_file)
+        st = ext.state()
+        assert st["procs"] == {} and list(st["pending"]) == ["tool.py"] and "tool.py" in st["pending"]["tool.py"]["cmd"]
+        assert "not started" in st["note"]
+        ext.action("tool.py", "approve")
+        assert ext.state()["pending"] == {} and ext.state()["procs"]["tool.py"]["state"] == "running"
+        wait_for(lambda: any(x["text"] == "still here" for x in ext.state()["procs"]["tool.py"]["log"]), "its log")
+        texts = [x["text"] for x in ext.state()["procs"]["tool.py"]["log"]]
+        assert any(t.startswith("bad ") and "\ufffd" in t for t in texts), texts
+        wait_for(child_pid.exists, "the child's pid")
+        child = int(child_pid.read_text())
+        ext.action("tool.py", "stop")
+        wait_for(lambda: not _alive(child), "the child stopped with its parent")
+    finally:
+        ext.close()
+    ext = ExternalControllers(trust_file=trust)  # remembered: a new studio starts it without asking
+    try:
+        ext.sync(project, proj_file)
+        assert ext.state()["pending"] == {} and ext.state()["procs"]["tool.py"]["state"] == "running"
+        other = Project.model_validate({"name": "x", "controllers": [{"use": "tool.py", "type": "external", "args": "-v"},
+                                                                      {"use": "studio:robot_program", "type": "external",
+                                                                       "args": "--robot arm"}]})
+        ext.sync(other, proj_file)  # other arguments: asked again (and the old one stopped); the robot program not
+        assert list(ext.state()["pending"]) == ["tool.py"] and "tool.py" not in ext.state()["procs"]
+        assert "studio:robot_program" in ext.state()["procs"]
+    finally:
+        ext.close()
+    if child_pid.exists() and _alive(int(child_pid.read_text())):
+        os.kill(int(child_pid.read_text()), signal.SIGKILL)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().split(")")[-1].split()[0] != "Z"  # a zombie is gone
+    except OSError:
+        return False
 
 
 @needs_mujoco

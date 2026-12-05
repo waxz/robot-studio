@@ -136,6 +136,21 @@ def test_app_switches_projects(ws):
         assert status(edit, {**good, "Host": "localhost:" + host.split(":")[1]}) != 403
         with urllib.request.urlopen(web.url + "/", timeout=60) as r:
             assert f'<meta name="studio-token" content="{web.token}">' in r.read().decode()
+
+        # a controller is copied only from the studio's controllers, a workspace or the project: not any file
+        secret = ws.parent / "not_a_controller.py"  # outside the workspace
+        secret.write_text("SECRET = 1\n")
+        try:
+            r = call("/api/new_controller", {"source": str(secret)})
+            assert not r["ok"] and "not a controller" in r["error"]
+        finally:
+            secret.unlink()
+        assert call("/api/new_controller", {"source": "studio:io_bridge.py"})["ok"]  # one the studio ships
+        # save never overwrites a file that is not a project
+        notes = Path(app.project_path).parent / "notes.yaml"
+        notes.write_text("just: notes\n")
+        r = call("/api/save", {"path": str(notes)})
+        assert not r["ok"] and "not a studio project" in r["error"] and notes.read_text() == "just: notes\n"
     finally:
         web.stop()
         app.close()

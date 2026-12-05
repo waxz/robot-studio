@@ -303,6 +303,8 @@ class StudioApp:
         self.external = ExternalControllers(on_change=self._external_changed)  # the project's standalone processes
         self._ext_emit = 0.0
         self._ext_timer: threading.Timer | None = None
+        self._play_lock = threading.Lock()  # play / pause: see play()
+        self._ext_lock = threading.Lock()  # _external_changed's throttle
         self.tool: dict | None = None  # a click tool in the 3D view (place and draw)
         self.ik_target: dict | None = None
         self._ik_gizmo = None
@@ -453,17 +455,21 @@ class StudioApp:
         import time
 
         now = time.monotonic()
-        if now - self._ext_emit >= 0.25:
-            self._ext_emit = now
-            self.emit("external", external=self.external.state())
-        elif self._ext_timer is None:
-            def later():
-                self._ext_timer = None
-                self._external_changed()
+        with self._ext_lock:  # called from the processes' reader threads at once
+            emit = now - self._ext_emit >= 0.25
+            if emit:
+                self._ext_emit = now
+            elif self._ext_timer is None:
+                def later():
+                    with self._ext_lock:
+                        self._ext_timer = None
+                    self._external_changed()
 
-            self._ext_timer = threading.Timer(0.3, later)
-            self._ext_timer.daemon = True
-            self._ext_timer.start()
+                self._ext_timer = threading.Timer(0.3, later)
+                self._ext_timer.daemon = True
+                self._ext_timer.start()
+        if emit:
+            self.emit("external", external=self.external.state())
 
     def reload(self) -> None:
         if self.project_path:
@@ -530,6 +536,11 @@ class StudioApp:
         self._check_inside(target)
         if target.is_dir() or target.suffix.lower() not in (".yaml", ".yml"):
             target = target / "project.yaml"
+        if target.exists() and target != self.project_path:  # never overwrite a file that is not a project
+            try:
+                load_project(target)
+            except Exception:
+                raise ValueError(f"{target} exists and is not a studio project: not overwritten")
         project = self.project
         old_dir, new_dir = self._project_dir() or Path.cwd(), target.parent
         if new_dir != old_dir:
@@ -549,7 +560,15 @@ class StudioApp:
         self.emit("state")
         return target
 
+    def _roots(self) -> list[Path]:
+        """The folders the studio's files belong to: the workspaces; without one (studio serve on a single robot or
+        project), the project's folder, else the folder the studio started in."""
+        return list(self.workspaces) or [self._project_dir() or Path.cwd()]
+
     def _check_inside(self, path: Path) -> None:
+        """Open and save stay inside the workspaces (design.md D9). Without a workspace any path is allowed: the API
+        takes requests from this machine's own page only (studio/web.py), and save never overwrites a file that is
+        not a project."""
         from studio.workspace import inside
 
         if self.workspaces and not inside(path, self.workspaces):
@@ -2816,8 +2835,14 @@ class StudioApp:
         from studio.project import resolve_controller
 
         src = resolve_controller(source, base) if source else Path(__file__).parent / "workers" / "controller_template.py"
-        if not src.is_file():
+        if not src.is_file() or src.suffix != ".py":
             raise ValueError(f"no controller file {src}")
+        if source:  # an example, a workspace's or the project's own: not any file on the machine
+            from studio.project import CONTROLLER_EXAMPLES
+            from studio.workspace import inside
+
+            if not inside(src, [CONTROLLER_EXAMPLES, *self._roots(), base]):
+                raise PermissionError(f"{src} is not a controller of the studio, the workspaces or the project")
         stem = src.stem if source else "controller"  # an example keeps its name
         path, k = base / f"{stem}.py", 1
         while path.exists():
@@ -3196,21 +3221,24 @@ class StudioApp:
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 
     def play(self) -> None:
-        if not self.can_simulate or self.sim["playing"]:
-            return
-        self._show_contacts([])
-        self.last_limit = None
-        self.sim["playing"] = True
-        self._place_gizmo()
-        self._sim_thread = threading.Thread(target=self._loop, daemon=True)
-        self._sim_thread.start()
+        with self._play_lock:  # check and start as one step: two quick Plays start one loop
+            if not self.can_simulate or self.sim["playing"]:
+                return
+            self._show_contacts([])
+            self.last_limit = None
+            self.sim["playing"] = True
+            self._place_gizmo()
+            self._sim_thread = threading.Thread(target=self._loop, daemon=True)
+            self._sim_thread.start()
         self.emit("sim", sim=self.sim)
 
     def pause(self) -> None:
-        self.sim["playing"] = False
-        if self._sim_thread is not None and self._sim_thread is not threading.current_thread():
-            self._sim_thread.join(timeout=5)
-        self._sim_thread = None
+        with self._play_lock:
+            self.sim["playing"] = False
+            t = self._sim_thread
+            self._sim_thread = None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=5)
 
     def stop(self) -> None:
         """Pause from the panel: the move handle comes back, the panel hears about it."""

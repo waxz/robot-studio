@@ -113,7 +113,7 @@ class StudioWeb:
     def __init__(self, app, host: str = "127.0.0.1", port: int = 8090):
         self.app = app
         self.token = secrets.token_urlsafe(32)  # the page's key to POST /api/ (see the module's docstring)
-        handler = type("Handler", (_Handler,), {"app": app, "token": self.token})
+        handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock()})
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -146,9 +146,19 @@ def _host_ok(host: str | None) -> bool:
         return False
 
 
+# The requests that change the project, the scene or the processes run one at a time (the server answers each request
+# on a thread of its own): two quick edits, an open during a save, two Plays never interleave. Pointer moves, selection
+# and the read-only calls are not held up behind them.
+SERIAL = {"/api/edit", "/api/undo", "/api/redo", "/api/save", "/api/open", "/api/new", "/api/reload", "/api/reset",
+          "/api/sim", "/api/place", "/api/walls", "/api/import_drawing", "/api/upload_drawing", "/api/new_controller",
+          "/api/external", "/api/command", "/api/paste_at", "/api/sketch", "/api/tool", "/api/ik_new_solver"}
+MAX_JSON = 16 * 1024 * 1024  # a panel request is small; a drawing goes through /api/upload_drawing
+
+
 class _Handler(BaseHTTPRequestHandler):
     app = None  # set by StudioWeb
     token = ""  # set by StudioWeb
+    lock = None  # set by StudioWeb: see SERIAL
     protocol_version = "HTTP/1.1"
 
     def _guard(self, api_post: bool = False) -> bool:
@@ -183,6 +193,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_JSON:
+            self.close_connection = True  # its body is not read
+            raise ValueError(f"a request of {n} bytes (at most {MAX_JSON})")
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     # ---- GET ---------------------------------------------------------------------------------------------------------
@@ -318,6 +331,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/viser/"):
             return self._proxy_viser()
+        if path in SERIAL:
+            with self.lock:
+                return self._post(app, path)
+        return self._post(app, path)
+
+    def _post(self, app, path: str):
         try:
             if path == "/api/upload_drawing":  # the file's bytes (not JSON), its name in ?name=: saved, added
                 from urllib.parse import parse_qs, urlparse

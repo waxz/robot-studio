@@ -809,7 +809,17 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
     output is a log: "<t> <LEVEL> <text>" lines at that level and simulated time, others at info (error for a
     traceback or an "error" line). They die with the studio: SIGTERM by the kernel (PR_SET_PDEATHSIG) when it dies
     however it dies, all started from one long-lived thread (the signal follows the starting thread: started from a
-    web request's thread, a process died when the request ended); atexit stops them on a normal exit.
+    web request's thread, a process died when the request ended); atexit stops them on a normal exit. The signal
+    is set by studio/_launch.py in the child, which then execs the command (preexec_fn is unsafe with threads), and
+    it exits at once if the studio died before. Each process leads its own process group; Stop signals the group,
+    so what the process started goes too. Output is read as UTF-8 with bad bytes replaced.
+  - Approval (after a safety audit, 2026-12-06): a project's entries run only once the user allowed them, per
+    project file, `use` and `args`, remembered in ~/.config/robot_studio/trusted_controllers.json; changed
+    arguments ask again; the studio's robot program is exempt. Opening someone else's project runs nothing by itself.
+  - The web API (studio/web.py) answers only this machine's own page: Host must be an address or localhost (DNS
+    rebinding), a foreign Origin is refused, and every POST to /api/ carries the session's token (X-Studio-Token,
+    from a <meta> tag in the page). Before this, any website open in the browser could add an external controller
+    and run a command. The requests that change the project or the processes run one at a time (one lock).
   - fastmq subscribers reconnect by themselves (the binding): one made before its publisher attaches when it comes;
     one whose publisher is gone and whose topic is a new segment (another inode and ctime) re-attaches; the size check
     runs at every attach. So the processes start in any order and restart freely.

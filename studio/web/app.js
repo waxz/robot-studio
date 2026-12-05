@@ -1295,12 +1295,13 @@ function renderController() {
 // A robot program (the robot's IK and motion), a PLC program (a step(io) file run beside the simulation, through the
 // IO bridge), any command. The studio starts them while the project is open (saved, MuJoCo) and keeps their output.
 const extInfo = (use) => (((st() || {}).external || {}).procs || {})[use];
+const extPending = (use) => (((st() || {}).external || {}).pending || {})[use];   // waits for the user's approval
 async function extAct(use, action) { const r = await api("/api/external", { use, action }); if (r.ok) { st().external = r.external; S.extKey = null; externalChanged(); } }
 const extLog = (use) => { const p = extInfo(use); return controllerLog("ext:" + use, p ? { log: p.log } : null, () => extAct(use, "clear_log")); };
 function externalChanged() {   // a process started or stopped: redraw the card; it only printed: only its log
   const ex = (st() || {}).external || {};
   const ext = ((doc() || {}).controllers || []).filter((c) => c.type === "external");
-  const key = JSON.stringify([ex.note, Object.entries(ex.procs || {}).map(([k, p]) => [k, p.state, p.pid, p.returncode]), ext, S.extSel, S.extAdding, !!S.ctrlAvail]);
+  const key = JSON.stringify([ex.note, Object.keys(ex.pending || {}), Object.entries(ex.procs || {}).map(([k, p]) => [k, p.state, p.pid, p.returncode]), ext, S.extSel, S.extAdding, !!S.ctrlAvail]);
   if (key !== S.extKey) { S.extKey = key; renderExternal(); return; }
   const box = document.getElementById("ext-log");
   if (box && S.extSel) box.replaceChildren(extLog(S.extSel));
@@ -1312,6 +1313,7 @@ function extName(c) {
 function extStatus(c) {   // [label, pill class, detail]
   const p = extInfo(c.use), note = ((st() || {}).external || {}).note;
   if (!c.enabled) return ["off", "neutral", "switched off: not started"];
+  if (extPending(c.use)) return ["needs approval", "mid", "it runs a command on this machine: check it, then Allow"];
   if (!p) return ["not started", "mid", note || "starts with the simulation"];
   if (p.state === "running") return ["running", "good", `pid ${p.pid}`];
   if (p.state === "stopped") return ["stopped", "neutral", "stopped by hand: Start"];
@@ -1378,7 +1380,10 @@ function externalDetails(c, ext, setExt) {
     onchange: (ev) => setExt(ext.map((x, j) => (j === k ? { ...x, args: ev.target.value.trim() } : x))) });
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "external"), h("span", { class: "d-title" }, extName(c))),
     kv([["status", h("span", {}, h("span", { class: `pill ${cls}` }, label), " ", h("span", { class: "hint" }, why))],
-      ["command", h("span", { class: "mono", style: "white-space:normal;word-break:break-all" }, p ? p.cmd : "–")]]),
+      ["command", h("span", { class: "mono", style: "white-space:normal;word-break:break-all" }, p ? p.cmd : (extPending(c.use) || {}).cmd || "–")]]),
+    extPending(c.use) ? h("div", { class: "alert warning" },
+      h("div", {}, "This project wants to run the command above on this machine. Allow it only if you trust the project; you are asked once for it."),
+      h("div", { class: "form-actions" }, h("button", { class: "btn small primary", onclick: () => act("approve") }, "Allow and start"))) : null,
     h("div", { class: "form" }, h("label", { title: "changing them restarts it" }, "arguments"), args),
     h("div", { class: "hint" }, "It reads the project file: save the project for it to see an edit (Restart)."),
     h("div", { id: "ext-log" }, extLog(c.use)),
