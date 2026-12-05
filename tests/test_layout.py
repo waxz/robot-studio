@@ -129,8 +129,8 @@ def _parts(kind, **params):
                    "color": [0.5, 0.5, 0.5]})
 
 
-@pytest.mark.parametrize("kind", sorted(set(EQUIPMENT_DEFAULTS) - {"curved_belt", "curved_roller", "source", "chute",
-                                                                     "ir_sensor", "laser_banner"}))
+@pytest.mark.parametrize("kind", sorted(set(EQUIPMENT_DEFAULTS) - {"curved_belt", "curved_roller", "polygon_belt", "source",
+                                                                     "chute", "ir_sensor", "laser_banner"}))
 def test_equipment_kinds(kind):
     parts = _parts(kind)
     assert parts and all(p["dynamic"] is False for p in parts)
@@ -145,7 +145,8 @@ def test_equipment_kinds(kind):
     assert top == pytest.approx(p["height"] + (p.get("levels", 1) > 1) * p.get("platform", 0) * p.get("level_height", 0), abs=0.02)
 
 
-@pytest.mark.parametrize("kind", ["curved_belt", "curved_roller", "source", "chute", "ir_sensor", "laser_banner"])
+@pytest.mark.parametrize("kind", ["curved_belt", "curved_roller", "polygon_belt", "source", "chute", "ir_sensor",
+                                  "laser_banner"])
 def test_flow_kinds_stand_on_the_floor(kind):
     parts = _parts(kind)
     assert parts
