@@ -968,8 +968,8 @@ function renderElementForm(id) {
     e.type !== "ground" && st().bodies ? h("button", { class: "btn small", onclick: () => { select(selRobot(e.id)); switchTab("explore"); } }, "Show in explorer") : null,
     e.pose && e.type !== "layout" ? h("button", { class: "btn small", title: "click in the 3D view where it goes (snaps like the place tools); its height and turn stay", onclick: () => moveByClick(e.id) }, "⌖ Move to a click") : null,
     h("span", { style: "flex:1" }),
-    e.type !== "ground" ? h("button", { class: "btn small", onclick: () => edit({ action: "duplicate", id: e.id }) }, "⧉ Duplicate") : null,
-    h("button", { class: "btn small danger", onclick: () => { S.editId = null; edit({ action: "remove", id: e.id }); } }, "✕ Remove"));
+    e.type !== "ground" && e.pose ? h("button", { class: "btn small", title: "a copy where you click (a preview first) · Ctrl+C, Ctrl+V", onclick: () => startPaste(e.id) }, "⧉ Duplicate…") : null,
+    h("button", { class: "btn small danger", title: "remove it (asks first) · Delete", onclick: () => removeElement(e.id) }, "✕ Remove"));
   const kind = e.type === "prop" ? `${e.shape}` : e.type === "generator" ? e.kind : e.type;
   const extra = e.type === "layout" ? layoutLayers(e) : null;
   box.replaceChildren(h("div", { class: "d-head" }, h("span", { class: "d-kind" }, kind), h("span", { class: "d-title" }, e.id)),
@@ -1322,6 +1322,55 @@ function applyLock() {
   }
   $("#lay-lock").checked = !!S.viewLock;
 }
+// ---- asking first: a small dialog in the panel (Enter: yes, Esc: no) ----
+function confirmBox({ title, text, ok = "OK", danger = false }) {
+  return new Promise((resolve) => {
+    const done = (v) => { back.remove(); document.removeEventListener("keydown", key, true); resolve(v); };
+    const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); done(false); } else if (ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); done(true); } };
+    const back = h("div", { class: "modal-back", onclick: (ev) => { if (ev.target === back) done(false); } },
+      h("div", { class: "modal", role: "dialog" }, h("div", { class: "modal-title" }, title), text ? h("div", { class: "modal-text" }, text) : null,
+        h("div", { class: "modal-actions" }, h("button", { class: "btn small", onclick: () => done(false) }, "Cancel"),
+          h("button", { class: "btn small " + (danger ? "danger-solid" : "primary"), onclick: () => done(true) }, ok))));
+    document.body.append(back);
+    document.addEventListener("keydown", key, true);
+    back.querySelector(".modal-actions button:last-child").focus();
+  });
+}
+async function removeElement(eid) {
+  const d = docEl(eid);
+  if (!d) return;
+  const what = d.type === "layout" ? (d.file ? `the drawing ${eid}` : `the sketch ${eid} (${d.lines.length} lines, ${(d.arcs || []).length} arcs)`) : `${eid} (${kindOf(eid).replace(/_/g, " ")})`;
+  if (!(await confirmBox({ title: `Remove ${what}?`, text: "Undo (Ctrl+Z) brings it back.", ok: "Remove", danger: true }))) return;
+  if (S.editId === eid) S.editId = null;
+  await edit({ action: "remove", id: eid });
+}
+// ---- copy and paste an element: Ctrl+C the selected one; Ctrl+V (or Duplicate…) places copies where you click ----
+function selectedElement() {
+  const sel = st() && st().selection;
+  if (!sel) return S.tab === "designer" ? editTarget() : null;
+  return sel.kind === "link" ? (body(sel.body) || {}).element : sel.element;
+}
+async function startPaste(eid) {
+  if (!eid || !docEl(eid) || !docEl(eid).pose) { toast("info", "Select a robot or a piece of equipment first"); return; }
+  S.clip = eid;
+  if (S.tab !== "designer") switchTab("designer");
+  S.viewLock = true; applyLock();
+  const r = await toolApi({ mode: "paste", target: { element: eid }, snaps: [...S.snaps], grid: S.grid });
+  if (r.ok) { renderLayoutTab(); toast("info", `Click where the copy of ${eid} goes · R turns it · Enter creates · Esc stops`); }
+}
+async function deleteSelected() {   // the Delete key: the selected sketch line or arc (Sketch mode), else the element
+  const ss = sketchSel();
+  if (S.tab === "designer" && S.layoutMode === "sketch" && ss) {
+    const sk = docEl(ss.sketch);
+    if (!sk) return;
+    if (!(await confirmBox({ title: `Delete ${ss.kind} ${ss.index} of ${sk.id}?`, text: "Undo (Ctrl+Z) brings it back.", ok: "Delete", danger: true }))) return;
+    const lines = sk.lines.filter((_, j) => ss.kind !== "line" || j !== ss.index), arcs = (sk.arcs || []).filter((_, j) => ss.kind !== "arc" || j !== ss.index);
+    await update(sk.id, { lines, arcs }); selectEntity(null);
+    return;
+  }
+  const eid = selectedElement();
+  if (eid && docEl(eid) && docEl(eid).type !== "ground") removeElement(eid);
+}
 // undo / redo (the project's edit stack: sketch lines, placed equipment, moves) and save, from the panel or the 3D view
 async function undoRedo(redo) {
   const p = st() && st().project;
@@ -1331,8 +1380,21 @@ async function undoRedo(redo) {
 }
 function editKeys(e) {
   const tag = (e.target && e.target.tagName) || "";
+  if (document.querySelector(".modal-back")) return;   // a dialog is open: its own keys
+  if ((e.key === "Delete" || e.key === "Del") && !e.ctrlKey && !e.metaKey && !["INPUT", "SELECT", "TEXTAREA"].includes(tag)
+      && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName) && !(st() && st().tool && st().tool.pending)) {
+    e.preventDefault(); deleteSelected(); return;
+  }
   if (!(e.ctrlKey || e.metaKey) || ["INPUT", "SELECT", "TEXTAREA"].includes(tag) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   const k = e.key.toLowerCase();
+  if (k === "c" && !e.shiftKey) {
+    const sel = (e.view && e.view.getSelection && String(e.view.getSelection())) || "";
+    if (sel) return;   // copying text in the panel
+    const eid = selectedElement();
+    if (eid && docEl(eid) && docEl(eid).pose) { e.preventDefault(); S.clip = eid; toast("info", `Copied ${eid}: Ctrl+V places a copy where you click`); }
+    return;
+  }
+  if (k === "v") { e.preventDefault(); if (S.clip && docEl(S.clip)) startPaste(S.clip); else toast("info", "Nothing copied: select an element, Ctrl+C"); return; }
   if (k === "z") { e.preventDefault(); e.stopPropagation(); undoRedo(e.shiftKey); }
   else if (k === "y") { e.preventDefault(); e.stopPropagation(); undoRedo(true); }
   else if (k === "s") { e.preventDefault(); $("#btn-save").click(); }
@@ -1341,7 +1403,7 @@ function editKeys(e) {
 // leaves Sketch or Place (or stops a one-off tool); Enter finishes (ends a line chain, closes a polygon belt); C closes
 // a line chain back to its start (a triangle, any outline)
 function toolKeys(ev) {
-  if (!st()) return;
+  if (!st() || document.querySelector(".modal-back")) return;
   const active = st().tool || (S.tab === "designer" && S.layoutMode !== "view");
   if (!active || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   const tag = (ev.target && ev.target.tagName) || "";
@@ -1453,7 +1515,7 @@ function renderSketchManager() {
       h("span", { class: "name" }, e.id), h("span", { class: "hint" }, sk ? `${e.lines.length} lines · ${(e.arcs || []).length} arcs` : e.file),
       sk ? h("label", { class: "chk", title: "show it" }, h("input", { type: "checkbox", checked: !hidden,
         onchange: (ev) => update(e.id, { hidden_layers: ev.target.checked ? [] : ["SKETCH"] }) }), "shown") : null,
-      h("button", { class: "btn small ghost", title: sk ? "delete this sketch" : "remove this drawing", onclick: () => edit({ action: "remove", id: e.id }) }, "✕"));
+      h("button", { class: "btn small ghost", title: sk ? "delete this sketch (asks first)" : "remove this drawing (asks first)", onclick: () => removeElement(e.id) }, "✕"));
   });
   box.replaceChildren(...(rows.length ? rows : [h("div", { class: "hint" }, "No sketch or drawing yet: draw with the tools below (a sketch is made), or import a DXF.")]));
   const sk = els.find((e) => e.id === active && isSketch(e)), list = $("#lay-entities");
@@ -1480,7 +1542,7 @@ function renderSketchManager() {
           return h("button", { class: "btn small " + (busy ? "on" : ""), title: `click in the 3D view where its ${label} goes: it snaps to the grid and the layout's points (endpoints, centres, alignment)`,
             onclick: (ev) => { ev.stopPropagation(); pickPoint({ sketch: sk.id, kind, index: k, which }); } }, `⌖ ${label}`);
         })),
-        h("button", { class: "btn small ghost", title: "delete it", onclick: (ev) => { ev.stopPropagation(); remove(kind, k); } }, "✕"))
+        h("button", { class: "btn small ghost", title: "delete it (asks first) · Delete", onclick: async (ev) => { ev.stopPropagation(); if (await confirmBox({ title: `Delete ${kind} ${k} of ${sk.id}?`, text: "Undo (Ctrl+Z) brings it back.", ok: "Delete", danger: true })) remove(kind, k); } }, "✕"))
         : h("span", { class: "mono" }, vals.map((v) => Number(v).toFixed(2)).join(", ")),
       h("span", { class: "hint" }, info));
   };
@@ -1513,7 +1575,7 @@ function renderPlaceCallout() {   // what is being placed, how, and the next cli
     box.replaceChildren(h("div", {}, h("b", {}, `${label}: preview`), h("span", {}, ` · ${(t.note || "").replace(/^preview: /, "").split(" · ")[0]} · nothing added yet`)),
       h("div", { class: "callout-actions" },
         h("button", { class: "btn small primary", title: "add it (Enter)", onclick: () => toolApi({ finish: true }) }, "✓ Create"),
-        h("button", { class: "btn small", title: "the other way (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, "⇄ Reverse"),
+        h("button", { class: "btn small", title: t.pending.paste ? "turn the copy 90° (R)" : "the other way (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, t.pending.paste ? "⟳ Turn 90°" : "⇄ Reverse"),
         h("button", { class: "btn small ghost", title: "drop it (Esc)", onclick: () => api("/api/tool", { cancel: true }).then((r) => { if (r.ok) { st().tool = r.tool; renderToolStatus(); } }) }, "✕ Cancel")));
     return;
   }
@@ -1543,7 +1605,7 @@ function renderToolStatus() {
     bar.replaceChildren(h("span", { class: "pending-text" }, h("b", {}, "Preview "), (t.note || "").replace(/^preview: /, "").split(" · ")[0]),
       h("span", { style: "flex:1" }),
       h("button", { class: "btn small primary", title: "add it (Enter, or click the same line again)", onclick: () => toolApi({ finish: true }) }, "✓ Create"),
-      h("button", { class: "btn small", title: "the other way along it (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, "⇄ Reverse"),
+      h("button", { class: "btn small", title: pend.paste ? "turn the copy 90° (R)" : "the other way along it (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, pend.paste ? "⟳ Turn 90°" : "⇄ Reverse"),
       h("button", { class: "btn small ghost", title: "drop the preview (Esc)", onclick: () => api("/api/tool", { cancel: true }).then((r) => { if (r.ok) { st().tool = r.tool; renderToolStatus(); } }) }, "✕ Cancel"));
   }
   if (!t) { $("#tool-hover").textContent = ""; box.textContent = S.layoutMode === "place" ? "pick what to place" : S.layoutMode === "sketch" ? "pick a tool" : ""; return; }
@@ -1590,6 +1652,9 @@ function renderBrowser() {
         ondblclick: () => { FB.pick = f.name; importPicked(); } },
         h("span", { class: "icon" }, "▦"), h("span", {}, f.name), h("span", { class: "hint", style: "margin-left:auto" }, kb(f.size)))),
       !d.dirs.length && !d.files.length ? h("div", { class: "hint", style: "padding:8px" }, "no folders and no DXF / DWG files here") : null),
+    h("div", { class: "fb-upload" }, h("span", { class: "hint" }, "or from this computer:"),
+      h("label", { class: "btn small", title: "send a DXF or DWG from this computer: it is saved in the project's drawings/ folder" }, "⇪ Upload a file…",
+        h("input", { type: "file", accept: ".dxf,.dwg", style: "display:none", onchange: (ev) => uploadDrawing(ev.target.files[0]) }))),
     h("div", { class: "fb-foot" },
       d.in_project ? h("span", { class: "hint" }, "in the project folder: used where it is")
         : h("label", { class: "chk", title: "copy it into the project's drawings/ folder, so the project keeps working when moved or shared" },
@@ -1597,6 +1662,13 @@ function renderBrowser() {
       h("span", { style: "flex:1" }),
       h("span", { class: "hint mono" }, pickedPath ? FB.pick : "pick a file"),
       h("button", { class: "btn small primary", disabled: !pickedPath, onclick: importPicked }, "Import")));
+}
+async function uploadDrawing(file) {   // the browser's file, its bytes to the studio (drawings/), added as a layout
+  if (!file) return;
+  if (!/\.(dxf|dwg)$/i.test(file.name)) { toast("error", `${file.name}: not a DXF or DWG file`); return; }
+  toast("info", `Uploading ${file.name} (${Math.max(1, Math.round(file.size / 1e3))} kB)…`);
+  const r = await fetch(`/api/upload_drawing?name=${encodeURIComponent(file.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file }).then((x) => x.json());
+  if (r.ok) { $("#add-layout-row").classList.add("hidden"); toast("info", `Imported ${r.file}`); } else toast("error", r.error || "upload failed");
 }
 async function importPicked() {
   if (!FB.pick || !FB.data) return;
@@ -2355,7 +2427,7 @@ function wire() {
   $$("#lay-views button").forEach((b) => b.addEventListener("click", () => api("/api/view", { view: b.dataset.v })));
   $$("#lay-sketch-tools button").forEach((b) => b.addEventListener("click", () => sketchTool(b.dataset.t)));
   $("#lay-undo").addEventListener("click", () => undoRedo(false));
-  $("#lay-clear").addEventListener("click", () => { const sk = doc().elements.find((e) => e.type === "layout" && !e.file); if (sk) edit({ action: "remove", id: sk.id }); });
+  $("#lay-clear").addEventListener("click", () => { const sk = (st().sketch && doc().elements.find((e) => e.id === st().sketch.active)) || doc().elements.find((e) => e.type === "layout" && !e.file); if (sk) removeElement(sk.id); });
   $("#tool-stop").addEventListener("click", stopTool);
   $("#tool-finish").addEventListener("click", () => toolApi({ finish: true }));
   $("#lay-input").addEventListener("keydown", async (ev) => {

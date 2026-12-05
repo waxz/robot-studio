@@ -744,8 +744,12 @@ class StudioApp:
             mode = "line"
         if mode == "line" and kind:  # the conveyor tool's old name
             mode = "conveyor"
-        if mode not in (*self.SKETCH_MODES, *self.PLACE_MODES, "point", "pick", "move"):
+        if mode not in (*self.SKETCH_MODES, *self.PLACE_MODES, "point", "pick", "move", "paste"):
             raise ValueError(f"unknown tool '{mode}'")
+        if mode == "paste":
+            src = next((e for e in self.project.elements if e.id == (target or {}).get("element")), None)
+            if src is None or getattr(src, "pose", None) is None:
+                raise ValueError("paste: copy an element first (select it, Ctrl+C)")
         if mode == "move" and not any(e.id == (target or {}).get("element") and getattr(e, "pose", None) is not None
                                       for e in self.project.elements):
             raise ValueError("move: which element")
@@ -810,6 +814,7 @@ class StudioApp:
             "point": ["click a point: its coordinates and what it snapped to"],
             "pick": ["pick: click where the point goes (it snaps like the other tools)"],
             "move": ["move: click where it goes (it snaps; its height and turn stay) · Esc cancels"],
+            "paste": ["paste: click where the copy goes (its origin; it snaps), then Create · R turns it 90°"],
         }.get(mode, [f"{what}: where it goes"])
         text = hints[min(n, len(hints) - 1)]
         if mode == "polygon" and n >= 3:
@@ -929,6 +934,28 @@ class StudioApp:
         inside = base is not None and (start == base.resolve() or base.resolve() in start.parents)
         return {"path": str(start), "parent": str(start.parent) if start.parent != start else None, "dirs": dirs[:500],
                 "files": files[:500], "places": places, "in_project": inside}
+
+    def upload_drawing(self, name: str, data: bytes) -> str:
+        """A drawing sent from the browser (its bytes): saved in the project's drawings/ folder (a different file of
+        the same name gets _1 ...), added as a layout."""
+        base = self._project_dir()
+        if base is None:
+            raise ValueError("save the project first: a drawing is kept next to it")
+        name = Path(name or "").name
+        if Path(name).suffix.lower() not in (".dxf", ".dwg"):
+            raise ValueError(f"not a DXF or DWG file: '{name}'")
+        if not data:
+            raise ValueError(f"'{name}' is empty")
+        dest_dir = base / "drawings"
+        dest_dir.mkdir(exist_ok=True)
+        dest, k = dest_dir / name, 1
+        while dest.exists() and dest.read_bytes() != data:
+            dest, k = dest_dir / f"{Path(name).stem}_{k}{Path(name).suffix}", k + 1
+        if not dest.exists():
+            dest.write_bytes(data)
+        rel = dest.relative_to(base).as_posix()
+        self.edit({"action": "add", "kind": "layout", "asset": rel})
+        return rel
 
     def import_drawing(self, path: str, copy: bool = True) -> str:
         """Add a DXF / DWG floor plan as a layout. A file outside the project folder is copied into its drawings/
@@ -1421,7 +1448,7 @@ class StudioApp:
         pts = tool["points"]
         pts.append(hit["point"])
         mode, kind = tool["mode"], tool["kind"]
-        if mode in ("place", "conveyor", "curve", "polygon") and tool.get("pending"):  # one thing at a time
+        if mode in ("place", "conveyor", "curve", "polygon", "paste") and tool.get("pending"):  # one thing at a time
             pts.pop()
             tool["note"] = "a preview is waiting: Create it (Enter) or drop it (Esc) first"
             self.emit("toast", kind="info", text=tool["note"])
@@ -1438,6 +1465,12 @@ class StudioApp:
                 tool["points"] = []
                 self._pick(hit["point"])
                 mode = tool["mode"]  # back to select
+            elif mode == "paste":  # a preview of the copy at the click; Create makes it, the tool stays for more
+                tool["points"] = []
+                eid = tool["target"]["element"]
+                tool["pending"] = {"adds": [], "src": [], "hit": hit, "clicks": True,
+                                   "paste": {"element": eid, "xy": list(hit["point"]), "turn": float(tool.get("turn", 0.0))}}
+                tool["note"] = f"preview: a copy of {eid} at {hit['point'][0]:.2f}, {hit['point'][1]:.2f} m · Enter: create · R: turn 90° · Esc: cancel"
             elif mode == "move":  # one click: the element there, then the tool ends
                 eid = tool["target"]["element"]
                 el = next(e for e in self.project.elements if e.id == eid)
@@ -1668,6 +1701,11 @@ class StudioApp:
         pend = self.tool.pop("pending", None) if self.tool else None
         if not pend:
             return
+        if pend.get("paste"):
+            q = pend["paste"]
+            new_id = self.paste(q["element"], q["xy"], q["turn"])
+            self.tool["note"] = f"added {new_id}: click for another copy, Esc to stop"
+            return
         self._batch = []
         try:
             for a in pend["adds"]:
@@ -1695,7 +1733,10 @@ class StudioApp:
             return
         self.tool["reverse"] = bool(reverse)
         pend = self.tool.get("pending")
-        if pend and pend.get("clicks"):  # made by clicks: the same thing turned round
+        if pend and pend.get("paste"):  # a copy: R turns it a quarter round (and the next ones too)
+            pend["paste"]["turn"] = (pend["paste"]["turn"] + 90.0) % 360.0
+            self.tool["turn"] = pend["paste"]["turn"]
+        elif pend and pend.get("clicks"):  # made by clicks: the same thing turned round
             pend["adds"] = [self._reversed(a) for a in pend["adds"]]
             self.tool["note"] = self._pending_note(pend["adds"])
         elif pend:
@@ -1825,6 +1866,44 @@ class StudioApp:
             return
         self.edit(e)
 
+    def paste(self, eid: str, xy, turn: float = 0.0) -> str:
+        """A copy of an element with its origin at xy (its height kept), turned `turn` degrees more; one undo step.
+        Returns the copy's id."""
+        new = apply_edit(self.project, {"action": "duplicate", "id": eid})
+        old_ids = {e.id for e in self.project.elements}
+        copy_id = next(e.id for e in new.elements if e.id not in old_ids)
+        src = next(e for e in self.project.elements if e.id == eid)
+        rpy = list(src.pose.rpy_deg)
+        rpy[2] = round((rpy[2] + float(turn) + 180) % 360 - 180, 4)
+        new = apply_edit(new, {"action": "update", "id": copy_id, "changes": {"pose": {
+            "pos": [round(float(xy[0]), 6), round(float(xy[1]), 6), src.pose.pos[2]], "rpy_deg": rpy}}})
+        self._commit(new, copy_id)
+        return copy_id
+
+    def _element_outline(self, eid: str) -> list:
+        """An element's outline on the floor in its own frame (relative to its origin, unturned): a generator's
+        footprint, a prop's size, else the box around its parts (a robot's links), a little wider."""
+        from studio.workers.shapes import footprint
+
+        el = next(e for e in self.project.elements if e.id == eid)
+        yaw = np.radians(el.pose.rpy_deg[2])
+        R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+        o = np.asarray(el.pose.pos[:2], float)
+        local = lambda pts: (np.asarray(pts, float) - o) @ R  # noqa: E731  world -> its frame
+        if el.type == "generator":
+            d = el.model_dump(mode="json")
+            polys = footprint(d) or self._outline_of({"kind": el.kind, "params": el.params, "pose": d["pose"]})
+            return [local(q) for q in polys]
+        if el.type == "prop":
+            sx, sy = (el.size[0], el.size[1]) if el.shape == "box" else (2 * el.size[0], 2 * el.size[0])
+            return [np.array([[-sx / 2, -sy / 2], [sx / 2, -sy / 2], [sx / 2, sy / 2], [-sx / 2, sy / 2]])]
+        bodies = self.element_bodies(eid) if self.scene else []
+        if bodies and self.poses:
+            xy = local(np.asarray(self.poses["pos"], float)[bodies][:, :2])
+            lo, hi = xy.min(axis=0) - 0.15, xy.max(axis=0) + 0.15
+            return [np.array([[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]])]
+        return [np.array([[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]])]
+
     def edit_many(self, edits: list[dict]) -> None:
         """Several edits as one step on the undo stack (and one rebuild); the last added element is selected."""
         new = self.project
@@ -1866,7 +1945,7 @@ class StudioApp:
         if pend["src"]:
             pts = np.array([[[x0, y0, z], [x1, y1, z]] for x0, y0, x1, y1 in pend["src"]], np.float32)
             sc.add_line_segments("/tool/pend_src", points=pts, colors=(249, 115, 22), thickness=6.0, thickness_units="screen", position=(0.0, 0.0, 0.0))
-        segs, arrow = [], []
+        segs, arrow, extra_fill = [], [], []
         for a in pend["adds"]:
             el = {"type": "generator", "kind": a["kind"], "params": a["params"],
                   "pose": {"pos": [*a["xy"], 0.0], "rpy_deg": [0.0, 0.0, a["yaw"]]}}
@@ -1874,7 +1953,22 @@ class StudioApp:
             for q in polys:
                 segs += [[*q[i], *q[(i + 1) % len(q)]] for i in range(len(q))]
             arrow += self._travel_arrow(el, polys)
+        if pend.get("paste"):  # a copy: its outline at the click (origin there, turned as it will be)
+            q = pend["paste"]
+            src = next((e for e in self.project.elements if e.id == q["element"]), None)
+            if src is not None:
+                yaw = np.radians(src.pose.rpy_deg[2] + q["turn"])
+                R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+                for poly in self._element_outline(q["element"]):
+                    w = np.asarray(poly) @ R.T + np.asarray(q["xy"], float)
+                    segs += [[*w[i], *w[(i + 1) % len(w)]] for i in range(len(w))]
+                    extra_fill.append(w)
+                arrow += [[q["xy"][0], q["xy"][1], q["xy"][0] + 0.4 * np.cos(yaw), q["xy"][1] + 0.4 * np.sin(yaw)]]
         fill_v, fill_f = [], []
+        for w in extra_fill:
+            base = len(fill_v)
+            fill_v += [[x, y, z - 0.005] for x, y in w]
+            fill_f += [[base, base + i, base + i + 1] for i in range(1, len(w) - 1)]
         for a in pend["adds"]:  # a translucent fill: easy to see what Create will add
             el = {"type": "generator", "kind": a["kind"], "params": a["params"],
                   "pose": {"pos": [*a["xy"], 0.0], "rpy_deg": [0.0, 0.0, a["yaw"]]}}

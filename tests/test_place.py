@@ -527,3 +527,49 @@ def np_side(a, b):
     import numpy as np
 
     return float(np.hypot(b[0] - a[0], b[1] - a[1]))
+
+
+def test_paste_where_clicked_and_upload_a_drawing(tmp_path):
+    """Paste: a preview of the copy where you click (R turns it a quarter), Create makes it (one undo step) and the
+    tool stays for more; an uploaded drawing goes into drawings/ and becomes a layout."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="c", elements=[{"id": "ground", "type": "ground"},
+                                             {"id": "b", "type": "generator", "kind": "belt", "pose": {"pos": [0, 0, 0]},
+                                              "params": {"length": 2.0, "height": 0.9}}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        with pytest.raises(ValueError):
+            app.start_tool("paste", target={"element": "nope"})
+        app.start_tool("paste", target={"element": "b"})
+        n, undo = len(app.project.elements), len(app.undo_stack)
+        app.tool_input("3,4")
+        assert app.tool["pending"]["paste"] == {"element": "b", "xy": [3.0, 4.0], "turn": 0.0}
+        assert len(app.project.elements) == n  # a preview only
+        app.set_reverse(True)  # R: a quarter turn
+        app.finish_tool()  # Create
+        c = app.project.elements[-1]
+        assert c.id != "b" and c.kind == "belt" and c.params == {"length": 2.0, "height": 0.9}
+        assert c.pose.pos == pytest.approx([3.0, 4.0, 0.0]) and c.pose.rpy_deg[2] == pytest.approx(90.0)
+        assert len(app.undo_stack) == undo + 1 and app.tool["mode"] == "paste"  # one step; ready for another
+        app.tool_input("6,4")
+        app.finish_tool()
+        assert len(app.project.elements) == n + 2 and app.project.elements[-1].pose.rpy_deg[2] == pytest.approx(90.0)
+        assert app._element_outline("b")[0].shape == (4, 2)
+        app.stop_tool()
+        data = (ROOT / "examples" / "factory_layout" / "plan.dxf").read_bytes()
+        rel = app.upload_drawing("hall.dxf", data)
+        assert rel == "drawings/hall.dxf" and (tmp_path / rel).read_bytes() == data
+        assert app.upload_drawing("hall.dxf", data) == rel  # the same file again: the same name
+        assert app.upload_drawing("hall.dxf", data + b"\n") == "drawings/hall_1.dxf"  # a different one
+        with pytest.raises(ValueError):
+            app.upload_drawing("notes.txt", b"x")
+        assert app.error is None
+    finally:
+        app.close()

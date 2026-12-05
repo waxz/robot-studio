@@ -120,8 +120,11 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
   arcs are listed to select (in the list or with Select in the 3D view), edit by their numbers, or delete. Walls
   stand on what you choose: the selected line (a wall) or arc (a curved wall), or every line and arc of a sketch, at
   a height and thickness, as elements (one undo step); Place → Wall or Curved wall works from the sketch too. DXF
-  floor plans are imported here, picked in a folder browser (copied into the project's drawings/ folder when they
-  come from elsewhere).
+  floor plans are imported here, picked in a folder browser or uploaded from the computer the browser runs on
+  (either way kept in the project's drawings/ folder when they come from elsewhere).
+- Copy and paste: Ctrl+C copies the selected element, Ctrl+V (or Duplicate…) shows the copy where you click (R turns
+  it 90°), Create or Enter places it, and more clicks place more until Esc. Delete (or Remove) asks first; everything
+  undoes with Ctrl+Z.
 - Nothing is added at the click: every placement shows a preview first (filled green, with its direction), and
   Create or Enter adds it, Reverse (R) turns it round, Esc drops it; the Place card says what is being placed and
   which click comes next. Undo and redo (Ctrl+Z, Ctrl+Shift+Z) work from the panel and the 3D view.

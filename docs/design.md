@@ -829,6 +829,13 @@ a bare number: a radius, or a length along the last direction).
 - Drawing import: `POST /api/browse {path}` (a folder's subfolders and DXF / DWG files; places: the project folder,
   the workspaces, home) and `POST /api/import_drawing {path, copy}` (inside the project: used where it is; from
   elsewhere: copied into drawings/, a different file of the same name gets _1 ...).
+- Upload: `POST /api/upload_drawing?name=FILE` with the file's bytes (the panel's file picker): saved in drawings/
+  (the same bytes again: the same file; different ones: _1 ...), added as a layout.
+- Copy and paste: Ctrl+C keeps the selected element's id in the panel; Ctrl+V or Duplicate… starts the `paste` tool
+  (target: the element): a click previews the copy (`_element_outline`: a generator's footprint, a prop's size, the
+  box around a robot's links; at the click, turned), R adds a quarter turn, Create runs `paste` (a duplicate then
+  its pose: one undo step), the tool stays for more copies. Delete (key or Remove) and removing a sketch, a drawing
+  or a sketch line ask first in a dialog (Enter: yes, Esc: no).
 - Undo / redo: the Designer's buttons and Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, in the panel or with the 3D view focused (a
   waiting preview is dropped first: it is not an edit).
 - Snap marks are drawn in their own frame at the target (`position=`), under a name of their own: a node re-added
