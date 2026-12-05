@@ -833,7 +833,7 @@ class StudioApp:
         segs = [list(items[sel["index"]])] if sel["kind"] == "line" else flatten([items[sel["index"]]])
         pts = np.array([[[x0, y0, 0.03], [x1, y1, 0.03]] for x0, y0, x1, y1 in segs], np.float32)
         self.server.scene.add_line_segments("/tool/selected", points=pts, colors=(249, 115, 22), thickness=6.0,
-                                            thickness_units="screen")
+                                            thickness_units="screen", position=(0.0, 0.0, 0.0))
 
     def _sketch_update(self, lines=None, arcs=None) -> None:
         sk = self._sketch()
@@ -1176,7 +1176,7 @@ class StudioApp:
         """The hover marker (blue: snapped to the drawing, orange: tracking, grey: grid), the guide lines, and a preview
         of what the next click makes from the points so far."""
         sc = self.server.scene
-        for name in ("/tool/hover", "/tool/track", "/tool/preview"):
+        for name in ("/tool/hover_mark", "/tool/hover_dot", "/tool/track", "/tool/preview"):
             try:
                 sc.remove_by_name(name)
             except Exception:
@@ -1187,18 +1187,21 @@ class StudioApp:
         x, y = hit["point"]
         snap = hit["snap"]
         color = (120, 120, 130) if snap in ("grid", "free") else (234, 88, 12) if hit.get("track") else (37, 99, 235)
-        glyph = _snap_glyph(snap, x, y, 0.75 * float(hit.get("radius", 0.05)))
+        # the mark in its own frame at the target, the dot a node of another name: a node re-added under the same
+        # name kept the old one's place, so a square after a dot was drawn where the dot had been
+        glyph = _snap_glyph(snap, 0.0, 0.0, 0.75 * float(hit.get("radius", 0.05)))
         if glyph is not None:  # CAD's marks: what it caught, around the target point, in green
-            sc.add_line_segments("/tool/hover", points=glyph, colors=(22, 163, 74), thickness=3.0, thickness_units="screen")
+            sc.add_line_segments("/tool/hover_mark", points=glyph, colors=(22, 163, 74), thickness=3.0,
+                                 thickness_units="screen", position=(x, y, 0.0))
         else:
-            sc.add_icosphere("/tool/hover", radius=0.035, color=color, position=(x, y, 0.025))
+            sc.add_icosphere("/tool/hover_dot", radius=0.035, color=color, position=(x, y, 0.025))
         if hit.get("track"):
             pts = np.array([[[*a, 0.022], [*b, 0.022]] for a, b in hit["track"]], np.float32)
-            sc.add_line_segments("/tool/track", points=pts, colors=(234, 88, 12), thickness=1.5, thickness_units="screen")
+            sc.add_line_segments("/tool/track", points=pts, colors=(234, 88, 12), thickness=1.5, thickness_units="screen", position=(0.0, 0.0, 0.0))
         segs = self._preview_segments(np.array([x, y]))
         if segs:
             pts = np.array([[[x0, y0, 0.02], [x1, y1, 0.02]] for x0, y0, x1, y1 in segs], np.float32)
-            sc.add_line_segments("/tool/preview", points=pts, colors=(37, 99, 235), thickness=2.0, thickness_units="screen")
+            sc.add_line_segments("/tool/preview", points=pts, colors=(37, 99, 235), thickness=2.0, thickness_units="screen", position=(0.0, 0.0, 0.0))
 
     def _preview_segments(self, q) -> list:
         from studio.cad.sketch import flatten
@@ -1289,6 +1292,16 @@ class StudioApp:
         pts = tool["points"]
         pts.append(hit["point"])
         mode, kind = tool["mode"], tool["kind"]
+        if mode in ("place", "conveyor", "curve", "polygon") and tool.get("pending"):  # one thing at a time
+            pts.pop()
+            tool["note"] = "a preview is waiting: Create it (Enter) or drop it (Esc) first"
+            self.emit("toast", kind="info", text=tool["note"])
+            self._draw_tool()
+            self.emit("tool", tool=tool)
+            return
+        capture = mode in ("place", "conveyor", "curve")  # what the clicks make is a preview until Create
+        if capture:
+            self._capture = []
         try:
             if mode == "point":
                 tool["points"] = [hit["point"]]
@@ -1395,9 +1408,15 @@ class StudioApp:
                     pts.pop()
                     self.finish_tool()
                     return
+            if capture and self._capture:
+                tool["pending"] = {"adds": self._capture, "src": [], "hit": hit, "clicks": True}
+                tool["note"] = self._pending_note(self._capture)
         except Exception as e:  # a bad placement must not end the tool
             self.emit("toast", kind="error", text=str(e))
             tool["points"] = []
+        finally:
+            if capture:
+                self._capture = None
         tool["message"] = self._tool_hint(mode, kind, len(tool["points"]))
         self._draw_tool()
         self.emit("tool", tool=tool)
@@ -1453,6 +1472,10 @@ class StudioApp:
             return
         if tool.get("pending"):  # Enter on a preview: create it
             self._confirm()
+            tool["message"] = self._tool_hint(tool["mode"], tool["kind"], len(tool["points"]))
+            self._draw_tool()
+            self.emit("tool", tool=tool)
+            return
         if close and tool["mode"] == "line" and tool.get("chain") and tool["points"]:
             (x0, y0), (x1, y1) = tool["points"][-1], tool["chain"]
             if np.hypot(x1 - x0, y1 - y0) > 1e-4:
@@ -1468,11 +1491,18 @@ class StudioApp:
                 c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
                 loc = (pts - pts[0]) @ np.array([[c, -s_], [s_, c]])  # the frame at the first corner, x along edge 0
                 outline = " ".join(f"{u:.4f},{v:.4f}" for u, v in loc)
-                try:
+                self._capture = []
+                try:  # a preview: Create adds it
                     self._add(tool["kind"], pts[0], yaw, {"outline": outline, "travel_deg": float(tool["yaw"])},
                               near=pts)
+                    if self._capture:
+                        src = [[*pts[i], *pts[(i + 1) % len(pts)]] for i in range(len(pts))]
+                        tool["pending"] = {"adds": self._capture, "src": src, "hit": None, "clicks": True}
+                        tool["note"] = self._pending_note(self._capture)
                 except Exception as ex:
                     self.emit("toast", kind="error", text=str(ex))
+                finally:
+                    self._capture = None
         tool["points"] = []
         tool["message"] = self._tool_hint(tool["mode"], tool["kind"], 0)
         self._draw_tool()
@@ -1519,7 +1549,8 @@ class StudioApp:
         k, prm = a["kind"].replace("_", " "), a["params"]
         size = (f"{prm['length']:.2f} m" if "length" in prm else
                 f"r {prm['radius']:.2f} m, {abs(prm['end_deg'] - prm['start_deg']):.0f}°" if "radius" in prm else
-                f"{len(prm.get('outline', '').split())} corners")
+                f"{len(prm['outline'].split())} corners" if prm.get("outline") else
+                f"at {a['xy'][0]:.2f}, {a['xy'][1]:.2f} m, facing {a['yaw']:.0f}°")
         text = f"{k}, {size}"
         return text if short else f"preview: {text} · Enter or click it again: create · R: the other way · Esc: cancel"
 
@@ -1529,13 +1560,34 @@ class StudioApp:
             return
         self.tool["reverse"] = bool(reverse)
         pend = self.tool.get("pending")
-        if pend:
+        if pend and pend.get("clicks"):  # made by clicks: the same thing turned round
+            pend["adds"] = [self._reversed(a) for a in pend["adds"]]
+            self.tool["note"] = self._pending_note(pend["adds"])
+        elif pend:
             adds, src = self._prepare(pend["hit"])
             self.tool["pending"] = {"adds": adds, "src": src, "hit": pend["hit"]} if adds else None
             if adds:
                 self.tool["note"] = self._pending_note(adds)
         self._draw_tool()
         self.emit("tool", tool=self.tool)
+
+    @staticmethod
+    def _reversed(a: dict) -> dict:
+        """What an add makes, carrying the other way: a straight one from its far end, a curve from its end angle to its
+        start, a polygon belt's travel turned half round, anything else turned half round."""
+        a = {**a, "params": dict(a["params"])}
+        prm, yaw = a["params"], a["yaw"]
+        if "length" in prm and a["kind"] in ("belt", "roller", "diverter", "wheel_sorter", "elevator", "ramp", "wall"):
+            L = float(prm["length"])
+            a["xy"] = [a["xy"][0] + L * np.cos(np.radians(yaw)), a["xy"][1] + L * np.sin(np.radians(yaw))]
+            a["yaw"] = (yaw + 180 + 180) % 360 - 180
+        elif "start_deg" in prm and "end_deg" in prm:
+            prm["start_deg"], prm["end_deg"] = prm["end_deg"], prm["start_deg"]
+        elif a["kind"] == "polygon_belt":
+            prm["travel_deg"] = (float(prm.get("travel_deg", 0.0)) + 180 + 180) % 360 - 180
+        else:
+            a["yaw"] = (yaw + 180 + 180) % 360 - 180
+        return a
 
     def _along_arc(self, kind: str, hit: dict) -> None:
         """A curved conveyor on the sketch arc clicked: its centre, radius, start and end (counter-clockwise as drawn;
@@ -1654,7 +1706,7 @@ class StudioApp:
         from studio.workers.shapes import footprint
 
         sc = self.server.scene
-        for name in ("/tool/pend_src", "/tool/pend_shape", "/tool/pend_arrow"):
+        for name in ("/tool/pend_src", "/tool/pend_shape", "/tool/pend_arrow", "/tool/pend_fill"):
             try:
                 sc.remove_by_name(name)
             except Exception:
@@ -1665,32 +1717,67 @@ class StudioApp:
         z = 0.05
         if pend["src"]:
             pts = np.array([[[x0, y0, z], [x1, y1, z]] for x0, y0, x1, y1 in pend["src"]], np.float32)
-            sc.add_line_segments("/tool/pend_src", points=pts, colors=(249, 115, 22), thickness=6.0, thickness_units="screen")
+            sc.add_line_segments("/tool/pend_src", points=pts, colors=(249, 115, 22), thickness=6.0, thickness_units="screen", position=(0.0, 0.0, 0.0))
         segs, arrow = [], []
         for a in pend["adds"]:
             el = {"type": "generator", "kind": a["kind"], "params": a["params"],
                   "pose": {"pos": [*a["xy"], 0.0], "rpy_deg": [0.0, 0.0, a["yaw"]]}}
-            polys = footprint(el)
+            polys = footprint(el) or self._outline_of(el)
             for q in polys:
                 segs += [[*q[i], *q[(i + 1) % len(q)]] for i in range(len(q))]
             arrow += self._travel_arrow(el, polys)
+        fill_v, fill_f = [], []
+        for a in pend["adds"]:  # a translucent fill: easy to see what Create will add
+            el = {"type": "generator", "kind": a["kind"], "params": a["params"],
+                  "pose": {"pos": [*a["xy"], 0.0], "rpy_deg": [0.0, 0.0, a["yaw"]]}}
+            for q in (footprint(el) or self._outline_of(el)):
+                q = np.asarray(q, float)
+                base = len(fill_v)
+                fill_v += [[x, y, z - 0.005] for x, y in q]
+                fill_f += [[base, base + i, base + i + 1] for i in range(1, len(q) - 1)]
+        if fill_f:
+            sc.add_mesh_simple("/tool/pend_fill", np.asarray(fill_v, np.float32), np.asarray(fill_f, np.int32),
+                               color=(74, 222, 128), opacity=0.6, side="double", cast_shadow=False, receive_shadow=False)
         if segs:
             pts = np.array([[[x0, y0, z], [x1, y1, z]] for x0, y0, x1, y1 in segs], np.float32)
-            sc.add_line_segments("/tool/pend_shape", points=pts, colors=(22, 163, 74), thickness=2.5, thickness_units="screen")
+            sc.add_line_segments("/tool/pend_shape", points=pts, colors=(22, 163, 74), thickness=2.5, thickness_units="screen", position=(0.0, 0.0, 0.0))
         if arrow:
             pts = np.array([[[x0, y0, z + 0.01], [x1, y1, z + 0.01]] for x0, y0, x1, y1 in arrow], np.float32)
-            sc.add_line_segments("/tool/pend_arrow", points=pts, colors=(22, 163, 74), thickness=4.0, thickness_units="screen")
+            sc.add_line_segments("/tool/pend_arrow", points=pts, colors=(22, 163, 74), thickness=4.0, thickness_units="screen", position=(0.0, 0.0, 0.0))
+
+    @staticmethod
+    def _outline_of(el: dict) -> list:
+        """A preview outline for what has no conveyor footprint: its length x width (a sensor: its span across), else
+        a half-metre square; turned and placed as it will be."""
+        from studio.workers.shapes import GENERATOR_DEFAULTS
+
+        p = {**GENERATOR_DEFAULTS.get(el["kind"], {}), **el["params"]}
+        x, y = el["pose"]["pos"][:2]
+        yaw = np.radians(el["pose"]["rpy_deg"][2])
+        R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
+        if "length" in p and "width" in p:
+            L, W = float(p["length"]), float(p["width"])
+            x0 = -float(p.get("slide") or 0.0) if el["kind"] == "chute" else 0.0
+            box = [[x0, -W / 2], [L, -W / 2], [L, W / 2], [x0, W / 2]]
+        elif "span" in p:
+            S = float(p["span"])
+            box = [[-0.05, -S / 2], [0.05, -S / 2], [0.05, S / 2], [-0.05, S / 2]]
+        else:
+            box = [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]]
+        return [np.asarray(box, float) @ R.T + [x, y]]
 
     @staticmethod
     def _travel_arrow(el: dict, polys) -> list:
         """Line pieces of an arrow showing which way a conveyor carries."""
         from studio.workers.shapes import GENERATOR_DEFAULTS, arc_sweep, parse_outline
 
-        p = {**GENERATOR_DEFAULTS[el["kind"]], **el["params"]}
+        p = {**GENERATOR_DEFAULTS.get(el["kind"], {}), **el["params"]}
         x, y = el["pose"]["pos"][:2]
         yaw = np.radians(el["pose"]["rpy_deg"][2])
         R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
-        if el["kind"] in ("curved_belt", "curved_roller"):
+        if "length" not in p and el["kind"] not in ("curved_belt", "curved_roller", "polygon_belt"):  # its facing
+            line = [np.array([x, y]), R @ [0.45, 0.0] + [x, y]]
+        elif el["kind"] in ("curved_belt", "curved_roller"):
             rc = max(p["radius"], p["width"] / 2 + 0.05)
             a0, sweep, _ = arc_sweep(p)
             ts = np.linspace(a0, a0 + sweep, 24)
@@ -1729,7 +1816,7 @@ class StudioApp:
         if len(tool["points"]) > 1:
             pts = np.array([[[*tool["points"][i], 0.02], [*tool["points"][i + 1], 0.02]]
                             for i in range(len(tool["points"]) - 1)], np.float32)
-            sc.add_line_segments("/tool/rubber", points=pts, colors=(37, 99, 235), thickness=3.0, thickness_units="screen")
+            sc.add_line_segments("/tool/rubber", points=pts, colors=(37, 99, 235), thickness=3.0, thickness_units="screen", position=(0.0, 0.0, 0.0))
 
     def _focus_points(self):
         """What Focus frames: the selected sketch line or arc, else the selected element, else the active sketch."""
@@ -1827,7 +1914,7 @@ class StudioApp:
             pts = np.asarray(beams, np.float32)
             colors = np.array([[(230, 40, 40) if b else (40, 200, 90)] * 2 for b in state], np.uint8)
             self.server.scene.add_line_segments(f"/flow/{sid}", points=pts, colors=colors, thickness=3.0,
-                                                thickness_units="screen")
+                                                thickness_units="screen", position=(0.0, 0.0, 0.0))
 
     def _flow_update(self, flow: dict | None, emit: bool = True) -> None:
         if flow is None:

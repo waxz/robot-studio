@@ -57,6 +57,11 @@ def test_click_tools(tmp_path):
         app.start_tool("conveyor", "belt")
         click(1.52, 3.49)
         click(9.0, 3.51)
+        n = len(app.project.elements)
+        assert app.tool["pending"]["adds"][0]["kind"] == "belt" and len(app.project.elements) == n  # a preview
+        click(11.0, 3.5)  # ignored while the preview waits
+        assert app.tool["points"] == [pytest.approx([9.0, 3.5])] and len(app.project.elements) == n
+        app.finish_tool()  # Create (Enter)
         e = last()
         assert e.kind == "belt" and e.pose.pos[:2] == pytest.approx((1.5, 3.5)) and e.params["length"] == pytest.approx(7.5)
         assert app.tool["points"] == [pytest.approx([9.0, 3.5])]  # the next starts at its end
@@ -66,10 +71,15 @@ def test_click_tools(tmp_path):
         assert last().kind == "roller" and last().params["length"] == pytest.approx(20.5)
         app.start_tool("place", "ir_sensor")
         click(4.0, 3.5)
+        app.finish_tool()
         assert last().kind == "ir_sensor" and last().params["beam_height"] == pytest.approx(0.85)
         app.start_tool("curve", "curved_belt")
         for x, y in ((12, 6), (12, 5), (13, 6)):
             click(x, y)
+        app.set_reverse(True)  # R: the curve the other way round
+        assert app.tool["pending"]["adds"][0]["params"]["start_deg"] == 0.0
+        app.set_reverse(False)
+        app.finish_tool()
         assert last().params == {"radius": 1.0, "start_deg": -90.0, "end_deg": 0.0}
         app.start_tool("sketch")
         for x, y in ((2, 6), (4, 6), (4, 8)):
@@ -119,7 +129,9 @@ def test_polygon_tool_and_builtin_collision(tmp_path):
         app.start_tool("polygon", "polygon_belt")
         for x, y in ((1, 1), (2, 2), (1, 3)):
             click(x, y)
-        click(1.01, 1.01)  # the first corner again: closed
+        click(1.01, 1.01)  # the first corner again: closed, a preview
+        assert app.tool["pending"]["src"] and app.project.elements[-1].type == "ground"
+        app.finish_tool()
         e = app.project.elements[-1]
         assert e.kind == "polygon_belt" and e.pose.pos[:2] == pytest.approx((1.0, 1.0))
         assert e.pose.rpy_deg[2] == pytest.approx(45.0)  # the first edge carries
@@ -346,12 +358,15 @@ def test_tracking_pick_move_height_and_relations(tmp_path):
         app.start_tool("conveyor", "roller")
         app.tool_input("0.5,0")
         app.tool_input("0.5,-3")
+        app.finish_tool()
         assert app.project.elements[-1].params["height"] == pytest.approx(0.9)
         app.tool_input("3,-3")  # chained on: level with the one before
+        app.finish_tool()
         assert app.project.elements[-1].params["height"] == pytest.approx(0.9)
         app.start_tool("conveyor", "belt")
         app.tool_input("5,5")
         app.tool_input("7,5")
+        app.finish_tool()
         assert "height" not in app.project.elements[-1].params
         with pytest.raises(ValueError):
             app.start_tool("move", target={"element": "nope"})

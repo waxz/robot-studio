@@ -811,6 +811,17 @@ a bare number: a radius, or a length along the last direction).
 - Hover camera: the panel sends its canvas size; the server takes the client whose camera reports that image size
   (CSS or device pixels), the latest moved among equals. Before, with a second browser open (a preview pane), the
   ray came from the other camera: the mark landed 0.65 m off. A curve's centre snaps as a centre (circle), not an end.
+- Every placement is a preview first, by clicks too (`place`, `conveyor`, `curve`, a closed `polygon`): `_add` is
+  captured into `tool.pending` (filled translucent green, outlined, with a travel arrow; a one-click item: its
+  length x width or span, facing), the Place card's banner shows it with Create, Reverse, Cancel, and further clicks
+  are ignored until it is created (Enter) or dropped (Esc). Reverse on a click-made one: a straight conveyor from its
+  far end, a curve's start and end swapped, a polygon belt's travel or anything else turned half round. The banner
+  also says what is being placed and the next click (step n of m).
+- Undo / redo: the Designer's buttons and Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, in the panel or with the 3D view focused (a
+  waiting preview is dropped first: it is not an edit).
+- Snap marks are drawn in their own frame at the target (`position=`), under a name of their own: a node re-added
+  under a name another kind of node had (the dot) kept that node's place, so the square was drawn where the last dot
+  had been.
 - From the sketch (`along`, `shape`): the click builds a preview (`_prepare`: the tool's own code run with `_add`
   captured, plus the sketch lines followed), drawn as the source lines (orange), the footprint (green) and a travel
   arrow; the same click again (the same adds) or `{finish}` adds it (`_confirm`), `{reverse}` re-prepares it turned,

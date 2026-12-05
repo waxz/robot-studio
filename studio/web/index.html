@@ -155,12 +155,14 @@
         </div>
         <div class="tool-row">
           <button class="btn small" id="lay-undo" title="undo the last edit (Ctrl+Z)">↶ Undo</button>
+          <button class="btn small" id="lay-redo" title="redo (Ctrl+Shift+Z or Ctrl+Y)">↷ Redo</button>
           <button class="btn small" id="lay-clear" title="remove the whole sketch">Clear sketch</button>
           <span id="lay-sketch-info" class="hint"></span>
         </div>
       </div>
       <div class="card hidden" id="lay-place">
         <div class="card-title">Place <span class="hint">a conveyor from its start click to its end click; a curve from centre, start, end; a polygon belt from its corners; the rest where you click</span></div>
+        <div id="place-callout" class="callout"></div>
         <div id="lay-place-grid" class="add-grid"></div>
         <div class="tool-row">
           <span class="hint">from</span>
@@ -179,6 +181,9 @@
           <button id="tool-finish" class="btn small" title="end the line chain / close the polygon (Enter)">✓ Finish</button>
           <button id="tool-close" class="btn small" title="a line back to where the chain started: a closed shape (C)">⟲ Close</button>
           <button id="tool-stop" class="btn small" title="stop the tool (Esc: cancel the piece in progress; again: leave Sketch or Place)">■ Stop</button>
+          <span class="sep">|</span>
+          <button id="tool-undo" class="btn small" title="undo the last edit (Ctrl+Z, in the panel or the 3D view)">↶</button>
+          <button id="tool-redo" class="btn small" title="redo (Ctrl+Shift+Z or Ctrl+Y)">↷</button>
         </div>
         <div id="tool-pending" class="pending-bar hidden"></div>
         <div id="tool-status" class="hint" style="margin-top:4px"></div>

@@ -372,3 +372,10 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .log-line.warn { background: #fffbeb; } .log-line.warn .log-l { color: var(--warn); }
 .log-line.error { background: #fef2f2; } .log-line.error .log-l, .log-line.error .log-x { color: var(--err); }
 .ctrl-doc p { margin: 0 0 6px; } .ctrl-doc p:last-child { margin: 0; }
+.callout { margin: 2px 0 8px; padding: 8px 10px; border-radius: 6px; font-size: 13px; border: 1px solid var(--line); background: #f8fafc; }
+.callout.active { border-color: #93c5fd; background: #eff6ff; }
+.callout.active b { color: #1d4ed8; }
+.callout.pending { border-color: #86efac; background: #f0fdf4; }
+.callout.pending b { color: #15803d; }
+.callout .step { font-weight: 600; }
+.callout-actions { display: flex; gap: 6px; margin-top: 6px; }

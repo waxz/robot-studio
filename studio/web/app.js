@@ -1318,8 +1318,24 @@ function applyLock() {
       if (st() && st().tool) fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"clear": true}' });
     });
     w.addEventListener("keydown", toolKeys, true);   // after a click in the 3D view the keys go there
+    w.addEventListener("keydown", editKeys, true);
   }
   $("#lay-lock").checked = !!S.viewLock;
+}
+// undo / redo (the project's edit stack: sketch lines, placed equipment, moves) and save, from the panel or the 3D view
+async function undoRedo(redo) {
+  const p = st() && st().project;
+  if (!p || !(redo ? p.redo : p.undo)) { toast("info", redo ? "Nothing to redo" : "Nothing to undo"); return; }
+  if (st().tool && st().tool.pending) await api("/api/tool", { cancel: true });   // a preview is not an edit: drop it first
+  await api(redo ? "/api/redo" : "/api/undo", {});
+}
+function editKeys(e) {
+  const tag = (e.target && e.target.tagName) || "";
+  if (!(e.ctrlKey || e.metaKey) || ["INPUT", "SELECT", "TEXTAREA"].includes(tag) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === "z") { e.preventDefault(); e.stopPropagation(); undoRedo(e.shiftKey); }
+  else if (k === "y") { e.preventDefault(); e.stopPropagation(); undoRedo(true); }
+  else if (k === "s") { e.preventDefault(); $("#btn-save").click(); }
 }
 // keys while sketching or placing (the panel or the 3D view focused): Esc drops the piece in progress, a second Esc
 // leaves Sketch or Place (or stops a one-off tool); Enter finishes (ends a line chain, closes a polygon belt); C closes
@@ -1397,7 +1413,7 @@ function renderLayoutTab() {
   $$("#place-from button").forEach((b) => b.classList.toggle("active", b.dataset.f === S.placeFrom));
   $("#lay-place .card-title .hint").textContent = S.placeFrom === "sketch"
     ? "click a line, an arc or an edge of a closed shape in the sketch: a preview shows the conveyor (green, with its direction); Create or Enter adds it"
-    : "a conveyor: its start, then its end · a curve: centre, start, end · a polygon belt: its corners · the rest: one click";
+    : "a conveyor: its start, then its end · a curve: centre, start, end · a polygon belt: its corners · the rest: one click · each shows a preview first: Create (Enter) adds it";
   renderSketchManager();
   $("#lay-place").classList.toggle("hidden", m !== "place");
   $("#lay-snap").classList.toggle("hidden", m === "view" && !t);
@@ -1469,9 +1485,37 @@ function renderSketchManager() {
     items.length > 300 ? h("div", { class: "hint" }, `first 300 of ${items.length}`) : null);
 }
 
+const PLACE_STEPS = { conveyor: ["its start", "its end"], curve: ["the centre of the circle", "where it starts (the radius)", "where it ends"],
+  polygon: ["its first corner", "the next corner", "the next corner (C or Enter closes it)"], place: ["where it goes"],
+  along: ["a line or arc of the sketch"], shape: ["an edge of a closed shape in the sketch"] };
+function renderPlaceCallout() {   // what is being placed, how, and the next click: big, so it is hard to miss
+  const box = $("#place-callout"), t = st() && st().tool;
+  if (!box) return;
+  const kind = t && t.kind;
+  if (!t || !kind) { box.className = "callout idle"; box.replaceChildren(h("b", {}, "Pick what to place"), h("span", {}, " · then click in the 3D view: you see a preview before anything is added")); return; }
+  const label = (ADD.find((a) => a[0] === kind) || [0, "", kind])[2].replace("…", "");
+  const steps = PLACE_STEPS[t.mode] || ["where it goes"];
+  const n = (t.points || []).length;
+  if (t.pending) {
+    box.className = "callout pending";
+    box.replaceChildren(h("div", {}, h("b", {}, `${label}: preview`), h("span", {}, ` · ${(t.note || "").replace(/^preview: /, "").split(" · ")[0]} · nothing added yet`)),
+      h("div", { class: "callout-actions" },
+        h("button", { class: "btn small primary", title: "add it (Enter)", onclick: () => toolApi({ finish: true }) }, "✓ Create"),
+        h("button", { class: "btn small", title: "the other way (R)", onclick: () => toolApi({ reverse: !t.reverse }) }, "⇄ Reverse"),
+        h("button", { class: "btn small ghost", title: "drop it (Esc)", onclick: () => api("/api/tool", { cancel: true }).then((r) => { if (r.ok) { st().tool = r.tool; renderToolStatus(); } }) }, "✕ Cancel")));
+    return;
+  }
+  box.className = "callout active";
+  const from = t.mode === "along" || t.mode === "shape" ? "from the sketch" : "by clicks";
+  box.replaceChildren(h("b", {}, `${label} ${from}`), h("span", { class: "step" }, steps.length > 1 && !["along", "shape", "place"].includes(t.mode)
+    ? ` · step ${Math.min(n + 1, steps.length)} of ${steps.length}: click ${steps[Math.min(n, steps.length - 1)]}` : ` · click ${steps[0]}`));
+}
 function renderToolStatus() {
   const t = st() && st().tool, box = $("#tool-status");
   if (!box) return;
+  renderPlaceCallout();
+  const p = st().project || {};
+  for (const [id, n] of [["#tool-undo", p.undo], ["#lay-undo", p.undo], ["#tool-redo", p.redo], ["#lay-redo", p.redo]]) { const b = $(id); if (b) b.disabled = !n; }
   $("#tool-stop").disabled = !t;
   $("#tool-finish").classList.toggle("hidden", !(t && (t.mode === "polygon" || t.mode === "line")));
   $("#tool-close").classList.toggle("hidden", !(t && t.mode === "line"));
@@ -2266,7 +2310,7 @@ function wire() {
   $$("#lay-mode button").forEach((b) => b.addEventListener("click", () => setLayoutMode(b.dataset.m)));
   $$("#lay-views button").forEach((b) => b.addEventListener("click", () => api("/api/view", { view: b.dataset.v })));
   $$("#lay-sketch-tools button").forEach((b) => b.addEventListener("click", () => sketchTool(b.dataset.t)));
-  $("#lay-undo").addEventListener("click", () => api("/api/undo", {}));
+  $("#lay-undo").addEventListener("click", () => undoRedo(false));
   $("#lay-clear").addEventListener("click", () => { const sk = doc().elements.find((e) => e.type === "layout" && !e.file); if (sk) edit({ action: "remove", id: sk.id }); });
   $("#tool-stop").addEventListener("click", stopTool);
   $("#tool-finish").addEventListener("click", () => toolApi({ finish: true }));
@@ -2279,13 +2323,10 @@ function wire() {
   $("#tool-close").addEventListener("click", () => toolApi({ finish: true, close: true }));
   $("#layout-cancel").addEventListener("click", () => $("#add-layout-row").classList.add("hidden"));
   $("#layout-file").addEventListener("keydown", (ev) => { if (ev.key === "Enter") addLayout(); });
-  document.addEventListener("keydown", (e) => {
-    if (!(e.ctrlKey || e.metaKey) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-    const k = e.key.toLowerCase();
-    if (k === "z") { e.preventDefault(); api(e.shiftKey ? "/api/redo" : "/api/undo", {}); }
-    else if (k === "y") { e.preventDefault(); api("/api/redo", {}); }
-    else if (k === "s") { e.preventDefault(); $("#btn-save").click(); }
-  });
+  document.addEventListener("keydown", editKeys);
+  $("#lay-redo").addEventListener("click", () => undoRedo(true));
+  $("#tool-undo").addEventListener("click", () => undoRedo(false));
+  $("#tool-redo").addEventListener("click", () => undoRedo(true));
   // splitter
   const sp = $("#splitter"), panel = $("#panel"), frame = $("#viser");
   sp.addEventListener("pointerdown", (e) => {

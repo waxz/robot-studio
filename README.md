@@ -118,6 +118,9 @@ button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks
   arc), erase. Sketches are kept in the project (several; the tools draw into the active one), can become walls, and
   their lines and arcs are listed to select (in the list or with Select in the 3D view), edit by their numbers, or
   delete. DXF floor plans are imported here too.
+- Nothing is added at the click: every placement shows a preview first (filled green, with its direction), and
+  Create or Enter adds it, Reverse (R) turns it round, Esc drops it; the Place card says what is being placed and
+  which click comes next. Undo and redo (Ctrl+Z, Ctrl+Shift+Z) work from the panel and the 3D view.
 - Place, by clicks: a conveyor from its start click to its end click (the next one starts where it ended), a polygon
   belt from its corners, a curve from its centre, start and end, the rest where you click (a sensor or source on a
   conveyor turns with it and takes its height). Or from the sketch: a straight conveyor along a line, a curved belt or
