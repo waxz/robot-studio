@@ -17,8 +17,15 @@ moving `group`, drawn-only). This module runs inside the MuJoCo worker, between 
   sources    a pool of parcels (MuJoCo cannot add bodies while running), each a box of a random size and mass within
              the source's ranges, parked under the floor (no contacts, no gravity) until spawned into the source's
              area, every interval +- jitter, while that area is clear
+  pallets    a loaded pallet is a source too: its boxes stacked in layers (held still: no contacts, no gravity) until
+             a robot's gripper takes one; an empty pallet is replaced after `refill` seconds
+  robots     a robot with `control: external` is moved by a robot program, a separate process (ExternalArm below,
+             studio/robot_link.py): the simulator executes its joint commands and its suction gripper and reports
+             its state; the IK and the motion planning are the program's. Its tasks come from an external
+             controller (a PLC program, studio/external_controller.py), not from here
   chutes     a parcel landing in the bin is counted; mode "delete" returns it to the pool, "keep" leaves it and the
-             chute is full at its capacity until emptied
+             chute is full at its capacity until emptied; "keep" with `stack: pallet` stacks each one on a pallet in
+             the bin (rows, then layers; no robot), full when the stack is
   sensors    rays that see only parcels (geom group 3): an IR photo-eye one beam, a laser banner a curtain of beams;
              blocked state and rising edges
 
@@ -33,11 +40,12 @@ import numpy as np
 
 import mujoco
 
-from studio.workers.shapes import (GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, pusher_geometry,
-                                   rpy_quat, sensor_beams)
+from studio.workers.shapes import (GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, chute_stacks, pallet_grid,
+                                   pusher_geometry, rpy_quat, sensor_beams)
 
 CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
-FLOW_KINDS = CONVEYORS | {"source", "chute", "ir_sensor", "laser_banner"}
+FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner"}
+POOLED = ("source", "pallet")  # the kinds that have parcels of their own
 PARCEL_GROUP = 3
 PARK_Z = -50.0
 TAU = 0.03            # s, friction traction: how quickly it brings a parcel to the surface velocity (then capped)
@@ -52,8 +60,13 @@ def params(el: dict) -> dict:
 
 
 def pool_specs(el: dict) -> list[dict]:
-    """The parcels a source can have out at once: random sizes (full extents) and masses within its ranges, seeded."""
+    """The parcels a source can have out at once: random sizes (full extents) and masses within its ranges, seeded.
+    A pallet's: a full pallet's boxes and `spare` more (out on the line while the next pallet is loaded), one size."""
     p = params(el)
+    if el["kind"] == "pallet":
+        n = len(pallet_grid(p)) + max(0, int(p["spare"]))
+        return [{"size": [float(p["box_length"]), float(p["box_width"]), float(p["box_height"])], "mass": float(p["mass"]),
+                 "rgba": [*CARDBOARD[k % len(CARDBOARD)], 1.0]} for k in range(n)]
     rng = np.random.default_rng(int(p["seed"]))
     out = []
     for k in range(max(1, int(p["pool"]))):
@@ -126,6 +139,7 @@ class Unit:
             self.rc = max(p["radius"], p["width"] / 2 + 0.05)
         # sources, chutes, sensors
         self.slots: list[dict] = []
+        self.error: str | None = None  # what is wrong with it (a pallet's robot that is not there): shown, kept
         self.inside: set[int] = set()
         self.reset()
 
@@ -147,6 +161,12 @@ class Unit:
         self.notes: dict = {}                     # what the controller shows in this element's live block
         self.measure: dict | None = None          # a top-down banner's last parcel
         self.passing: dict | None = None          # ... and the one under it now
+        self.stack: list[int] = []                # a pallet, a stacking chute: the parcels on its pallet (bottom first)
+        self.glides: list[dict] = []              # a stacking chute: parcels on their way to their place in the stack
+        self.cursor = {"x": 0.0, "y": 0.0, "row": 0.0, "z": 0.0, "layer": 0.0}  # ... where the next one goes
+        self.stack_full = False
+        self.picked = self.pallets = 0            # a pallet: boxes taken off, pallets loaded
+        self.refill_at: float | None = None
 
     # ---- frames ------------------------------------------------------------------------------------------------
     def local(self, x: np.ndarray) -> np.ndarray:
@@ -236,9 +256,16 @@ class Unit:
         if self.kind == "source":
             out.update(on=self.on, spawned=self.spawned, active=sum(s["active"] for s in self.slots),
                        pool=len(self.slots), blocked=self.blocked)
+        if self.kind == "pallet":
+            out.update(on=self.on, on_pallet=len(self.stack), picked=self.picked, pallets=self.pallets,
+                       active=sum(s["active"] for s in self.slots), pool=len(self.slots),
+                       refill_in=None if self.refill_at is None else max(0.0, round(self.refill_at - getattr(self, "now", 0.0), 1)),
+                       error=self.error)
         if self.kind == "chute":
             out.update(count=self.count, inside=len(self.inside), full=self.full, mode=self.p["mode"],
                        capacity=int(self.p["capacity"]), stats=self.stats())
+            if chute_stacks(self.p):
+                out.update(stacked=len(self.stack), stack_full=self.stack_full)
         if self.kind in ("ir_sensor", "laser_banner"):
             out.update(blocked=any(self.beam_state), beams=list(self.beam_state), edges=self.edges)
         if self.kind == "laser_banner" and self.p["mount"] == "top":
@@ -263,6 +290,7 @@ class ControllerIO:
     def __init__(self, flow: "Flow"):
         self._f = flow
         self.memory: dict = {}
+        self.params: dict = {}  # the running controller's params (the project's entry for it)
         self.lines: list[str] = []
         self.nlines = 0  # lines logged ever (the list keeps the last 50)
         self._sink: dict | None = None  # the controller running now: its own log
@@ -301,6 +329,51 @@ class ControllerIO:
     def parcels_on(self, eid: str) -> list[list[float]]:
         u = self._unit(eid)
         return [u.local(self._f.d.xipos[self._f.parcels[k]["body"]]).tolist() for k in sorted(u.touch)]
+
+    def robots(self) -> list[str]:
+        """The ids of the robots moved by robot programs (control: external)."""
+        return list(self._f.arms)
+
+    def robot(self, rid: str) -> "RobotIO":
+        """A robot moved by a robot program (`control: external`): its joints, tool and gripper (the simulator's),
+        and its program (connected, status, request a pick or a place)."""
+        arm = self._f.arms.get(rid)
+        if arm is None:
+            raise KeyError(f"no robot '{rid}' with control: external")
+        return arm.io
+
+    def pallet(self, eid: str) -> list[dict]:
+        """The boxes on a pallet (or a stacking chute's), the one to take first first (the top layer, last stacked):
+        [{"id", "pos": centre, "top": top centre, "yaw_deg", "size": [l, w, h]}], world, metres. (What a camera on
+        the cell would report; it is the simulation's ground truth here.)"""
+        f = self._f
+        out = []
+        for k in reversed(self._unit(eid).stack):
+            sl = f.parcels[k]
+            pos = f.d.qpos[sl["q"]:sl["q"] + 3].copy()
+            R = _quat_rot(f.d.qpos[sl["q"] + 3:sl["q"] + 7])
+            out.append({"id": int(k), "pos": pos.tolist(), "top": (pos + R @ [0, 0, sl["half"][2]]).tolist(),
+                        "yaw_deg": float(np.degrees(np.arctan2(R[1, 0], R[0, 0]))), "size": (2 * sl["half"]).tolist()})
+        return out
+
+    def element(self, eid: str) -> dict:
+        """An element of the project: its kind, position, yaw (degrees) and parameters (defaults filled in)."""
+        el = self._f.elements.get(eid)
+        if el is None:
+            raise KeyError(f"no element '{eid}'")
+        pose = el.get("pose") or {}
+        return {"type": el.get("type"), "kind": el.get("kind"), "pos": list(pose.get("pos", [0, 0, 0])),
+                "yaw_deg": float((pose.get("rpy_deg") or [0, 0, 0])[2]),
+                "params": params(el) if el.get("type") == "generator" else {}}
+
+    def to_world(self, eid: str, local) -> list[float]:
+        """A point in an element's frame (a conveyor's: x along it from its start, y across, z up from the floor)
+        in the world."""
+        el = self._f.elements.get(eid)
+        if el is None:
+            raise KeyError(f"no element '{eid}'")
+        R, t, _ = _frame(el)
+        return (t + R @ np.asarray(local, float)).tolist()
 
     def command(self, eid: str, **cmd) -> None:
         self._f.command({"element": eid, **cmd})
@@ -368,16 +441,19 @@ class Flow:
     """Everything above for one scene. Built after the model compiles, from the generator elements and their bodies."""
 
     def __init__(self, m, d, elements: list[dict], parts: dict[str, list[tuple[int, dict]]],
-                 parcels: dict[str, list[dict]], traction: str = "kinematic", controllers: list[str] | None = None):
+                 parcels: dict[str, list[dict]], traction: str = "kinematic", controllers: list[str] | None = None,
+                 controller_params: dict[str, dict] | None = None):
         """parts: element id -> [(body id, shape)]; parcels: source id -> [{"body", "size", "mass"}];
         controllers: Python files with step(io) (studio/workers/controls.py), run in order every frame, each with its
         own io.memory (the log and the commands are shared)."""
         self.m, self.d = m, d
         self.traction = traction
+        self.elements = {e["id"]: e for e in elements}
         self.io = ControllerIO(self)
         self.ctrls: list[dict] = []
         for f in controllers or []:
-            c = {"file": f, "mod": None, "error": None, "memory": {}, "log": [], "steps": 0}
+            c = {"file": f, "mod": None, "error": None, "memory": {}, "log": [], "steps": 0,
+                 "params": dict((controller_params or {}).get(f, {}))}
             try:
                 c["mod"] = load_controller(f)
             except Exception as e:  # a broken controller must not stop the scene: say why
@@ -419,7 +495,7 @@ class Flow:
                 jnt = int(m.body_jntadr[b])
                 slot = {"body": b, "q": int(m.jnt_qposadr[jnt]), "v": int(m.jnt_dofadr[jnt]),
                         "geom": int(m.body_geomadr[b]), "half": np.asarray(s["size"], float) / 2, "mass": s["mass"],
-                        "park": np.array([0.4 * len(self.parcels), 0.0, PARK_Z]), "active": False, "source": sid,
+                        "park": np.array([0.4 * len(self.parcels), 0.0, PARK_Z]), "active": False, "held": False, "source": sid,
                         "izz": s["mass"] * (s["size"][0] ** 2 + s["size"][1] ** 2) / 12}
                 self.parcel_of[slot["geom"]] = len(self.parcels)
                 self.parcels.append(slot)
@@ -432,7 +508,24 @@ class Flow:
         self.p_active = np.zeros(len(self.parcels), bool)
         self.geomgroup = np.zeros(6, np.uint8)
         self.geomgroup[PARCEL_GROUP] = 1
+        self.arms: dict[str, ExternalArm] = {}  # robots moved by a robot program
+        self.warnings: list[str] = []
+        for el in elements:
+            if el.get("type") == "robot" and el.get("control") == "external":
+                try:
+                    self.arms[el["id"]] = ExternalArm(self, el)
+                except (ValueError, ImportError) as e:  # no fastmq, no such tool: said, the scene still runs
+                    self.warnings.append(f"{el['id']}: {e}")
         self.reset()
+
+    def close(self) -> None:
+        """The scene is being replaced: let go of the robots' topics (their programs re-attach to the next), and the
+        controllers' (their close(io), if they have one: the IO bridge's topics)."""
+        for arm in self.arms.values():
+            arm.close()
+        for c in self.ctrls:
+            if c["mod"] is not None and hasattr(c["mod"], "close"):
+                self._call(c, "close")
 
     # ---- life cycle ----------------------------------------------------------------------------------------------
     def reset(self) -> None:
@@ -441,6 +534,11 @@ class Flow:
             u.place_mocap(self.d)
         for s in self.parcels:
             self._park(s)
+        for u in self.order:
+            if u.kind == "pallet":
+                self._load_pallet(u)
+        for arm in self.arms.values():
+            arm.reset()
         self.io.reset()
         for c in self.ctrls:
             c["memory"].clear()
@@ -454,6 +552,7 @@ class Flow:
         if mod is None:
             return
         self.io.memory = c["memory"]
+        self.io.params = c.get("params", {})
         self.io._sink = c
         c.setdefault("log", [])
         c["steps"] = c.get("steps", 0) + (name == "step")
@@ -483,6 +582,7 @@ class Flow:
         m.body_gravcomp[s["body"]] = 1.0
         d.xfrc_applied[s["body"]] = 0
         s["active"] = False
+        s["held"] = False
         if hasattr(self, "p_active"):
             self.p_active[s["i"]] = False
 
@@ -501,7 +601,94 @@ class Flow:
         self._collide(s, 1)
         m.body_gravcomp[s["body"]] = 0.0
         s["active"] = True
+        s["held"] = False
         self.p_active[s["i"]] = True
+
+    def _hold(self, s: dict, pos, quat) -> None:
+        """Out of the pool but held still where it is put: on a pallet's stack, at a robot's tool, gliding onto a
+        stack. No contacts and no gravity: nothing moves it but the code that holds it."""
+        m, d = self.m, self.d
+        d.qpos[s["q"]:s["q"] + 3] = pos
+        d.qpos[s["q"] + 3:s["q"] + 7] = quat
+        d.qvel[s["v"]:s["v"] + 6] = 0
+        self._collide(s, 0)
+        m.body_gravcomp[s["body"]] = 1.0
+        d.xfrc_applied[s["body"]] = 0
+        s["active"] = s["held"] = True
+        self.p_active[s["i"]] = False
+
+    # ---- pallets: loaded, unloaded by a robot; stacked in a chute -------------------------------------------------------
+    def _load_pallet(self, u: Unit) -> None:
+        """A full pallet: the free parcels of its pool stacked on it, bottom layer first (fewer if the rest are out)."""
+        free = [s for s in u.slots if not s["active"]]
+        grid = pallet_grid(u.p)
+        u.stack = []
+        for (x, y, z, turn), s in zip(grid, free):
+            self._hold(s, u.t + u.R @ np.array([x, y, z]), _quat_mul(u.q, rpy_quat([0, 0, turn])))
+            u.stack.append(s["i"])
+        if u.stack:
+            u.pallets += 1
+        u.refill_at = None
+
+    def _pallet(self, u: Unit, t: float) -> None:
+        u.now = t
+        if u.stack:
+            return
+        if u.refill_at is None and float(u.p["refill"]) > 0:
+            u.refill_at = t + float(u.p["refill"])
+        if u.refill_at is not None and t >= u.refill_at and u.on:
+            self._load_pallet(u)
+
+    def _pack(self, u: Unit, size) -> list[float] | None:
+        """Where the next parcel goes on a chute's pallet (in the chute's frame): rows along x, then the next row along
+        y, then the next layer on the tallest of the last; None when it does not fit under stack_height."""
+        p, c, gap = u.p, u.cursor, 0.01
+        PL, PW = p["length"] - 0.08, p["width"] - 0.08
+        ln, w, h = size
+        for _ in range(4):
+            if c["x"] + ln <= PL + 1e-9 and c["y"] + w <= PW + 1e-9:
+                if c["z"] + h > p["stack_height"] + 1e-9:
+                    return None
+                pos = [0.04 + c["x"] + ln / 2, -PW / 2 + c["y"] + w / 2, p["height"] + 0.03 + p["pallet_height"] + c["z"] + h / 2 + 0.002]
+                c["x"] += ln + gap
+                c["row"], c["layer"] = max(c["row"], w), max(c["layer"], h)
+                return pos
+            if c["x"] > 0:  # the next row
+                c["y"] += c["row"] + gap
+                c["x"] = c["row"] = 0.0
+            elif c["y"] > 0:  # the next layer
+                c["z"] += c["layer"]
+                c["x"] = c["y"] = c["row"] = c["layer"] = 0.0
+            else:
+                return None  # larger than the pallet
+        return None
+
+    def _stack_on(self, u: Unit, s: dict, t: float) -> bool:
+        """A parcel arrived in a stacking chute: it glides to its place on the pallet (0.6 s), long side along x."""
+        size = 2 * s["half"]
+        turn = size[0] < size[1]
+        local = self._pack(u, [max(size[0], size[1]), min(size[0], size[1]), size[2]])
+        if local is None:
+            return False
+        q = _quat_mul(u.q, rpy_quat([0, 0, 90.0 if turn else 0.0]))
+        a = self.d.qpos[s["q"]:s["q"] + 3].copy()
+        self._hold(s, a, q)
+        u.stack.append(s["i"])
+        u.glides.append({"i": s["i"], "a": a, "b": u.t + u.R @ np.asarray(local), "t0": t, "T": 0.6})
+        return True
+
+    def _glide(self, u: Unit, t: float) -> None:
+        d = self.d
+        for g in list(u.glides):
+            s = self.parcels[g["i"]]
+            if not s["held"]:  # emptied meanwhile
+                u.glides.remove(g)
+                continue
+            a = min(1.0, (t - g["t0"]) / g["T"])
+            sm = a * a * (3 - 2 * a)
+            d.qpos[s["q"]:s["q"] + 3] = g["a"] + (g["b"] - g["a"]) * sm + np.array([0, 0, 0.25 * np.sin(np.pi * a)])
+            if a >= 1.0:
+                u.glides.remove(g)
 
     # ---- every physics step ------------------------------------------------------------------------------------------
     def before_step(self, dt: float) -> None:
@@ -511,6 +698,8 @@ class Flow:
             u.place_mocap(self.d)
             if u.kind == "laser_banner" and u.p["mount"] == "top":  # a measuring curtain scans at the physics rate
                 self._sense(u)
+        for arm in self.arms.values():
+            arm.before_step()
         self._traction(dt)
 
     def _traction(self, dt: float) -> None:
@@ -663,6 +852,8 @@ class Flow:
         for u in self.order:
             if u.kind == "source":
                 self._spawn(u, t)
+            elif u.kind == "pallet":
+                self._pallet(u, t)
             elif u.kind == "chute":
                 self._chute(u)
             elif u.kind == "ir_sensor" or (u.kind == "laser_banner" and u.p["mount"] != "top"):
@@ -673,6 +864,14 @@ class Flow:
         for s in self.parcels:  # fell off the world
             if s["active"] and d.qpos[s["q"] + 2] < -2.0:
                 self._park(s)
+        if self.arms:  # carried boxes where the tools are now; then each robot's state to its program
+            for arm in self.arms.values():  # exactly on the reference (a step's integration leaves it a little off)
+                arm.follow()
+            mujoco.mj_kinematics(self.m, d)
+            for arm in self.arms.values():
+                arm.carry()
+            for arm in self.arms.values():
+                arm.publish()
 
     def _in_box(self, u: Unit, x, x0, x1, y0, y1, z0, z1) -> bool:
         lx = u.local(x)
@@ -683,7 +882,7 @@ class Flow:
         if not u.on or t < u.next:
             return
         L, W, h = p["length"], p["width"], p["height"]
-        u.blocked = any(s["active"] and self._in_box(u, self.d.xipos[s["body"]], -0.05, L + 0.05, -W / 2 - 0.05, W / 2 + 0.05,
+        u.blocked = any(s["active"] and not s["held"] and self._in_box(u, self.d.xipos[s["body"]], -0.05, L + 0.05, -W / 2 - 0.05, W / 2 + 0.05,
                                                      h - 0.15, h + p["max_height"] + 0.6) for s in self.parcels)
         if u.blocked:
             return  # the area is not clear: try again next frame
@@ -703,11 +902,22 @@ class Flow:
         if len(u.times) > 20000:  # an hour of a busy chute is plenty for the rates
             del u.times[:-20000]
         L, W, h, wall = p["length"], p["width"], p["height"], p["wall"]
+        stacks = chute_stacks(p)
+        t = float(self.d.time)
+        if u.glides:
+            self._glide(u, t)
+        top = h + wall + 0.02 + (p["pallet_height"] if stacks else 0.0)
         for k, s in enumerate(self.parcels):
-            if not s["active"]:
+            if not s["active"] or s["held"]:  # held: on a stack (this one's or another's), at a robot's tool
                 u.inside.discard(k)
                 continue
-            inside = self._in_box(u, self.d.xipos[s["body"]], 0, L, -W / 2, W / 2, h - 0.02, h + wall + 0.02)
+            inside = self._in_box(u, self.d.xipos[s["body"]], 0, L, -W / 2, W / 2, h - 0.02, top)
+            if inside and stacks and k not in u.inside and not u.stack_full:
+                if self._stack_on(u, s, t):
+                    u.count += 1
+                    u.times.append(t)
+                    continue
+                u.stack_full = True  # no room on the pallet: it stays where it fell, and the next ones pile up
             if inside and p["mode"] == "delete":
                 u.count += 1
                 u.times.append(float(self.d.time))
@@ -718,7 +928,7 @@ class Flow:
                 u.times.append(float(self.d.time))
             elif not inside:
                 u.inside.discard(k)
-        u.full = p["mode"] == "keep" and len(u.inside) >= int(p["capacity"])
+        u.full = p["mode"] == "keep" and (len(u.inside) + len(u.stack) >= int(p["capacity"]) or u.stack_full)
 
     def _sense(self, u: Unit) -> None:
         gid = np.array([-1], np.int32)
@@ -768,7 +978,7 @@ class Flow:
     # ---- commands and state ------------------------------------------------------------------------------------------
     def command(self, msg: dict) -> None:
         """{"element": id, ...}: speed, run, stroke / push, level, steer (+ row), wheel_speed (+ row), on, interval,
-        empty, reset_count; with no element: {"clear": true} parks every parcel."""
+        empty, refill (a pallet), reset_count; with no element: {"clear": true} parks every parcel (pallets reload)."""
         eid = msg.get("element")
         if not eid:
             if "clear_log" in msg:  # a controller's log emptied (its file; "*": every one)
@@ -776,14 +986,20 @@ class Flow:
                     if msg["clear_log"] in ("*", c["file"]):
                         c["log"] = []
             if msg.get("clear"):
+                for arm in self.arms.values():
+                    arm.held = None
                 for s in self.parcels:
                     self._park(s)
                 for u in self.order:
                     u.inside.clear()
                     u.full = False
+                    u.stack, u.glides, u.stack_full = [], [], False
+                    u.cursor = {"x": 0.0, "y": 0.0, "row": 0.0, "z": 0.0, "layer": 0.0}
+                    if u.kind == "pallet":  # a fresh pallet
+                        self._load_pallet(u)
             if "sources" in msg:
                 for u in self.order:
-                    if u.kind == "source":
+                    if u.kind in POOLED:
                         u.on = bool(msg["sources"])
                         u.next = min(u.next, float(self.d.time) + 0.1)
             return
@@ -813,18 +1029,24 @@ class Flow:
             u.motors["stroke"].set = float(np.clip(msg["stroke"], 0, 1))
         if "level" in msg and u.kind == "elevator":
             u.motors["lift"].set = float(np.clip(msg["level"], 0, max(2, int(u.p["levels"])) - 1))
-        if "on" in msg and u.kind == "source":
+        if "on" in msg and u.kind in POOLED:
             u.on = bool(msg["on"])
             u.next = min(u.next, float(self.d.time) + 0.1)
         if "interval" in msg and u.kind == "source":
             u.p["interval"] = max(0.1, float(msg["interval"]))
-        if msg.get("empty") and u.kind == "chute":
-            for k in list(u.inside):
+        if msg.get("empty") and u.kind == "chute":  # and a stacking chute's pallet taken away (a new one in its place)
+            for k in list(u.inside) + list(u.stack):
                 self._park(self.parcels[k])
             u.inside.clear()
-            u.full = False
-        if msg.get("reset_count") and u.kind in ("chute", "ir_sensor", "laser_banner", "source"):
-            u.count = u.edges = u.spawned = 0
+            u.full = u.stack_full = False
+            u.stack, u.glides = [], []
+            u.cursor = {"x": 0.0, "y": 0.0, "row": 0.0, "z": 0.0, "layer": 0.0}
+        if msg.get("refill") and u.kind == "pallet":  # a full pallet now (the boxes left on it go back first)
+            for k in u.stack:
+                self._park(self.parcels[k])
+            self._load_pallet(u)
+        if msg.get("reset_count") and u.kind in ("chute", "ir_sensor", "laser_banner", "source", "pallet"):
+            u.count = u.edges = u.spawned = u.picked = u.pallets = 0
             u.times, u.since = [], float(self.d.time)
         if u.kind in CONVEYORS:  # how it carries, live (the project keeps its own numbers)
             if msg.get("traction") in ("project", "kinematic", "friction"):
@@ -843,9 +1065,239 @@ class Flow:
     def state(self) -> dict:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),
                 "units": {u.id: u.state() for u in self.order},
+                "robots": {rid: arm.state() for rid, arm in self.arms.items()},
                 "controllers": [{"file": c["file"], "running": c["mod"] is not None, "error": c["error"],
                                  "steps": c.get("steps", 0), "log": c.get("log", [])[-150:]} for c in self.ctrls],
                 "log": self.io.lines[-12:],
                 # the first one, as before the list (scripts read it)
                 "controller": ({"file": self.ctrls[0]["file"], "running": self.ctrls[0]["mod"] is not None,
                                 "error": self.ctrls[0]["error"], "log": self.io.lines[-12:]} if self.ctrls else None)}
+
+
+def _rot_quat(R: np.ndarray) -> np.ndarray:
+    q = np.zeros(4)
+    mujoco.mju_mat2Quat(q, np.ascontiguousarray(R, dtype=np.float64).ravel())
+    return q
+
+
+def _quat_rot(q) -> np.ndarray:
+    R = np.zeros(9)
+    mujoco.mju_quat2Mat(R, np.asarray(q, dtype=np.float64))
+    return R.reshape(3, 3)
+
+
+class ExternalArm:
+    """A robot moved by a robot program (studio/robot_program.py, or any process speaking studio/robot_link.py).
+    The simulator does what a robot's drives and its gripper do, nothing more:
+
+      joints   at every physics step they follow the latest command's reference q + dq * (t - t_cmd) (a first-order
+               hold, at most robot_link.HOLD s ahead, then held), within their limits; kinematically (position
+               servos that always keep up: gravity compensated), so the program's plan is what happens
+      gripper  a suction cup at the tool body's origin: while the command says grip and nothing is held, the box
+               whose top face is under the cup (within GRIP_REACH) is taken (off its pallet, if it was on one) and
+               then follows the tool; grip off lets it go where it is
+      state    after every frame: joints, velocities, the tool's pose, holding (the `state` topic)
+      lockstep `sync: lockstep` on the robot: after publishing the state the simulator waits (up to 1 s) for the
+               program's command answering it, so the two run in step (repeatable; for tests and slow programs)
+
+    Tasks (pick, place) go from an external controller to the program directly; the simulator sees the program's
+    status only as it comes with its commands (io.robot(rid).status, Explore)."""
+
+    GRIP_REACH = 0.03  # m between the cup and a box's top face
+
+    def __init__(self, flow: "Flow", el: dict):
+        from studio import robot_link as rl
+
+        m = flow.m
+        self.flow, self.id = flow, el["id"]
+        pre = self.id + "/"
+        names = [m.body(b).name for b in range(m.nbody)]
+        bodies = [b for b in range(m.nbody) if names[b].startswith(pre)]
+        scalar = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
+        js = [j for j in range(m.njnt) if int(m.jnt_bodyid[j]) in set(bodies) and int(m.jnt_type[j]) in scalar]
+        self.names = [m.joint(j).name.split("/", 1)[-1] for j in js]
+        self.qa = np.array([int(m.jnt_qposadr[j]) for j in js], int)
+        self.da = np.array([int(m.jnt_dofadr[j]) for j in js], int)
+        lim = np.array([bool(m.jnt_limited[j]) for j in js], bool)
+        rng = np.array([m.jnt_range[j] for j in js]).reshape(-1, 2)
+        self.lo, self.hi = np.where(lim, rng[:, 0], -np.inf), np.where(lim, rng[:, 1], np.inf)
+        self.tool_name = tool_body(names, pre, str(el.get("tool") or ""))
+        self.tb = names.index(pre + self.tool_name)
+        for b in bodies:  # position servos that keep up: the joints are set, gravity does not pull them
+            m.body_gravcomp[b] = 1.0
+        self.sync = str(el.get("sync") or "free")
+        self.home = flow.d.qpos[self.qa].copy()
+        self.state_w = rl.Writer(rl.topic(self.id, "state"))
+        self.cmd_r = rl.Reader(rl.topic(self.id, "command"))
+        self.hold_s = rl.HOLD
+        self.io = RobotIO(self)
+        self.status: dict = {}
+        self.reset()
+
+    def close(self) -> None:
+        for ch in (self.state_w, self.cmd_r):
+            ch.close()
+
+    def reset(self) -> None:
+        self.q_cmd, self.dq_cmd, self.t_cmd = self.home.copy(), np.zeros(len(self.qa)), 0.0
+        self.grip = False
+        self.held: int | None = None
+        self.commands = 0
+        self._set(self.home, np.zeros(len(self.qa)))
+
+    def _set(self, q, dq) -> None:
+        d = self.flow.d
+        d.qpos[self.qa] = q
+        d.qvel[self.da] = dq
+
+    # ---- every physics step ----------------------------------------------------------------------------------------
+    def _take(self, c: dict) -> None:
+        q, dq = c.get("q") or {}, c.get("dq") or {}
+        for k, n in enumerate(self.names):
+            if n in q:
+                self.q_cmd[k] = float(q[n])
+                self.dq_cmd[k] = float(dq.get(n, 0.0))
+        self.t_cmd = float(c.get("t", self.flow.d.time))
+        self.grip = bool(c.get("grip", self.grip))
+        self.commands += 1
+        if isinstance(c.get("status"), dict):
+            self.status = c["status"]
+
+    def follow(self) -> None:
+        """The joints where the command's reference has them now."""
+        t = float(self.flow.d.time)
+        ahead = min(max(t - self.t_cmd, 0.0), self.hold_s)
+        moving = t - self.t_cmd < self.hold_s
+        q = np.clip(self.q_cmd + self.dq_cmd * ahead, self.lo, self.hi)
+        self._set(q, self.dq_cmd if moving else 0.0)
+
+    def before_step(self) -> None:
+        for c in self.cmd_r.drain():
+            self._take(c)
+        self.follow()
+        if self.grip and self.held is None:
+            self._grip()
+        elif not self.grip and self.held is not None:
+            self._release()
+
+    def _tool(self) -> tuple[np.ndarray, np.ndarray]:
+        d = self.flow.d
+        return d.xpos[self.tb].copy(), d.xmat[self.tb].reshape(3, 3).copy()
+
+    def _grip(self) -> None:
+        f, d = self.flow, self.flow.d
+        cup, _ = self._tool()
+        best = None
+        for s in f.parcels:
+            if not s["active"] or s.get("by_arm"):
+                continue
+            c = d.qpos[s["q"]:s["q"] + 3]
+            R = _quat_rot(d.qpos[s["q"] + 3:s["q"] + 7])
+            lp = R.T @ (cup - c)  # the cup in the box's frame: over its top face, close to it
+            h = s["half"]
+            gap = abs(lp[2] - h[2])
+            if abs(lp[0]) <= h[0] and abs(lp[1]) <= h[1] and gap <= self.GRIP_REACH and (best is None or gap < best[0]):
+                best = (gap, s)
+        if best is None:
+            return
+        s = best[1]
+        for u in f.order:  # off its pallet (or a stacking chute's), out of a glide
+            if s["i"] in u.stack:
+                u.stack.remove(s["i"])
+            u.glides = [g for g in u.glides if g["i"] != s["i"]]
+            u.inside.discard(s["i"])
+        f._hold(s, d.qpos[s["q"]:s["q"] + 3].copy(), d.qpos[s["q"] + 3:s["q"] + 7].copy())
+        s["by_arm"] = self.id
+        p, R = self._tool()
+        Rp = _quat_rot(d.qpos[s["q"] + 3:s["q"] + 7])
+        self.rel_R, self.rel_p = R.T @ Rp, R.T @ (d.qpos[s["q"]:s["q"] + 3] - p)
+        self.held = s["i"]
+
+    def _release(self) -> None:
+        f, d = self.flow, self.flow.d
+        s = f.parcels[self.held]
+        s["by_arm"] = None
+        f._activate(s, d.qpos[s["q"]:s["q"] + 3].copy(), d.qpos[s["q"] + 3:s["q"] + 7].copy())
+        self.held = None
+
+    # ---- every frame -----------------------------------------------------------------------------------------------
+    def carry(self) -> None:
+        """The held box at the tool (the poses are the frame's, after mj_kinematics)."""
+        if self.held is None:
+            return
+        d = self.flow.d
+        s = self.flow.parcels[self.held]
+        if not s["active"]:  # cleared meanwhile
+            self.held = None
+            return
+        p, R = self._tool()
+        d.qpos[s["q"]:s["q"] + 3] = p + R @ self.rel_p
+        d.qpos[s["q"] + 3:s["q"] + 7] = _rot_quat(R @ self.rel_R)
+        d.qvel[s["v"]:s["v"] + 6] = 0
+
+    def publish(self) -> None:
+        d = self.flow.d
+        t = float(d.time)
+        p, R = self._tool()
+        self.state_w.send({"t": t, "joints": dict(zip(self.names, d.qpos[self.qa].tolist())),
+                           "velocities": dict(zip(self.names, d.qvel[self.da].tolist())),
+                           "tool": {"name": self.tool_name, "pos": p.tolist(), "quat": _rot_quat(R).tolist()},
+                           "holding": self.held is not None, "sync": self.sync})
+        if self.sync == "lockstep" and self.cmd_r.connected:  # wait for the answer to this state
+            import time
+
+            end = time.monotonic() + 1.0
+            while (left := end - time.monotonic()) > 0:
+                c = self.cmd_r.receive(timeout=min(left, 0.05))
+                if c is None:
+                    continue
+                self._take(c)
+                if float(c.get("ack", -1.0)) >= t - 1e-9:
+                    break
+
+    def state(self) -> dict:
+        return {"connected": self.cmd_r.connected, "holding": self.held is not None, "status": self.status,
+                "commands": self.commands, "tool": self.tool_name, "sync": self.sync}
+
+
+def tool_body(names: list[str], prefix: str, tool: str) -> str:
+    """The robot's tool body: the one named (`tool`), else the first of tool0, tcp, ee_link, flange, else the last."""
+    short = [n[len(prefix):] for n in names if n.startswith(prefix)]
+    if tool:
+        if tool not in short:
+            raise ValueError(f"no body '{tool}' (its tool)")
+        return tool
+    return next((n for n in ("tool0", "tcp", "ee_link", "flange") if n in short), short[-1])
+
+
+class RobotIO:
+    """io.robot(rid) in an inner controller: the robot as the simulator has it (joints, tool, gripper) and whether
+    its program is running. Asking it for a pick or a place is an external controller's (a PLC's) part:
+    studio/external_controller.py, whose io.robot(rid) has request(), done(), failed()."""
+
+    def __init__(self, arm: ExternalArm):
+        self._a = arm
+
+    @property
+    def connected(self) -> bool:
+        """Its program is running (it writes commands)."""
+        return self._a.cmd_r.connected
+
+    @property
+    def status(self) -> dict:
+        """The program's last status, as it came with its commands: {"id", "op", "state", "message", "queue"}."""
+        return dict(self._a.status)
+
+    @property
+    def joints(self) -> dict:
+        d = self._a.flow.d
+        return dict(zip(self._a.names, d.qpos[self._a.qa].tolist()))
+
+    @property
+    def tool(self) -> dict:
+        p, R = self._a._tool()
+        return {"pos": p.tolist(), "quat": _rot_quat(R).tolist()}
+
+    @property
+    def holding(self) -> bool:
+        return self._a.held is not None

@@ -118,9 +118,10 @@ def _rect_corners(mode: str, pts, angle_deg: float = 0.0):
 
 
 def _same_but_builtin_controllers(a, b) -> bool:
-    """Two projects that differ at most in their built-in controllers (the joint hold): the scene stays."""
+    """Two projects that differ at most in their built-in controllers (the joint hold) and their external ones (their
+    own processes): the scene stays."""
     da, db = a.model_dump(mode="json"), b.model_dump(mode="json")
-    files = lambda d: [c for c in d.pop("controllers") if not c["use"] in BUILTIN_USES]  # noqa: E731
+    files = lambda d: [c for c in d.pop("controllers") if not c["use"] in BUILTIN_USES and c.get("type") != "external"]  # noqa: E731
     return files(da) == files(db) and da == db
 
 
@@ -297,6 +298,11 @@ class StudioApp:
         self._assets: dict[str, str] = {}
         self._kin: dict = {}
         self._layouts: dict = {}  # layout element id -> studio.cad.dxf.Drawing, or the error reading it
+        from studio.external import ExternalControllers
+
+        self.external = ExternalControllers(on_change=self._external_changed)  # the project's standalone processes
+        self._ext_emit = 0.0
+        self._ext_timer: threading.Timer | None = None
         self.tool: dict | None = None  # a click tool in the 3D view (place and draw)
         self.ik_target: dict | None = None
         self._ik_gizmo = None
@@ -362,6 +368,7 @@ class StudioApp:
 
     def close(self) -> None:
         self.pause()
+        self.external.close()
         if self.worker:
             self.worker.close()
             self.worker = None
@@ -429,7 +436,34 @@ class StudioApp:
             from studio.workspace import remember
 
             remember(self.project_path, self.workspaces)
+        self._sync_external()
         self.emit("state")
+
+    # ---- external controllers: the project's own processes (studio/external.py) -----------------------------------
+    def _sync_external(self) -> None:
+        """Start, stop or restart the external controllers so they match the project (MuJoCo, a saved project)."""
+        self.external.sync(self.project, self.project_path, self.project.simulator == "mujoco")
+
+    def external_action(self, use: str, action: str) -> dict:
+        self.external.action(use, action)
+        return self.external.state()
+
+    def _external_changed(self) -> None:
+        """A process started, stopped or printed: the panel hears about it, at most 4 times a second."""
+        import time
+
+        now = time.monotonic()
+        if now - self._ext_emit >= 0.25:
+            self._ext_emit = now
+            self.emit("external", external=self.external.state())
+        elif self._ext_timer is None:
+            def later():
+                self._ext_timer = None
+                self._external_changed()
+
+            self._ext_timer = threading.Timer(0.3, later)
+            self._ext_timer.daemon = True
+            self._ext_timer.start()
 
     def reload(self) -> None:
         if self.project_path:
@@ -469,6 +503,7 @@ class StudioApp:
         self.dirty = True
         if self.scene is not None and _same_but_builtin_controllers(old, new):  # kp, kd, hold on/off: no rebuild
             self._sync_hold()
+            self._sync_external()
             self.emit("sim", sim=self.sim)
             self.emit("state")
             return
@@ -510,6 +545,7 @@ class StudioApp:
         target.parent.mkdir(parents=True, exist_ok=True)
         save_project(project, target)
         self.project, self.project_path, self.dirty = project, target, False
+        self._sync_external()  # a first save lets them start (they read the file)
         self.emit("state")
         return target
 
@@ -3357,7 +3393,8 @@ class StudioApp:
                 if other in rel:
                     add(eid, "triggered_by" if key == "trigger" else "infeed", other)
                     add(other, "triggers" if key == "trigger" else "infeed_of", eid)
-        for f in self.project.controller_files():
+        files = self.project.controller_files() + [c.use for c in self.project.external_controllers() if c.use.endswith(".py")]
+        for f in files:  # the inner ones and the external PLC programs: the elements they name
             text = self._controller_text(f)
             for eid in rel:
                 if f'"{eid}"' in text or f"'{eid}'" in text:
@@ -3407,7 +3444,8 @@ class StudioApp:
         if self.scene is None:
             return _jsonable({"project": {"name": self.project.name, "simulator": self.project.simulator,
                                           "path": str(self.project_path or ""), **self._edit_state()},
-                              "workspaces": [str(w) for w in self.workspaces], "error": self.error})
+                              "workspaces": [str(w) for w in self.workspaces], "error": self.error,
+                              "external": self.external.state()})
         sc = self.scene
         bodies = [{"index": i, "name": b["name"], "short": _short(b["name"]), "element": b["element"],
                    "parent": b["parent"], "mass": b["mass"], "subtree_mass": b["subtree_mass"],
@@ -3444,7 +3482,8 @@ class StudioApp:
             "sketch": {"active": (self._sketch().id if self._sketch() else None), "selection": getattr(self, "sketch_sel", None)},
             "flow_kinds": (sc.get("flow") or {}).get("units", {}),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
-            "limit": self.last_limit, "report": self.report, "error": self.error, "relations": self._safe_relations()})
+            "limit": self.last_limit, "report": self.report, "error": self.error, "relations": self._safe_relations(),
+            "external": self.external.state()})
 
     def _safe_relations(self) -> dict:
         try:

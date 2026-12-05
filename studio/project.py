@@ -39,6 +39,11 @@ class RobotElement(_Strict):
     initial_joints: dict[str, float] = Field(default_factory=dict)  # joint name -> rad or m
     xacro_args: dict[str, str] = Field(default_factory=dict)  # for a .xacro asset, e.g. {ur_type: ur5e}
     packages: list[str] = Field(default_factory=list)  # folders with the ROS packages it uses (relative to the project)
+    # simulator: its joints are the simulator's (the joint hold, the sliders); external: a robot program, a separate
+    # process, moves it through studio/robot_link.py (joint commands in, state out; MuJoCo)
+    control: Literal["simulator", "external"] = "simulator"
+    tool: str = ""  # its tool (gripper) body; empty: tool0, tcp, ee_link or flange, whichever it has
+    sync: Literal["free", "lockstep"] = "free"  # external: lockstep waits each frame for the program's answer
 
 
 class GroundElement(_Strict):
@@ -71,7 +76,7 @@ class GeneratorElement(_Strict):
     note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["generator"] = "generator"
     kind: Literal["stairs", "ramp", "wall", "curved_wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
-                  "elevator", "source", "chute", "ir_sensor", "laser_banner"] = "stairs"
+                  "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"] = "stairs"
     params: dict[str, float | str] = Field(default_factory=dict)  # numbers; a few are words (GENERATOR_CHOICES)
     pose: Pose = Field(default_factory=Pose)
     color: Vec3 = (0.72, 0.70, 0.66)
@@ -163,12 +168,21 @@ def resolve_controller(use: str, base: Path | str | None) -> Path:
 
 
 class ControllerRef(_Strict):
-    """One of the project's controllers: a built-in one (BUILTIN_CONTROLLERS) or a Python file with step(io), relative
-    to the project: a line's logic, run once per frame in MuJoCo (studio/workers/controls.py). Several run together,
-    in order; `enabled` switches one off without removing it."""
+    """One of the project's controllers. `enabled` switches one off without removing it.
+
+    inner     runs in the simulator's loop, once per frame (MuJoCo): a built-in one (BUILTIN_CONTROLLERS) or a Python
+              file with step(io) (studio/workers/controls.py), relative to the project. Signals and fast logic: a
+              line's interlocks, the IO bridge that forwards the signals to an external PLC (studio:io_bridge.py).
+              Several run in order; `params` reach the file as io.params.
+    external  a standalone process the studio starts and stops beside the simulation (studio/external.py): the
+              robot program (`studio:robot_program`, args "--robot ID"), a PLC program (a step(io) file run by
+              studio/external_controller.py, talking to the simulation through the IO bridge), or any command.
+              `args` are its command-line arguments; the project file's path is passed to the studio's own."""
     use: str
+    type: Literal["inner", "external"] = "inner"
     enabled: bool = True
     params: dict[str, float] = Field(default_factory=dict)
+    args: str = ""
 
     @property
     def builtin(self) -> bool:
@@ -202,8 +216,12 @@ class Project(_Strict):
         return data
 
     def controller_files(self) -> list[str]:
-        """The enabled controller files, in order (relative to the project)."""
-        return [c.use for c in self.controllers if c.enabled and not c.builtin]
+        """The enabled inner controller files, in order (relative to the project)."""
+        return [c.use for c in self.controllers if c.enabled and not c.builtin and c.type == "inner"]
+
+    def external_controllers(self) -> list[ControllerRef]:
+        """The enabled external controllers (processes)."""
+        return [c for c in self.controllers if c.enabled and c.type == "external"]
 
     def hold(self) -> dict | None:
         """The joint hold's gains when it is on, else None (the joints limp)."""
@@ -375,6 +393,8 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
     data = project.model_dump(mode="json")
     _frame_cuts(data["elements"])
     data["controller_files"] = [str(resolve_controller(f, base)) for f in project.controller_files()]
+    data["controller_params"] = {str(resolve_controller(c.use, base)): dict(c.params) for c in project.controllers
+                                 if c.enabled and not c.builtin and c.type == "inner"}
     for el in data["elements"]:
         if el["type"] == "layout":  # read here (ezdxf is the studio's): the workers get plain boxes
             if el.get("file"):

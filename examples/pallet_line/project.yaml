@@ -1,0 +1,54 @@
+schema_version: 1
+name: Pallet line
+description: |-
+  A robot unloads a pallet onto a belt, and a chute at the end stacks the boxes on another pallet.
+    ~/.venv-studio/bin/studio serve examples --project pallet_line        then Play
+  The parts of a real cell, each a controller of the project (Project tab):
+  - the simulator (MuJoCo): physics, the pallet, the belt; the arm's joints follow the commands they get and its
+    suction gripper takes the box under the tool (arm: control external);
+  - inner controller studio:io_bridge.py, in the simulation loop: forwards the signals (pallet, belt, robot) to the
+    PLC each frame and applies its commands;
+  - external controller plc.py, the cell's PLC program (its own process): asks the robot for a pick, then a place
+    1 m along belt_1, and waits while a box is still there;
+  - external controller studio:robot_program --robot arm, the robot program (its own process): plans each pick and
+    place (IK, smooth joint moves) and streams the joint commands.
+  The studio starts the external ones with the simulation; they talk over fastmq shared memory (studio/robot_link.py).
+  pallet_in: 3 layers of 8 boxes, replaced 5 s after it is empty. pallet_out: a chute that keeps its parcels and
+  stacks them on a pallet (stack: pallet): rows, then layers, no robot (Explore: Empty takes the pallet away).
+simulator: mujoco
+controllers:
+  - {use: studio:io_bridge.py}
+  - {use: plc.py, type: external}
+  - {use: studio:robot_program, type: external, args: --robot arm}
+physics:
+  mujoco:
+    timestep: 0.002
+elements:
+  - {id: ground, type: ground}
+  - id: arm
+    type: robot
+    note: unloads pallet_in; moved by its robot program (an external controller)
+    control: external
+    asset: lib://fanuc_crx10ia
+    base: fixed
+    pose: {pos: [0, 0, 0]}
+    initial_joints: {J1: 0.0, J2: 0.0, J3: 0.0, J5: 0.0, J6: 0.0}
+  - id: pallet_in
+    type: generator
+    kind: pallet
+    note: the loaded pallet the arm unloads (plc.py asks the arm for each box)
+    pose: {pos: [0.3, 0, 0]}
+    params: {length: 0.6, width: 0.8, box_length: 0.25, box_width: 0.18, box_height: 0.2, layers: 3, mass: 4.0,
+             refill: 5.0}
+  - id: belt_1
+    type: generator
+    kind: belt
+    pose: {pos: [-1.0, -0.85, 0]}
+    params: {length: 6.0, speed: 0.5}
+  - id: pallet_out
+    type: generator
+    kind: chute
+    note: stacks the boxes on a pallet as they arrive
+    pose: {pos: [5.6, -0.85, 0]}
+    params: {length: 1.2, width: 1.0, wall: 0.3, slide: 0.6, entry_height: 0.75, mode: keep, stack: pallet,
+             capacity: 60, stack_height: 1.0}

@@ -409,6 +409,8 @@ def _equipment(kind: str, p: dict) -> list[dict]:
             parts.append(_box([0.02, 0.12, 0.02], [-0.12, -width / 2 - 0.06, p["height"] + k * p["level_height"]], ACCENT,
                               name="level", collide=False))
         return parts
+    if kind == "pallet":  # a loaded pallet: the boxes stacked on it (studio/workers/flow.py), a robot picks them
+        return pallet_parts(p["length"], p["width"], 0.0, p["pallet_height"])
     if kind == "source":  # where parcels appear: its area, drawn only (MuJoCo spawns parcels into it)
         return [_box([p["length"], p["width"], 0.004], [p["length"] / 2, 0, p["height"] + 0.002], (0.20, 0.75, 0.40, 0.35),
                      name="area", collide=False),
@@ -423,7 +425,7 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         slide = p["slide"]
         parts += [_box([t, width, wall], [x, 0, h + wall / 2], color, name="wall") for x in (0, length) if not (x == 0 and slide > 0)]
         if slide > 0:  # a slide from the conveyor's height down into the bin, on its -x side: no drop, no bump
-            top, bottom = p["entry_height"] - 0.02, h + t
+            top, bottom = p["entry_height"] - 0.02, h + t + (p["pallet_height"] if chute_stacks(p) else 0.0)  # onto the pallet
             rise = max(top - bottom, 0.0)
             run = slide
             ang = np.degrees(np.arctan2(rise, run))
@@ -438,6 +440,9 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         if h > 0.01:  # stands under a raised bin
             parts += [_box([0.05, 0.05, h], [x, y, h / 2], LEG, name="leg") for x in (0.05, length - 0.05)
                       for y in (-width / 2 + 0.05, width / 2 - 0.05)]
+        if chute_stacks(p):  # a pallet on the bin's floor: the parcels are stacked on it as they arrive
+            parts += [{**x, "centre": [x["centre"][0] + t, x["centre"][1], x["centre"][2]]}
+                      for x in pallet_parts(length - 2 * t, width - 2 * t, h + t, p["pallet_height"])]
         return parts
     if kind == "laser_banner" and p["mount"] == "top":  # a light curtain looking down, in the gap between conveyors
         span, top, bottom = p["span"], p["beam_top"], p["beam_bottom"]
@@ -459,6 +464,54 @@ def _equipment(kind: str, p: dict) -> list[dict]:
                 parts.append(_box([0.05, 0.04, top - bottom + 0.06], [0, y, (top + bottom) / 2], color, name="head", collide=False))
         return parts
     raise ValueError(f"unknown generator '{kind}'")
+
+
+PALLET = (0.72, 0.56, 0.36)
+
+
+def pallet_parts(length: float, width: float, z0: float, height: float) -> list[dict]:
+    """A wooden pallet from x = 0 to length, centred on y, standing at z0: deck boards on nine blocks on three runners."""
+    deck, runner = 0.022, 0.022
+    block = max(height - deck - runner, 0.02)
+    parts = []
+    n = max(3, int(round(length / 0.2)))  # top boards across the length
+    bw = length / n * 0.75
+    for i in range(n):
+        x = (i + 0.5) * length / n
+        parts.append(_box([bw, width, deck], [x, 0, z0 + height - deck / 2], PALLET, name="deck"))
+    for x in (0.05, length / 2, length - 0.05):
+        for y in (-width / 2 + 0.05, 0.0, width / 2 - 0.05):
+            parts.append(_box([0.1, 0.1, block], [x, y, z0 + runner + block / 2], (0.62, 0.47, 0.30), name="block"))
+    for y in (-width / 2 + 0.05, 0.0, width / 2 - 0.05):
+        parts.append(_box([length, 0.1, runner], [length / 2, y, z0 + runner / 2], PALLET, name="runner"))
+    return parts
+
+
+def chute_stacks(p: dict) -> bool:
+    """A chute that keeps its parcels and stacks them on a pallet (no robot: they are placed in rows and layers)."""
+    return p.get("mode") == "keep" and p.get("stack") == "pallet"
+
+
+def pallet_grid(p: dict) -> list[list[float]]:
+    """A full pallet's boxes: their centres in the pallet's frame (origin at its start, on the floor), bottom layer
+    first. Columns along x, rows along y, a 1 cm gap; every other layer turned 90 degrees when as many fit."""
+    L, W, bl, bw, bh = p["length"], p["width"], p["box_length"], p["box_width"], p["box_height"]
+    gap = 0.01
+    out = []
+    for k in range(max(1, int(p["layers"]))):
+        a, b = (bl, bw)
+        fit = lambda a, b: int((L + gap) // (a + gap)) * int((W + gap) // (b + gap))  # noqa: E731
+        turn = k % 2 == 1 and fit(bw, bl) == fit(bl, bw)
+        if turn:
+            a, b = bw, bl
+        nx, ny = max(1, int((L + gap) // (a + gap))), max(1, int((W + gap) // (b + gap)))
+        x0 = (L - (nx * a + (nx - 1) * gap)) / 2 + a / 2
+        y0 = -(ny * b + (ny - 1) * gap) / 2 + b / 2
+        z = p["pallet_height"] + k * bh + bh / 2 + 0.002
+        for i in range(nx):
+            for j in range(ny):
+                out.append([x0 + i * (a + gap), y0 + j * (b + gap), z, 90.0 if turn else 0.0])
+    return out
 
 
 def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
@@ -499,13 +552,18 @@ EQUIPMENT_DEFAULTS = {
                "max_length": 0.5, "min_width": 0.15, "max_width": 0.4, "min_height": 0.1, "max_height": 0.3,
                "min_mass": 0.5, "max_mass": 5.0, "yaw_jitter_deg": 10.0, "pool": 20, "seed": 1},
     "chute": {"length": 1.0, "width": 0.8, "height": 0.0, "wall": 0.4, "capacity": 10, "mode": "delete", "slide": 0.0,
-              "entry_height": 0.75},
+              "entry_height": 0.75, "stack": "none", "pallet_height": 0.144, "stack_height": 1.2},
+    # a loaded pallet (a depalletizing source): boxes in layers, until a robot's gripper takes them (a controller
+    # asks the robot's program: io.pallet, io.robot). An empty pallet is replaced after `refill` seconds (0: only by
+    # command). `spare`: parcels beyond one pallet's, out on the line at once.
+    "pallet": {"length": 1.2, "width": 0.8, "pallet_height": 0.144, "box_length": 0.39, "box_width": 0.26,
+               "box_height": 0.25, "layers": 3, "mass": 5.0, "refill": 5.0, "spare": 24},
     "ir_sensor": {"span": 0.9, "beam_height": 0.85},
     "laser_banner": {"span": 0.9, "beams": 6, "beam_bottom": 0.8, "beam_top": 1.1, "mount": "side"},
 }
 # parameters that are words: a choice of values, or (None) free text such as another element's id
 _SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
-GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"]}, "wheel_sorter": {"open_side": _SIDES},
+GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"], "stack": ["none", "pallet"]}, "wheel_sorter": {"open_side": _SIDES},
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
                      "polygon_belt": {"outline": None, "frame_edges": None},
                      "laser_banner": {"mount": ["side", "top"]}}

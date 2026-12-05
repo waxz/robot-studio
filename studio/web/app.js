@@ -121,7 +121,7 @@ function categoryOf(id) {
   const d = docEl(id) || {};
   if (d.type === "robot") return "robot";
   if (d.type === "layout") return "layout";
-  if (d.type === "generator") return CONVEYOR_SET.has(d.kind) ? "conveyor" : ["source", "chute"].includes(d.kind) ? "flow"
+  if (d.type === "generator") return CONVEYOR_SET.has(d.kind) ? "conveyor" : ["source", "pallet", "chute"].includes(d.kind) ? "flow"
     : ["ir_sensor", "laser_banner"].includes(d.kind) ? "sensor" : "shape";
   return "shape";
 }
@@ -324,6 +324,8 @@ function robotDetails(eid) {
       ["nq · nv · actuators", `${e.nq} · ${e.nv} · ${e.nu}`],
       ["visual geoms", `${lk.visual || 0}: ${lk.textured || 0} textured, ${lk.colored || 0} coloured, ${lk.default || 0} grey`],
       ["asset", e.asset], ...(rep ? [["centre of mass", vec(rep.com) + " m"]] : [])]),
+    ...(d.control === "external" ? [h("div", { class: "h" }, "Robot program"), h("div", { id: "robot-live", "data-el": eid, class: "flow-live" }),
+      h("div", { class: "hint" }, "Start it beside the studio: ", h("span", { class: "mono" }, `~/.venv-studio/bin/python -m studio.robot_program <project> --robot ${eid}`))] : []),
     h("div", { class: "h" }, "Structure"),
     rel([["Owner", [ownerChip()]], ["Root link", [chipFor(selLink(e.root_body))]], ["Joints", st().joints.filter((j) => j.element === eid).map((j) => chipFor(selJoint(eid, j.name)))],
       ...relationRows(eid)])];
@@ -810,12 +812,12 @@ const ADD = [
   ["belt", "▭", "Belt"], ["roller", "☰", "Roller"], ["curved_belt", "◜", "Curved belt"], ["curved_roller", "◝", "Curved roller"],
   ["polygon_belt", "⬠", "Polygon belt"],
   ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
-  ["source", "⊕", "Source"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
+  ["source", "⊕", "Source"], ["pallet", "▤", "Pallet"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
 ];
 const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"], ["curved_wall", "curved wall"]];
 const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["polygon_belt", "polygon"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
-const FLOWPARTS = [["source", "source"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
-const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams"]);
+const FLOWPARTS = [["source", "source"], ["pallet", "pallet"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
+const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams", "layers", "spare"]);
 const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed", "travel_deg"]);
 const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "the push plate: 0 home at the belt edge … 1 across",
   side: "+1 pushes to the left (+y), −1 to the right", steer_deg: "where the wheels point: 0 straight on", platform: "the platform's level: 0 … levels − 1",
@@ -830,12 +832,18 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   outline: "its corners, x,y in metres in its own frame (x,y x,y x,y ...): draw it with Click to place", travel_deg: "the direction it carries, in its frame (0 = +x)",
   traction: "how it carries parcels: project (the project's choice, Project tab), kinematic (the parcel takes its speed over the catch-up time) or friction (pulled by at most grip μ·m·g)",
   catch_up: "seconds for a parcel to reach this conveyor's speed (kinematic; friction: scaled the same way)",
-  frame_edges: "edges with a guide rail: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open (set them in the edges table)" };
+  frame_edges: "edges with a guide rail: 0 is corner 0 to 1, ... (e.g. 1, 3); the others are open (set them in the edges table)",
+  box_length: "each box on the pallet: its length (x)", box_width: "each box: its width (y)", box_height: "each box: its height; a layer is this high",
+  layers: "layers of boxes on a full pallet (a robot takes them: the project's controller asks its robot program)", mass: "each box's mass",
+  refill: "an empty pallet is replaced after this long (0: only with Refill)",
+  spare: "boxes beyond one pallet's: out on the line while the next pallet is loaded", pallet_height: "the pallet's own height",
+  stack: "keep mode: none (they pile up) or pallet (stacked on a pallet in rows and layers, no robot)", stack_height: "the stack's highest, above the pallet" };
 const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" } };
 const PARAM_UNITS_MORE = { catch_up: "s", traction: "", radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
-  span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m", travel_deg: "°", outline: "", frame_edges: "" };
+  span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m", travel_deg: "°", outline: "", frame_edges: "",
+  box_length: "m", box_width: "m", box_height: "m", layers: "", mass: "kg", refill: "s", spare: "", pallet_height: "m", stack: "", stack_height: "m" };
 const SIZE_LABELS = { box: ["x", "y", "z"], sphere: ["r"], cylinder: ["r", "len"], capsule: ["r", "len"] };
 const PARAM_UNITS = { steps: "", rise: "m", run: "m", width: "m", length: "m", angle_deg: "°", thickness: "m", height: "m",
   frame: "m", leg_pitch: "m", drum_d: "m", roller_d: "m", pitch: "m", stroke: "", side: "", rows: "", columns: "", steer_deg: "°",
@@ -973,6 +981,14 @@ function renderElementForm(id) {
   if (e.type === "robot") {
     row("asset", h("input", { class: "text", type: "text", value: e.asset, spellcheck: "false", list: "lib-ids", title: "lib://NAME (the robot library) or a file path",
       onfocus: loadLibraryIds, onchange: (ev) => update(e.id, { asset: ev.target.value.trim() }) }));
+    row(h("span", { title: "simulator: its joints are the studio's (the joint hold, the sliders). external: a robot program, a separate process, moves it (studio/robot_program.py): joint commands in, state out, over fastmq (MuJoCo)" }, "control"),
+      h("span", { class: "xyz" }, seg([["simulator", "simulator"], ["external", "external program"]], e.control || "simulator", (v) => update(e.id, { control: v }))));
+    if (e.control === "external") {
+      row(h("span", { title: "its gripper's body (a suction cup at its origin); empty: tool0, tcp, ee_link or flange" }, "tool"),
+        h("input", { class: "text", type: "text", value: e.tool || "", placeholder: "auto", spellcheck: "false", onchange: (ev) => update(e.id, { tool: ev.target.value.trim() }) }));
+      row(h("span", { title: "free: the simulation runs on (locked to the clock), the program keeps up. lockstep: each frame waits for the program's answer (repeatable)" }, "sync"),
+        seg([["free", "free"], ["lockstep", "lockstep"]], e.sync || "free", (v) => update(e.id, { sync: v })));
+    }
     row(h("span", { title: "fixed: bolted to the world (an arm on a table); floating: a free body that falls, stands and walks (a legged robot)" }, "base"),
       h("span", { class: "xyz" }, seg([["fixed", "fixed"], ["floating", "floating"]], e.base, (v) => update(e.id, { base: v })),
         h("i", { class: "hint" }, e.base === "fixed" ? "bolted to the world" : "free: falls and moves under physics")));
@@ -1079,7 +1095,7 @@ async function fileGo() {
 }
 
 // ---------- material flow (MuJoCo): live equipment ----------
-const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter", "elevator", "source", "chute", "ir_sensor", "laser_banner"]);
+const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter", "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"]);
 const BELTED = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "elevator"]);
 async function flowCmd(element, cmd) {
   const r = await api("/api/command", { element, ...cmd });
@@ -1109,7 +1125,10 @@ function flowBlock(eid, d) {
     row("parcels", btn("▶ On", { on: true }), btn("■ Off", { on: false }), h("button", { class: "btn small", title: "remove every parcel in the scene", onclick: () => api("/api/command", { clear: true }) }, "Remove all"));
     row("interval s", numInput(p.interval, (v) => flowCmd(eid, { interval: v }), { step: 0.5, min: 0.1 }));
   }
-  if (d.kind === "chute") row("", btn("Empty", { empty: true }, "remove the parcels in it"), btn("Reset count", { reset_count: true }, "the count and the rates start over"));
+  if (d.kind === "pallet") row("pallet", btn("Refill", { refill: true }, "a full pallet now (the boxes left go back first)"),
+    btn("■ No refill", { on: false }, "an empty pallet is not replaced"), btn("▶ Refill when empty", { on: true }), btn("Reset count", { reset_count: true }));
+  if (d.kind === "chute") row("", btn("Empty", { empty: true }, p.stack === "pallet" && p.mode === "keep" ? "take the pallet away (a new, empty one in its place)" : "remove the parcels in it"),
+    btn("Reset count", { reset_count: true }, "the count and the rates start over"));
   if (CONVEYOR_SET.has(d.kind)) {   // how it carries, live; "keep" writes it into the project (a rebuild)
     const tr = st().flow && st().flow.units && st().flow.units[eid];
     const mode = (tr && tr.traction) || p.traction || "project";
@@ -1130,6 +1149,18 @@ function updateFlowLive() {
   const box = document.getElementById("flow-live");
   renderParcelsCard();
   renderController();
+  const rb = document.getElementById("robot-live");
+  if (rb) {
+    const r = flow && flow.robots && flow.robots[rb.dataset.el];
+    const s = (r && r.status) || {};
+    rb.replaceChildren(!r ? h("div", { class: "hint" }, "Press Play (MuJoCo): the link to its program starts with the simulation.")
+      : h("table", { class: "t" }, h("tbody", {}, ...[
+        ["program", pillOf(r.connected, "connected", "not running", "good"), r.connected ? `${r.commands} commands` : "start it (below)"],
+        ["task", s.id ? `#${s.id} ${s.op || ""}` : "–", s.state ? pillOf(s.state !== "error", s.state, s.state, s.state === "error" ? "bad" : "good") : ""],
+        ["gripper", r.holding ? "holding a box" : "empty", `tool ${r.tool} · ${r.sync}`],
+        ...(s.message ? [["message", h("span", { style: "white-space:normal" }, s.message), ""]] : [])].map(([k, v, x]) =>
+          h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
+  }
   if (!box) return;
   const u = flow && flow.units[box.dataset.el];
   if (!u) { box.replaceChildren(h("div", { class: "hint" }, "Press Play: the motors, counts and sensors show here while it runs.")); return; }
@@ -1140,8 +1171,14 @@ function updateFlowLive() {
   if (u.kind === "elevator") out.push(["lift", `level ${f2(u.level)} → ${f2(u.level_set)}`, u.on_deck ? "loaded" : "empty"]);
   if (u.kind === "wheel_sorter") u.steer.forEach((a, i) => out.push([`row ${i}`, `${a.toFixed(0)}° → ${u.steer_set[i].toFixed(0)}°`, `${f2(u.wheels[i].reduce((x, y) => x + y, 0) / u.wheels[i].length)} m/s`]));
   if (u.kind === "source") out.push(["parcels", `${u.spawned} made · ${u.active} of ${u.pool} out`, h("span", {}, pillOf(u.on, "on", "off", "good"), " ", u.blocked ? pillOf(true, "area not clear", "") : "")]);
+  if (u.kind === "pallet") {
+    out.push(["pallet", `${u.on_pallet} on it`, pillOf(u.on, "refills", "no refill", "good")]);
+    out.push(["pallets", `${u.pallets} loaded · ${u.active} of ${u.pool} boxes out`, u.refill_in != null ? `next in ${u.refill_in.toFixed(1)} s` : u.on_pallet ? "" : "empty: Refill"]);
+    if (u.error) out.push(["problem", h("span", { style: "white-space:normal;color:#b91c1c" }, u.error), ""]);
+  }
+  if (u.kind === "chute" && u.stacked !== undefined) out.push(["stacked", `${u.stacked} on the pallet`, u.stack_full ? pillOf(true, "pallet full", "") : "rows, then layers"]);
   if (u.kind === "chute") {
-    out.push(["count", `${u.count} · ${u.inside} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
+    out.push(["count", `${u.count} · ${u.inside + (u.stacked || 0)} in it${u.mode === "keep" ? ` of ${u.capacity}` : ""}`, u.mode === "keep" ? pillOf(u.full, "FULL", "not full") : "removes them"]);
     const r = u.stats || {};
     out.push(["rate", `${Number(r.per_min || 0).toFixed(1)} / min · ${Math.round(r.per_hour || 0)} / h`, `average over ${fmtDur(r.seconds || 0)}`]);
     out.push(["last minute", `${r.last_min || 0}`, "parcels in the last 60 s (simulated)"]);
@@ -1184,7 +1221,7 @@ const fmtDur = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${(s / 60).to
 function renderParcelsCard() {
   const card = $("#parcels-card");
   if (!card || !doc()) return;
-  const sources = doc().elements.filter((e) => e.type === "generator" && e.kind === "source");
+  const sources = doc().elements.filter((e) => e.type === "generator" && (e.kind === "source" || e.kind === "pallet"));
   card.classList.toggle("hidden", !sources.length);
   if (!sources.length) return;
   const flow = st().flow, units = (flow && flow.units) || {};
@@ -1210,11 +1247,12 @@ function renderParcelsCard() {
 function renderController() {
   const box = $("#controller-card"), det = $("#controller-detail");
   if (!box || !doc()) return;
-  const d = doc(), avail = S.ctrlAvail, ctrls = d.controllers || [];
-  const key = JSON.stringify(ctrls.map((c) => c.use));   // the menu's "used" follows the list (one fetch per change)
+  const d = doc(), avail = S.ctrlAvail, all = d.controllers || [];
+  const ctrls = all.filter((c) => (c.type || "inner") === "inner"), ext = all.filter((c) => c.type === "external");
+  const key = JSON.stringify(all.map((c) => c.use));   // the menu's "used" follows the list (one fetch per change)
   if ((!avail || S.ctrlKey !== key) && !S.ctrlLoading) { S.ctrlKey = key; loadControllers(); }
   const infoOf = (use) => (avail && (avail.used.find((x) => x.use === use) || avail.controllers.find((x) => x.use === use))) || null;
-  const setAll = (list) => edit({ action: "project", changes: { controllers: list } });
+  const setAll = (list) => edit({ action: "project", changes: { controllers: [...list, ...ext] } });   // the inner ones; the external kept
   if (S.ctrlSel !== undefined && S.ctrlSel !== null && !ctrls.some((c) => c.use === S.ctrlSel)) S.ctrlSel = null;
   const rows = ctrls.map((c, k) => {
     const info = infoOf(c.use) || {}, [label, cls, why] = ctrlStatus(c, info);
@@ -1226,10 +1264,11 @@ function renderController() {
       h("span", { class: "badge neutral" }, ctrlKindLabel(info.kind || "project")),
       h("span", { class: `pill ${cls}`, title: why }, label));
   });
-  const head = h("div", { class: "card-title ctrl-head" }, "Controllers", h("span", { class: "count-chip" }, ctrls.length ? `${ctrls.filter((c) => c.enabled).length} / ${ctrls.length} on` : "none"),
+  const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "they run in the simulator's loop, once per frame (MuJoCo): signals, interlocks, the IO bridge to an external PLC" }, "Inner controllers"),
+    h("span", { class: "count-chip" }, ctrls.length ? `${ctrls.filter((c) => c.enabled).length} / ${ctrls.length} on` : "none"),
     h("span", { style: "flex:1" }),
     h("button", { class: "btn small " + (S.ctrlAdding ? "" : "primary"), onclick: () => { S.ctrlAdding = !S.ctrlAdding; if (S.ctrlAdding) loadControllers(); renderController(); } }, S.ctrlAdding ? "Done" : "+ Add controller"));
-  const sub = h("div", { class: "hint", style: "margin:-2px 0 8px" }, ctrls.length ? "Run in this order every frame while the physics plays. Click one for its details." : "Without a controller the joints are limp and the motors run at their set speeds.");
+  const sub = h("div", { class: "hint", style: "margin:-2px 0 8px" }, ctrls.length ? "In the simulation loop: in this order, every frame while the physics plays. Click one for its details." : "In the simulation loop, every frame. Without one the joints are limp and the motors run at their set speeds.");
   box.replaceChildren(head, sub,
     rows.length ? h("div", { class: "ctrl-list" }, ...rows) : h("div", { class: "empty-note" }, avail && avail.robots
       ? "No controller. Add the joint hold to keep the robots' joints at their targets while the physics runs, or a line's logic."
@@ -1239,6 +1278,107 @@ function renderController() {
   const sel = ctrls.find((c) => c.use === S.ctrlSel);
   det.classList.toggle("hidden", !sel);
   if (sel) det.replaceChildren(...controllerDetails(sel, ctrls.indexOf(sel), ctrls, infoOf(sel.use) || {}, setAll));
+  externalChanged();
+}
+
+// ---------- external controllers: the project's standalone processes (studio/external.py) ----------
+// A robot program (the robot's IK and motion), a PLC program (a step(io) file run beside the simulation, through the
+// IO bridge), any command. The studio starts them while the project is open (saved, MuJoCo) and keeps their output.
+const extInfo = (use) => (((st() || {}).external || {}).procs || {})[use];
+async function extAct(use, action) { const r = await api("/api/external", { use, action }); if (r.ok) { st().external = r.external; S.extKey = null; externalChanged(); } }
+const extLog = (use) => { const p = extInfo(use); return controllerLog("ext:" + use, p ? { log: p.log } : null, () => extAct(use, "clear_log")); };
+function externalChanged() {   // a process started or stopped: redraw the card; it only printed: only its log
+  const ex = (st() || {}).external || {};
+  const ext = ((doc() || {}).controllers || []).filter((c) => c.type === "external");
+  const key = JSON.stringify([ex.note, Object.entries(ex.procs || {}).map(([k, p]) => [k, p.state, p.pid, p.returncode]), ext, S.extSel, S.extAdding, !!S.ctrlAvail]);
+  if (key !== S.extKey) { S.extKey = key; renderExternal(); return; }
+  const box = document.getElementById("ext-log");
+  if (box && S.extSel) box.replaceChildren(extLog(S.extSel));
+}
+function extName(c) {
+  if (c.use.startsWith("studio:robot_program")) { const m = /--robot\s+(\S+)/.exec(c.args || ""); return `Robot program${m ? " · " + m[1] : ""}`; }
+  return c.use.endsWith(".py") ? `PLC program · ${c.use.replace(/^studio:/, "")}` : c.use;
+}
+function extStatus(c) {   // [label, pill class, detail]
+  const p = extInfo(c.use), note = ((st() || {}).external || {}).note;
+  if (!c.enabled) return ["off", "neutral", "switched off: not started"];
+  if (!p) return ["not started", "mid", note || "starts with the simulation"];
+  if (p.state === "running") return ["running", "good", `pid ${p.pid}`];
+  if (p.state === "stopped") return ["stopped", "neutral", "stopped by hand: Start"];
+  if (p.state === "failed") return ["failed", "bad", "it could not start: its log says why"];
+  return [`exited ${p.returncode}`, p.returncode === 0 ? "neutral" : "bad", "it ended: its log says why; Restart"];
+}
+function renderExternal() {
+  const box = $("#external-card"), det = $("#external-detail");
+  if (!box || !doc()) return;
+  const all = doc().controllers || [], ext = all.filter((c) => c.type === "external"), inner = all.filter((c) => c.type !== "external");
+  const setExt = (list) => edit({ action: "project", changes: { controllers: [...inner, ...list] } });
+  if (S.extSel && !ext.some((c) => c.use === S.extSel)) S.extSel = null;
+  const note = ((st() || {}).external || {}).note;
+  const rows = ext.map((c, k) => {
+    const [label, cls, why] = extStatus(c);
+    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") + (S.extSel === c.use ? " selected" : ""), onclick: () => { S.extSel = c.use; S.extKey = null; externalChanged(); } },
+      h("span", { class: "ctrl-n" }, "⧉"),
+      h("label", { class: "switch mini", title: c.enabled ? "on: the studio runs it (click: off, it stops)" : "off (click: on, it starts)", onclick: (ev) => ev.stopPropagation() },
+        h("input", { type: "checkbox", checked: c.enabled, onchange: (ev) => setExt(ext.map((x, j) => (j === k ? { ...x, enabled: ev.target.checked } : x))) }), h("span")),
+      h("span", { class: "ctrl-name" }, h("b", {}, extName(c)), h("span", { class: "hint mono" }, `${c.use}${c.args ? " " + c.args : ""}`)),
+      h("span", { class: `pill ${cls}`, title: why }, label));
+  });
+  const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "standalone processes beside the simulation: the robot programs, a PLC program, any command" }, "External controllers"),
+    h("span", { class: "count-chip" }, ext.length ? `${ext.filter((c) => extInfo(c.use) && extInfo(c.use).state === "running").length} / ${ext.length} running` : "none"),
+    h("span", { style: "flex:1" }),
+    h("button", { class: "btn small " + (S.extAdding ? "" : "primary"), onclick: () => { S.extAdding = !S.extAdding; if (S.extAdding && !S.ctrlAvail) loadControllers(); renderExternal(); } }, S.extAdding ? "Done" : "+ Add external"));
+  const sub = h("div", { class: "hint", style: "margin:-2px 0 8px" }, "Standalone processes the studio starts beside the simulation (MuJoCo, the project saved) and stops with it: a robot program (IK, motion), a PLC program (through the inner IO bridge). They talk over fastmq shared memory.");
+  box.replaceChildren(head, sub, note && ext.length ? h("div", { class: "alert warning" }, note) : null,
+    rows.length ? h("div", { class: "ctrl-list" }, ...rows) : h("div", { class: "empty-note" }, "None. A robot with control: external needs its robot program; a PLC program runs a cell's logic outside the simulation."),
+    S.extAdding ? externalMenu(ext, setExt) : null);
+  const sel = ext.find((c) => c.use === S.extSel);
+  det.classList.toggle("hidden", !sel);
+  if (sel) det.replaceChildren(...externalDetails(sel, ext, setExt));
+}
+function externalMenu(ext, setExt) {
+  const used = new Set(ext.map((c) => c.use + " " + (c.args || "")));
+  const add = (use, args) => { S.extSel = use; S.extAdding = false; setExt([...ext, { use, type: "external", args, enabled: true }]); };
+  const robots = doc().elements.filter((e) => e.type === "robot");
+  const items = [];
+  for (const r of robots) {
+    const args = `--robot ${r.id}`, inUse = ext.some((c) => c.use.startsWith("studio:robot_program") && (c.args || "").includes(args));
+    items.push(h("div", { class: "ctrl-item" + (inUse ? " dim" : "") },
+      h("div", { class: "ctrl-item-main" }, h("b", {}, `Robot program · ${r.id}`),
+        h("div", { class: "hint" }, r.control === "external" ? "plans and runs its picks and places: IK (the Kinematics tab's solvers), smooth joint moves" : "its control is 'simulator': set it to 'external program' (Designer) for this to move it")),
+      h("div", { class: "ctrl-item-actions" }, inUse ? h("span", { class: "pill neutral" }, "added")
+        : h("button", { class: "btn small primary", onclick: () => add("studio:robot_program", args) }, "Add"))));
+  }
+  const files = ((S.ctrlAvail || {}).controllers || []).filter((c) => c.kind !== "builtin" && !c.error && !/io_bridge/.test(c.use));
+  for (const c of files) {
+    const inUse = used.has(c.use + " ");
+    items.push(h("div", { class: "ctrl-item" + (inUse ? " dim" : "") },
+      h("div", { class: "ctrl-item-main" }, h("b", {}, `PLC program · ${c.name}`), h("div", { class: "hint" }, c.description || c.use), h("div", { class: "hint mono" }, c.use)),
+      h("div", { class: "ctrl-item-actions" }, inUse ? h("span", { class: "pill neutral" }, "added")
+        : h("button", { class: "btn small primary", title: "run its step(io) as a process of its own, through the IO bridge (add the inner controller 'IO bridge' too)", onclick: () => add(c.use, "") }, "Add"))));
+  }
+  const cmd = h("input", { class: "text", type: "text", placeholder: "a command: ./my_robot_driver --fast", spellcheck: "false" });
+  return h("div", { class: "ctrl-menu" }, h("div", { class: "el-group" }, "Robot programs and PLC programs"), ...items,
+    h("div", { class: "form-actions" }, cmd, h("button", { class: "btn small", title: "any program (it reads STUDIO_PROJECT and STUDIO_LINK_NS)", onclick: () => { const v = cmd.value.trim(); if (v) add(v, ""); } }, "Add command")));
+}
+function externalDetails(c, ext, setExt) {
+  const k = ext.indexOf(c), p = extInfo(c.use), [label, cls, why] = extStatus(c);
+  const act = (action) => extAct(c.use, action);
+  const args = h("input", { class: "text", type: "text", value: c.args || "", spellcheck: "false", placeholder: "command-line arguments",
+    onchange: (ev) => setExt(ext.map((x, j) => (j === k ? { ...x, args: ev.target.value.trim() } : x))) });
+  const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "external"), h("span", { class: "d-title" }, extName(c))),
+    kv([["status", h("span", {}, h("span", { class: `pill ${cls}` }, label), " ", h("span", { class: "hint" }, why))],
+      ["command", h("span", { class: "mono", style: "white-space:normal;word-break:break-all" }, p ? p.cmd : "–")]]),
+    h("div", { class: "form" }, h("label", { title: "changing them restarts it" }, "arguments"), args),
+    h("div", { class: "hint" }, "It reads the project file: save the project for it to see an edit (Restart)."),
+    h("div", { id: "ext-log" }, extLog(c.use)),
+    h("div", { class: "form-actions" },
+      h("button", { class: "btn small primary", disabled: !p || p.state === "running", onclick: () => act("start") }, "▶ Start"),
+      h("button", { class: "btn small", disabled: !p || p.state !== "running", onclick: () => act("stop") }, "■ Stop"),
+      h("button", { class: "btn small", disabled: !p, onclick: () => act("restart") }, "↻ Restart"),
+      h("span", { style: "flex:1" }),
+      h("button", { class: "btn small danger", title: "remove it from the project (it stops)", onclick: () => { S.extSel = null; setExt(ext.filter((_, j) => j !== k)); } }, "Remove"))];
+  return out;
 }
 function controllerMenu(ctrls, setAll) {   // the "Add controller" panel: grouped like the IK solver menu
   const avail = S.ctrlAvail;
@@ -1307,22 +1447,22 @@ function controllerDetails(c, k, ctrls, info, setAll) {
 // and above), cleared in the worker, following the latest lines unless switched off
 const LOG_LEVELS = ["debug", "info", "warn", "error"];
 S.logLevel = {}; S.logFollow = true;
-function controllerLog(use, live) {
+function controllerLog(use, live, onClear) {
   const head = h("div", { class: "h log-head" }, "Log");
-  if (!live) return h("div", {}, head, h("div", { class: "hint" }, doc().simulator === "mujoco" ? "Its lines show here once the simulation runs." : "It runs in MuJoCo: its lines show here then."));
+  if (!live) return h("div", {}, head, h("div", { class: "hint" }, doc().simulator === "mujoco" ? "Its lines show here once it runs." : "It runs in MuJoCo: its lines show here then."));
   const entries = live.log || [];
   const lvl = S.logLevel[use] || "debug", min = LOG_LEVELS.indexOf(lvl);
   const n = (l) => entries.filter((e) => e.level === l).length;
   const shown = entries.filter((e) => LOG_LEVELS.indexOf(e.level) >= min);
   const bar = h("div", { class: "log-bar" },
     h("span", { class: "seg small" }, ...LOG_LEVELS.map((l) => h("button", { class: l === lvl ? "active" : "", title: `${l} and above`,
-      onclick: () => { S.logLevel[use] = l; renderController(); } }, `${l === "debug" ? "all" : l === "warn" ? "warn+" : l === "error" ? "errors" : "info+"}`,
+      onclick: () => { S.logLevel[use] = l; if (use.startsWith("ext:")) renderExternal(); else renderController(); } }, `${l === "debug" ? "all" : l === "warn" ? "warn+" : l === "error" ? "errors" : "info+"}`,
       n(l) && l !== "debug" && l !== "info" ? h("span", { class: `count ${l === "error" ? "err" : "warn"}`, style: "margin-left:4px" }, n(l)) : null))),
     h("span", { class: "hint" }, `${shown.length} of ${entries.length}`),
     h("span", { style: "flex:1" }),
     h("label", { class: "chk", title: "keep the newest line in view" }, h("input", { type: "checkbox", checked: S.logFollow, onchange: (ev) => { S.logFollow = ev.target.checked; } }), " follow"),
     h("button", { class: "btn small", title: "empty its log (in the simulation too)", disabled: !entries.length,
-      onclick: async () => { const r = await api("/api/command", { clear_log: live.file }); if (r.ok) { st().flow = r.flow; renderController(); } } }, "Clear"));
+      onclick: onClear || (async () => { const r = await api("/api/command", { clear_log: live.file }); if (r.ok) { st().flow = r.flow; renderController(); } }) }, "Clear"));
   const box = h("div", { class: "log-view" }, ...(shown.length ? shown.map((e) => h("div", { class: `log-line ${e.level}` },
     h("span", { class: "log-t" }, e.t.toFixed(2)), h("span", { class: "log-l" }, e.level), h("span", { class: "log-x" }, e.text)))
     : [h("div", { class: "hint", style: "padding:6px" }, entries.length ? "nothing at this level" : "nothing logged yet (io.log, io.warn, io.error …)")]));
@@ -1340,7 +1480,7 @@ const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "sta
 const CURVED_KINDS = new Set(["curved_belt", "curved_roller", "curved_wall"]);
 const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 const PLACEABLE = ["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator",
-  "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "curved_wall", "stairs", "ramp"];
+  "source", "pallet", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "curved_wall", "stairs", "ramp"];
 S.placeFrom = "clicks";
 const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"],
   ["align", "align (tracking)"], ["polar", "polar 15°"], ["grid", "grid"]];
@@ -2548,6 +2688,7 @@ function onEvent(ev) {
       break;
     }
     case "flow": s.flow = ev.flow; updateFlowLive(); break;
+    case "external": s.external = ev.external; externalChanged(); break;
     case "tool": s.tool = ev.tool; renderToolStatus(); break;
     case "sketch": s.sketch = { active: ev.active, selection: ev.selection }; renderSketchManager(); break;
     case "toast": toast(ev.kind || "info", ev.text); break;

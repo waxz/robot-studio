@@ -19,6 +19,13 @@ PLC scan; `reset(io)`, if there is one, when the simulation starts over. Everyth
     io.memory                     a dict kept between scans (cleared on reset)
     io.log(*text, level="info")   a line in the controller's log (its details card shows it, filtered by level);
     io.debug / io.info / io.warn / io.error(*text)    the same at that level
+    io.element(id)                an element: kind, pos, yaw_deg, params (defaults filled in)
+    io.to_world(id, [x, y, z])    a point in an element's frame (a conveyor's: x along it) in the world
+    io.pallet(id)                 the boxes on a pallet, the top one first: id, pos, top (its top centre), yaw_deg, size
+    io.robot(id)                  a robot moved by its robot program (control: external): .connected, .status,
+                                  .joints, .tool, .holding. Its tasks come from an external controller (a PLC:
+                                  studio/external_controller.py, whose io adds .request, .done, .failed)
+    io.params                     the controller's own params (its entry in the project)
 
 The blocks below are such logic, packaged: list them in the controller and step them all:
 

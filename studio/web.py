@@ -63,6 +63,7 @@ URL, so /viser/ works without changes to viser.
     POST /api/ik_solve           {"element", "frame", "pos", "rpy_deg"?, "solver", "orientation"?}: run, verify
     POST /api/ik_bench           {"element", "frame", "solver", "n"?, "orientation"?}: random reachable targets
     POST /api/new_controller     controller.py in the project folder, from the template; the project uses it
+    POST /api/external           an external controller's process: {use, action: start | stop | restart | clear_log}
     POST /api/ik_new_solver      {"name"}: a new solver file from the example, in the workspace
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
@@ -346,6 +347,8 @@ class _Handler(BaseHTTPRequestHandler):
                                                                          target=data.get("target"))})
                 app.stop_tool()
                 return self._json({"ok": True, "tool": None})
+            if path == "/api/external":  # an external controller (a process): {use, action: start|stop|restart|clear_log}
+                return self._json({"ok": True, "external": app.external_action(data["use"], data.get("action", "restart"))})
             if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
                 return self._json({"ok": True, **app.controllers_available()})
             if path == "/api/paste_at":  # a copy of an element at a point (no preview): {element, x, y, turn?}

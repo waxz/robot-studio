@@ -760,6 +760,63 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - Chutes: a parcel's centre inside the bin counts it; `delete` returns it to the pool, `keep` leaves it and the chute
   is full at `capacity` until emptied. Each keeps the times it counted: its rates per minute and per hour (averaged
   since counting started) and the count of the last minute, reset with its count.
+- Held parcels: out of the pool but held still by the code, not the physics (no contacts, gravity compensated, no
+  velocity): on a pallet's stack, at a robot's tool, gliding onto a stack. They are out of the traction, the chutes'
+  counts, the sources' area checks and the robot's place check.
+- Pallets (`kind: pallet`, a source): a full pallet's boxes (`pallet_grid`: one size, columns along x, rows along y, a
+  1 cm gap, every other layer turned 90 degrees when as many fit) plus `spare` make the pool; loaded at a reset, again
+  `refill` s after it is empty (if the pool has them back), or by the `refill` command. The boxes are held until a
+  gripper takes one.
+- Robots moved by a robot program (`control: external`; `ExternalArm` in flow.py, studio/robot_link.py,
+  studio/robot_program.py). The split is a real cell's: the simulator is the robot's drives and gripper, the line's
+  controller (`step(io)`) is the PLC, the robot program is the robot controller, a separate process.
+  - First version (replaced): a `Picker` in flow.py planned and ran the arm inside the physics loop (its own IK on a
+    scratch MjData, the task logic, the trajectory). That made the simulator the robot controller: a real program
+    could not take its place, nothing was fed back, and the IK duplicated the Kinematics tab's solvers.
+  - The simulator: at every physics step the joints follow the latest command's reference q + dq (t - t_cmd), held
+    at most `robot_link.HOLD` (0.1 s) ahead, within their limits, set kinematically (ideal position servos; gravity
+    compensated), and set again after the frame's last step so the state reported is the reference. The suction
+    gripper: while `grip` is on and nothing is held, the box whose top face is within 3 cm under the tool body's
+    origin is taken off its pallet and follows the tool; off, it is a free parcel where it is. After every frame the
+    state goes out (joints, velocities, tool pose, holding).
+  - The program: tasks queue; a pick or a place is planned when it starts (IK through studio.ik_plugins on the robot's
+    own URDF with Pinocchio, the tool pointing down at the yaw or yaw + 180 degrees, whichever moves the joints
+    less; its approach axis found from the last joint), then sampled at the time of each state (simulated seconds:
+    it pauses with the simulation, follows 4x) and answered with a command. Grip and release wait for the
+    simulator's `holding` (1 s, else an error with the reason). Time going backwards (a reset, a rebuild): tasks
+    dropped, the reference starts where the robot is.
+  - The link: fastmq shared memory, one writer and one reader per topic, JSON. A writer starts a fresh segment, a
+    reader re-attaches when its writer is gone (closed or dead), so either side restarts freely; the worker closes
+    the old scene's topics when it rebuilds. `sync: lockstep`: after publishing a state the worker waits (up to 1 s)
+    for the command that answers it; the pallet line runs 4.6 x real time that way with the program in its own
+    process, and the test runs it.
+  - Found on the way: the fastmq binding's subscriber with `connect_timeout=0` never attached (the C++ connect loop
+    runs only while the timeout lasts); the binding now gives it at least 100 ms after it has found the segment.
+- Inner and external controllers (`ControllerRef.type`). Inner: in the simulator's loop, once per frame (step(io)
+  files, the joint hold): signals and fast logic. External: standalone processes (studio/external.py), the parts a
+  real cell runs on their own computers: the robot controller (studio.robot_program) and the PLC (a step(io) file
+  run by studio.external_controller), or any command.
+  - The IO bridge (studio/controllers/io_bridge.py, an inner controller) is the fieldbus between them: every frame it
+    sends the inputs (every unit's live state, the pallets' boxes, the parcels on each conveyor, the robots as the
+    simulator has them) and applies the PLC's outputs (commands, notes). The external runner gives the PLC file the
+    same io as an inner controller, built on those messages; so a cell's logic moves out of the simulator unchanged
+    (examples/pallet_line: controller.py became plc.py). `lockstep: 1` in its params waits for the PLC's answer.
+  - Each topic has one reader: the robot's `task` and `status` are the PLC's, so the simulator no longer reads them
+    (the robot program puts its status into its commands too, for Explore). io.robot in an inner controller only
+    reads the robot.
+  - The studio runs the external ones while the project is open, saved and on MuJoCo; a changed entry restarts its
+    process, a removed or switched-off one stops; rebuilds and resets do not touch them (they re-attach). Their
+    output is a log: "<t> <LEVEL> <text>" lines at that level and simulated time, others at info (error for a
+    traceback or an "error" line). They die with the studio: SIGTERM by the kernel (PR_SET_PDEATHSIG) when it dies
+    however it dies, all started from one long-lived thread (the signal follows the starting thread: started from a
+    web request's thread, a process died when the request ended); atexit stops them on a normal exit.
+  - fastmq subscribers reconnect by themselves (the binding): one made before its publisher attaches when it comes;
+    one whose publisher is gone and whose topic is a new segment (another inode and ctime) re-attaches; the size check
+    runs at every attach. So the processes start in any order and restart freely.
+- Stacking chutes (`mode: keep`, `stack: pallet`): a pallet on the bin's floor (the slide ends on it); a parcel that
+  lands is held and glides (0.6 s, an arc) to its place: rows along x, the next row along y, the next layer on the
+  tallest of the last (a shelf packing, long side along x); `stack_height` caps it, then `stack_full` and the next
+  parcels stay where they fall. Empty parks the stack (a new pallet).
 - Sensors: `mj_ray` against geom group 3 (parcels only); blocked state, rising edges; the app draws the beams green or
   red, redrawn only when a beam changes.
 - The controller (the line's PLC program): `controller:` in the project names a Python file; the worker loads it at
@@ -1174,12 +1231,16 @@ robot_studio/
     cad/                dxf.py (reading, cropping, walls), sketch.py (trim, extend, intersections)
     kinematics.py       Pinocchio: DoF, Jacobians, IK;  arm_design.py: axis geometry, analytical IK
     ik_plugins.py + ik_solvers/            IK solver plugins (built in, examples)
-    controller_plugins.py + controllers/   controller plugins (generic ones that ship)
+    controller_plugins.py + controllers/   controller plugins (generic ones that ship; io_bridge.py, the fieldbus)
+    external.py         external controllers: the studio's process manager
+    external_controller.py                 runs a step(io) file as an external PLC program, over the IO bridge
+    robot_program.py    the robot program (tasks, IK, joint moves);  robot_link.py: fastmq topics, JSON messages
     protocol.py         worker messages
     workers/            base.py, inspect.py, shapes.py (terrain, equipment), builtin_worker.py, mujoco_worker.py
                         (+ mujoco_urdf.py), isaac_worker.py, flow.py (material flow), controls.py (control blocks),
                         controller_template.py
-  examples/             anymal_d, industrial_arms, factory_layout, conveyor_line, merge_demo, long_line; robots/ (the
+  examples/             anymal_d, industrial_arms, factory_layout, conveyor_line, merge_demo, long_line, pallet_line;
+                        robots/ (the
                         library)
   tools/                screenshot.py, readme_screenshots.sh, setup.sh, make_example_layout.py, vendor_model.py,
                         validate_models.py + models.yaml, bench_flow.py
@@ -1200,9 +1261,10 @@ robot_studio/
 | M6 | Layouts and equipment (3.15): DXF floor plans (layers, walls, blocks, crop), generated conveyors, terrain. **Done** 2026-12-05/06 | the factory example: a plan, walls, equipment placed on it |
 | M7 | Material flow and controllers (3.16, 3.19): parcels, motors, sources, chutes, sensors, measuring curtain; controllers as plugins with logs. **Done** 2026-12-05 | the merge demo: 90 s, 75 parcels, none lost |
 | M8 | Designer (3.17, 3.18): sketch like CAD (snaps, tracking, live marks, trim and extend), placing with previews, walls from the sketch, copy and paste, undo and redo, drawing import with crop; Explore by equipment with relations. **Done** 2026-12-05/06 | checked in a browser (Playwright) after each change |
+| M9 | The robot cell (3.16): pallets and stacking chutes; robots moved by an external robot program (tasks, IK, joint moves on the simulation clock); inner and external controllers, the IO bridge, the studio's process manager; fastmq shared memory with reconnecting subscribers. **Done** 2026-12-06 | examples/pallet_line: the PLC and the robot program in their own processes unload a pallet onto a belt, in lockstep in the test |
 | Later | Custom viser client components if the panels are outgrown, simulator camera stream (video), sensors on robots, policies, record and replay, MuJoCo static-page export (option B) | |
 
-### 9.1 Next steps (2026-12-06)
+### 9.1 Next steps (2026-12-06, updated after M9)
 
 In this order:
 
@@ -1213,8 +1275,12 @@ In this order:
    robot without collision geometry, and offer a per-robot option to collide with its visual meshes (convex hulls).
    The same model's masses are placeholders (0.01 kg per link, 0.16 kg against about 0.8 kg): extend the checks
    with an expected total mass from the library entry (`robot.yaml`), checked against the compiled model.
-3. **Robots in the line's controllers.** `io` reaches the equipment only; a cell where an arm picks from a conveyor
-   needs `io` to read joint states and set joint targets (and an IK call), so one controller runs both.
+3. **The robot cell, further (M9 is the first version).** A camera with detection in place of `io.pallet()` in the
+   PLC; the PLC synchronised to an external real-time controller (a shared clock instead of lockstep); gripper force
+   and suction failures; a C++ example node speaking the link with `fastmq::Blob`; the robot program's `--robot`
+   pre-filled from the project's `control: external` robots.
+   (Robots in the line's controllers, the former step 3, is done by M9: the PLC's `io.robot(id)` sends tasks to
+   the robot program.)
 4. **Material flow in Isaac** (D11), or the decision written down that it stays MuJoCo only.
 5. **Housekeeping.**
    - The README screenshots predate the Designer's previews, the controller cards and the crop dialog: regenerate

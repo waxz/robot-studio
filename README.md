@@ -207,6 +207,48 @@ lines.
 `tools/bench_flow.py examples/long_line` runs it without a browser and reports the real-time factor and where each
 frame's time goes (the simulation alone: about 1.9x real time with 170 parcels on w1; the app plays it at 1x).
 
+Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
+of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an
+empty pallet is replaced after `refill` seconds (or with Refill in Explore). A **chute** in `keep` mode with
+`stack: pallet` stacks each parcel it receives on a pallet in the bin, no robot needed: rows, then layers up to
+`stack_height`; it is full at its capacity or when the stack is, and Empty takes the pallet away.
+
+A project's controllers are of two types (Project tab, `controllers:` with `type: inner | external`):
+
+- **inner controllers** run in the simulator's loop, once per frame (MuJoCo): `step(io)` files and the built-in joint
+  hold. They deal with signals: a line's interlocks, and the **IO bridge** (`studio:io_bridge.py`), which forwards
+  the simulation's signals (sensors, conveyors, chutes, the boxes on the pallets, the robots) to an external PLC
+  every frame and applies the PLC's commands.
+- **external controllers** are standalone processes the studio starts beside the simulation (MuJoCo, the project
+  saved), shows (state, command line, their output as a log by level) and stops: Start, Stop, Restart, or switch one
+  off. They keep running through rebuilds and resets and re-attach by themselves; a changed entry restarts its
+  process; they die with the studio. Three kinds:
+  - a **robot program** (`use: studio:robot_program`, `args: --robot arm`): it moves a robot whose `control` is
+    `external` (Designer) as a robot controller moves a real one. The simulator only executes its joint commands
+    (positions and velocities, at every physics step) and the robot's suction gripper (`grip` takes the box under
+    the tool; `tool`: auto finds tool0, tcp, ee_link or flange), and sends the robot's state back after every frame.
+    The program takes tasks (pick, place, home, stop), plans them with the Kinematics tab's IK solvers (`--solver`,
+    default `num`) and smooth joint-space moves timed in simulated seconds (it pauses with the simulation, keeps up
+    at 4x), and streams the joint commands;
+  - a **PLC program**: a `step(io)` file (`use: plc.py`), run by `studio.external_controller` with the same `io` as
+    an inner controller, through the IO bridge; its `io.robot("arm").request("pick", pos=..., yaw_deg=...)` sends a
+    task to that robot's program, `done()` / `failed()` follow it; `io.pallet(id)` lists the boxes on a pallet (what
+    a camera would report);
+  - **any command** (a C++ driver, ...), with `STUDIO_PROJECT` and `STUDIO_LINK_NS` set.
+
+They all talk over fastmq shared memory (`studio/robot_link.py`: per robot `state`, `command`, `task`, `status`; the
+bridge's `inputs` and `outputs`; JSON messages). The fastmq Python binding goes into the studio's venv and the
+MuJoCo worker's (Install, below); without it the scene still runs, with a warning, and an external robot stays where it is. Its subscribers
+re-attach by themselves (one may start before its publisher; a publisher that restarts is followed), so any of the
+processes can start in any order and restart. With `sync: lockstep` on a robot (and `lockstep: 1` in the IO bridge's
+params) the simulator waits each frame for the program's (the PLC's) answer: repeatable runs; `free` (the default)
+runs on with the clock.
+
+`examples/pallet_line`: a FANUC CRX-10iA unloads a pallet onto a belt that ends in a stacking chute: the IO bridge
+(inner), `plc.py` (the cell's PLC program, external) and the arm's robot program (external), started by the studio:
+
+    ~/.venv-studio/bin/studio serve examples --project pallet_line                       # then Play
+
 ![A merge line: two inductions zipper-merging, the wheel deck sorting, the controller's log of measured parcels](docs/images/merge_line.jpg)
 
 ### Projects, workspaces and the robot library
@@ -253,6 +295,15 @@ uv pip install --python ~/.venv-studio/bin/python -e ".[dev,visual]"
 ~/.venv-studio/bin/python -m pytest -q
 ```
 
+External controllers (robot programs, a PLC program; see the material flow above) talk over
+[fastmq](https://github.com/waxz/fastmq) shared memory. Its Python binding goes into the studio's venv and the MuJoCo
+worker's (it builds with a C++17 compiler and CMake; pybind11 is fetched):
+
+```bash
+uv pip install --python ~/.venv-studio/bin/python git+https://github.com/waxz/fastmq   # or a local clone's path
+uv pip install --python ~/.venv-mujoco/bin/python git+https://github.com/waxz/fastmq
+```
+
 A simulator venv is named in `studio.toml` as `python = ".../bin/python"` under `[simulators.mujoco]` or
 `[simulators.isaac]` (Isaac also needs `accept_eula = true`); `studio doctor` lists what it is missing.
 
@@ -290,6 +341,9 @@ above.
 - `examples/merge_demo`: a merge line after plc_simulator's demo: two side inductions with merge gates and triangular
   merge pieces, a measuring light curtain, a wheel sorter with a wedge and a branch, chutes with slides; its logic in
   `controller.py`.
+- `examples/pallet_line`: a robot arm unloads a pallet onto a belt; a chute at its end stacks the boxes on a pallet.
+  The cell's PLC program and the arm's robot program are external controllers (their own processes); the IO bridge
+  is the inner one.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

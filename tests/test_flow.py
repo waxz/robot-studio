@@ -284,3 +284,235 @@ def test_catch_up_per_conveyor_live_traction_and_chute_rates():
     surface = [q for q in rollers if q["role"] == "surface"]
     assert len(surface) == 1 and surface[0]["collide"] and not surface[0]["draw"] and surface[0]["size"][0] == pytest.approx(2.0)
     assert all(not q["collide"] for q in rollers if "/roller" in q["name"])
+
+
+def test_pallet_grid():
+    from studio.workers.shapes import EQUIPMENT_DEFAULTS, pallet_grid
+
+    p = {**EQUIPMENT_DEFAULTS["pallet"], "length": 0.6, "width": 0.8, "box_length": 0.25, "box_width": 0.18,
+         "box_height": 0.2, "layers": 3}
+    grid = np.asarray(pallet_grid(p))
+    assert len(grid) == 3 * 2 * 4  # 2 along x, 4 along y, 3 layers
+    assert np.all(grid[:, 0] - 0.125 >= 0) and np.all(grid[:, 0] + 0.125 <= 0.6)  # on the pallet
+    assert np.all(np.abs(grid[:, 1]) + 0.09 <= 0.4)
+    assert sorted(set(np.round(grid[:, 2], 3))) == pytest.approx([0.144 + 0.1 + 0.002 + 0.2 * k for k in range(3)])
+    turned = np.asarray(pallet_grid({**p, "length": 0.76, "width": 0.76, "box_length": 0.37, "box_width": 0.25}))
+    assert set(turned[:, 3]) == {0.0, 90.0}  # as many fit turned: every other layer is (they interlock)
+
+
+def _fastmq() -> bool:
+    try:
+        import fastmq  # noqa: F401
+    except ImportError:
+        return False
+    return hasattr(fastmq, "Publisher")
+
+
+needs_fastmq = pytest.mark.skipif(not _fastmq(), reason="no fastmq Python binding (uv pip install ./fastmq)")
+
+
+@pytest.fixture(autouse=False)
+def link_ns(monkeypatch):
+    """A namespace of the test's own for the robot topics; its shared-memory segments removed afterwards."""
+    from studio import robot_link as rl
+
+    ns = f"test{os.getpid()}"
+    monkeypatch.setenv("STUDIO_LINK_NS", ns)
+    yield ns
+    import fastmq
+
+    for kind in rl.KINDS:
+        fastmq.unlink(rl.topic("arm", kind, ns))
+
+
+@needs_fastmq
+def test_robot_link_reattaches_and_drops_stale_messages(link_ns):
+    """A reader attaches when its writer is there and re-attaches when the writer is replaced (a restart); a new
+    writer starts empty, so nothing from before reaches the reader."""
+    from studio import robot_link as rl
+
+    name = rl.topic("arm", "status")
+    r = rl.Reader(name)
+    assert not r.connected and r.latest() is None
+    w = rl.Writer(name)
+    assert w.send({"n": 1}) and w.send({"n": 2})
+    assert r.connected and r.latest() == {"n": 2}
+    w.send({"n": 3})
+    w.close()
+    w2 = rl.Writer(name)  # the program restarted: a fresh topic
+    w2.send({"n": 10})
+    assert r.drain() == [{"n": 10}]
+    w2.close()
+
+
+@needs_mujoco
+@needs_fastmq
+def test_external_robot_follows_joint_commands(link_ns):
+    """A robot with control: external is the program's: its joints follow the commands (with the velocity between
+    them), not gravity; the state topic reports them."""
+    from studio import library as lib
+    from studio import robot_link as rl
+
+    ns = link_ns
+    p = Project.model_validate({"name": "arm", "simulator": "mujoco", "elements": [
+        {"id": "ground", "type": "ground"},
+        {"id": "arm", "type": "robot", "asset": "lib://ur5e", "base": "fixed", "control": "external"}]})
+    root = Path(__file__).parents[1] / "examples" / "pallet_line"  # a project folder: the library is beside it
+    proj = worker_payload(p, root, library=lib.library_dirs(project_dir=root))
+    with WorkerClient("mujoco", MUJOCO_PY, env={**os.environ, "STUDIO_LINK_NS": ns}) as w:
+        w.request({"op": "build", "project": proj}, timeout=120)
+        state = rl.Reader(rl.topic("arm", "state"))
+        r = w.request({"op": "step", "n": 50})
+        assert r["flow"]["robots"]["arm"]["tool"] == "tool0" and not r["flow"]["robots"]["arm"]["connected"]
+        cmd = rl.Writer(rl.topic("arm", "command"))  # the program, played by the test
+        assert w.request({"op": "command", "command": {}})["flow"]["robots"]["arm"]["connected"]
+        assert max(abs(v) for v in r["joints"]["arm"].values()) < 1e-6  # held where it starts, not falling
+        st = state.latest(timeout=1.0)
+        assert st["holding"] is False and set(st["joints"]) == set(r["joints"]["arm"])
+        t = st["t"]
+        cmd.send({"t": t, "q": {"shoulder_lift_joint": -1.0, "elbow_joint": 0.5}, "dq": {"elbow_joint": 1.0},
+                  "grip": False})
+        r = w.request({"op": "step", "n": 25})  # 0.05 s later: the velocity carried it on
+        j = r["joints"]["arm"]
+        assert j["shoulder_lift_joint"] == pytest.approx(-1.0, abs=1e-6)
+        assert j["elbow_joint"] == pytest.approx(0.5 + 0.05, abs=0.005)
+        r = w.request({"op": "step", "n": 200})  # past the hold: it stops where the extrapolation ended
+        assert r["joints"]["arm"]["elbow_joint"] == pytest.approx(0.5 + rl.HOLD, abs=0.005)
+        cmd.close()
+
+
+@needs_mujoco
+@needs_fastmq
+def test_pallet_cell_with_inner_bridge_external_plc_and_robot_program(link_ns, monkeypatch):
+    """examples/pallet_line as a real cell, in three processes: the simulator (the MuJoCo worker) with the inner
+    controller io_bridge forwarding the signals; the PLC program (plc.py, an external controller) asking for picks and
+    places; the robot program (an external controller) planning them and streaming joint commands. The studio's
+    process manager starts the two external ones. Lockstep (the bridge and the arm), so it is repeatable. Boxes come
+    off the pallet, stand upright on the belt along its travel, and the chute stacks them."""
+    import time
+
+    from studio import library as lib
+    from studio.external import ExternalControllers
+    from studio.project import load_project
+
+    path = Path(__file__).parents[1] / "examples" / "pallet_line" / "project.yaml"
+    project = load_project(path)
+    proj = worker_payload(project, path.parent, library=lib.library_dirs(project_dir=path.parent))
+    for e in proj["elements"]:
+        if e["id"] == "arm":
+            e["sync"] = "lockstep"
+    proj["controller_params"] = {f: {"lockstep": 1.0} for f in proj["controller_files"]}
+    ext = ExternalControllers()
+    try:
+        with WorkerClient("mujoco", MUJOCO_PY, env={**os.environ, "STUDIO_LINK_NS": link_ns}) as w:
+            scene = w.request({"op": "build", "project": proj}, timeout=120)["scene"]
+            ext.sync(project, path)
+            assert sorted(ext.state()["procs"]) == ["plc.py", "studio:robot_program"]
+            t0 = time.monotonic()
+            while True:
+                r = w.request({"op": "step", "n": 1})
+                fl = r["flow"]
+                if fl["robots"]["arm"]["connected"] and any("PLC connected" in x["text"] for c in fl["controllers"] for x in c["log"]):
+                    break
+                assert time.monotonic() - t0 < 60, ext.state()
+                time.sleep(0.05)
+            r = _run(w, 40)
+            fl = r["flow"]
+            u, arm = fl["units"], fl["robots"]["arm"]
+            errors = [x["text"] for c in fl["controllers"] for x in c["log"] if x["level"] == "error"]
+            plc_log = ext.state()["procs"]["plc.py"]["log"]
+            assert not errors and not [x for x in plc_log if x["level"] == "error"], (errors, plc_log)
+            assert arm["status"].get("state") != "error", arm
+            placed = u["pallet_in"]["notes"].get("placed", 0)  # the PLC's note, through the bridge
+            assert placed >= 5 and u["pallet_in"]["on_pallet"] <= 24 - placed
+            assert u["pallet_out"]["stacked"] >= 3
+            idx = [i for i, b in enumerate(scene["bodies"]) if "/parcel" in b["name"]]
+            pos = np.asarray(r["poses"]["pos"])[idx]
+            quat = np.asarray(r["poses"]["quat"])[idx]
+            belt = (pos[:, 2] > 0.7) & (pos[:, 2] < 1.0) & (np.abs(pos[:, 1] + 0.85) < 0.3) & (pos[:, 0] > -0.5) & (pos[:, 0] < 4.9)
+            assert belt.sum() >= 1
+            for p_, q_ in zip(pos[belt], quat[belt]):
+                assert p_[2] == pytest.approx(0.75 + 0.1, abs=0.02)  # standing on the belt
+                w_, x_, y_, z_ = q_
+                yaw = np.degrees(np.arctan2(2 * (w_ * z_ + x_ * y_), 1 - 2 * (y_ * y_ + z_ * z_)))
+                assert min(abs(yaw) % 180, 180 - abs(yaw) % 180) < 5  # along the travel (x)
+            assert ext.state()["procs"]["plc.py"]["state"] == "running"
+    finally:
+        ext.close()
+    import fastmq
+
+    from studio import robot_link as rl
+
+    for kind in ("inputs", "outputs"):
+        fastmq.unlink(rl.topic(rl.BRIDGE, kind, link_ns))
+
+
+def test_external_controllers_run_as_processes(tmp_path, monkeypatch):
+    """The studio's process manager: an entry's command line, its output as a log by level (sim-time lines from
+    io.log, plain lines, a traceback), restart on a changed entry, stop when the entry goes."""
+    import sys
+    import time
+
+    from studio.external import ExternalControllers, command_of
+
+    proj_file = tmp_path / "project.yaml"
+    proj_file.write_text("schema_version: 1\nname: x\n")
+    (tmp_path / "plc.py").write_text("def step(io):\n    pass\n")
+    (tmp_path / "tool.py").write_text(
+        "import sys, time\nprint('  1.50 WARN  low pressure', flush=True)\nprint('hello', flush=True)\n"
+        "print('Error: boom', flush=True)\ntime.sleep(30)\n")
+    py = sys.executable
+    assert command_of("studio:robot_program", "--robot arm", proj_file) == [py, "-m", "studio.robot_program", str(proj_file), "--robot", "arm"]
+    assert command_of("plc.py", "", proj_file)[:4] == [py, "-m", "studio.external_controller", str(tmp_path / "plc.py")]
+    assert command_of("tool.py", "-v", proj_file) == [py, str(tmp_path / "tool.py"), "-v"]
+    assert command_of("./drv --fast", "-x", proj_file) == ["./drv", "--fast", "-x"]
+
+    def project(entries):
+        return Project.model_validate({"name": "x", "controllers": entries})
+
+    ext = ExternalControllers()
+    try:
+        ext.sync(project([{"use": "tool.py", "type": "external"}, {"use": "plc.py"}]), proj_file)
+        assert list(ext.state()["procs"]) == ["tool.py"]  # the inner one is not a process
+        t0 = time.monotonic()
+        while len(ext.state()["procs"]["tool.py"]["log"]) < 4 and time.monotonic() - t0 < 10:
+            time.sleep(0.05)
+        log = ext.state()["procs"]["tool.py"]["log"]
+        got = [(x["level"], x["text"]) for x in log[1:4]]
+        assert got == [("warn", "low pressure"), ("info", "hello"), ("error", "Error: boom")], log
+        assert log[1]["t"] == 1.5 and log[1]["sim"]
+        pid = ext.state()["procs"]["tool.py"]["pid"]
+        ext.sync(project([{"use": "tool.py", "type": "external", "args": "-v"}]), proj_file)  # changed: restarted
+        assert ext.state()["procs"]["tool.py"]["pid"] not in (None, pid)
+        ext.action("tool.py", "stop")
+        assert ext.state()["procs"]["tool.py"]["state"] == "stopped"
+        ext.sync(project([]), proj_file)  # gone: stopped and forgotten
+        assert ext.state()["procs"] == {}
+        ext.sync(project([{"use": "tool.py", "type": "external"}]), None)  # not saved: nothing runs, and why
+        assert ext.state()["procs"] == {} and "save the project" in ext.state()["note"]
+    finally:
+        ext.close()
+
+
+@needs_mujoco
+def test_pallet_without_a_robot_refill_and_a_full_stack():
+    """A pallet keeps its boxes until a gripper takes them; refill and reset by command. A stacking chute whose
+    pallet has room for one layer is full when it is, and the next parcels pile up."""
+    proj = _project(_gen("pal", "pallet", pos=(0, 3, 0), refill=0.0),
+                    _gen("src", "source", pos=(0.1, 0, 0), interval=1.0, jitter=0.0, pool=12, min_length=0.3,
+                         max_length=0.3, min_width=0.25, max_width=0.25, min_height=0.2, max_height=0.2),
+                    _gen("belt", "belt", length=2.0, speed=1.0, accel=4.0),
+                    _gen("bin", "chute", pos=(2.6, 0, 0), length=0.72, width=0.65, wall=0.3, slide=0.6,
+                         entry_height=0.75, mode="keep", stack="pallet", stack_height=0.25, capacity=20))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": proj})
+        r = _run(w, 14)
+        u = r["flow"]["units"]
+        assert u["pal"]["on_pallet"] == u["pal"]["active"] == 27  # 3 x 3 a layer, still there
+        # 0.64 x 0.57 of pallet: two 0.3 x 0.25 boxes a row, two rows, one layer
+        assert u["bin"]["stacked"] == 4 and u["bin"]["stack_full"] and u["bin"]["full"]
+        assert u["bin"]["count"] >= 4 and u["bin"]["inside"] >= 1  # the next ones in the bin, not on the pallet
+        u = w.request({"op": "command", "command": {"element": "bin", "empty": True}})["flow"]["units"]
+        assert u["bin"]["stacked"] == 0 and not u["bin"]["full"]
+        u = w.request({"op": "command", "command": {"element": "pal", "refill": True}})["flow"]["units"]
+        assert u["pal"]["pallets"] == 2

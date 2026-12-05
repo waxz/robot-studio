@@ -188,6 +188,9 @@ class MujocoWorker(SimWorker, ContactLimits):
                                        "implicit": mujoco.mjtIntegrator.mjINT_IMPLICIT,
                                        "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST}[opts["integrator"]]
 
+        if getattr(self, "flow", None) is not None:  # the last scene's robot topics: let go (their programs re-attach)
+            self.flow.close()
+            self.flow = None
         warnings: list[dict] = []
         sources: dict[str, float] = {}  # element id -> reference mass
         flow_parts: dict[str, list] = {}    # element id -> [(body name, shape)]: the material flow's equipment
@@ -235,7 +238,7 @@ class MujocoWorker(SimWorker, ContactLimits):
                         body.add_geom(type=GEOM_TYPES[shape["type"]], size=_mj_size(shape), rgba=shape["rgba"],
                                       **{"friction": [shape["friction"], 0.005, 0.0001], **mass, **extra})
                     flow_parts.setdefault(el["id"], []).append((shape["name"], shape))
-                if el["type"] == "generator" and el.get("kind") == "source":  # its parcels, parked until spawned
+                if el["type"] == "generator" and el.get("kind") in fl.POOLED:  # its parcels, parked until spawned
                     slots = []
                     for k, spec_ in enumerate(fl.pool_specs(el)):
                         name = f"{el['id']}/parcel{k}"
@@ -265,14 +268,17 @@ class MujocoWorker(SimWorker, ContactLimits):
                     continue
                 d.qpos[m.jnt_qposadr[jid]] = value
         self.flow = None
-        if any(e["type"] == "generator" and e.get("kind") in _flow_kinds() for e in project["elements"]):
+        if any((e["type"] == "generator" and e.get("kind") in _flow_kinds()) or
+               (e["type"] == "robot" and e.get("control") == "external") for e in project["elements"]):
             from studio.workers.flow import Flow
 
             bid = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)  # noqa: E731
             self.flow = Flow(m, d, project["elements"],
                              {e: [(bid(n), sh) for n, sh in parts] for e, parts in flow_parts.items()},
                              {e: [{"body": bid(x["name"]), **x} for x in slots] for e, slots in flow_parcels.items()},
-                             traction=opts.get("traction", "kinematic"), controllers=project.get("controller_files") or [])
+                             traction=opts.get("traction", "kinematic"), controllers=project.get("controller_files") or [],
+                             controller_params=project.get("controller_params") or {})
+            warnings += [{"element": None, "message": x} for x in self.flow.warnings]
             for c in self.flow.ctrls:
                 if c["error"]:
                     warnings.append({"element": None, "message": f"controller {Path(c['file']).name}: {c['error']}"})
