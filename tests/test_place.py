@@ -199,3 +199,76 @@ def test_frames_trimmed_where_conveyors_meet():
     assert len(main) == 2  # the left frame, cut where the side belt lies over it
     side = [q for q in expand(els["side"]) if q["name"].split("/")[1].startswith("frame") and q["pos"][2] > 0.6]
     assert sum(q["size"][0] for q in side) < 2 * 1.5 - 0.3  # the side belt's frames stop at the main belt
+
+
+def test_sketch_manager_and_placing_from_sketch(tmp_path):
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project, load_project, save_project
+    from studio.workers.shapes import parse_outline
+
+    path = tmp_path / "project.yaml"
+    save_project(Project(name="m", elements=[{"id": "ground", "type": "ground"}]), path)
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False, workspaces=[tmp_path])
+    try:
+        app.start()
+        el = lambda eid: next(e for e in app.project.elements if e.id == eid)  # noqa: E731
+        app.start_tool("rect")
+        app.tool_input("0,0")
+        app.tool_input("2,1")  # four lines: (0,0)-(2,0), (2,0)-(2,1), (2,1)-(0,1), (0,1)-(0,0)
+        app.start_tool("arc")
+        for text in ("5,0", "6,0", "5,1"):
+            app.tool_input(text)
+        app.sketch_action({"new": True})  # a second sketch, now the active one
+        second = app._sketch().id
+        assert second != "sketch" and app._sketch().lines == []
+        app.start_tool("line")
+        app.tool_input("0,3")
+        app.tool_input("4,3")
+        assert len(el(second).lines) == 1 and len(el("sketch").lines) == 4  # drawn into the active one
+        app.start_tool("select")
+        app._tool_point(app._snap_point([1.0, 0.02], 0.05))
+        assert app.sketch_sel == {"sketch": "sketch", "kind": "line", "index": 0} and app._sketch().id == "sketch"
+        app.set_view("focus")  # frames the selected line (no browser here: no error)
+        # placing from the sketch: along a line, along an arc, a polygon belt filling the rectangle
+        app.start_tool("along", "belt")
+        app._tool_point(app._snap_point([2.0, 3.02], 0.05))
+        b = app.project.elements[-1]
+        assert b.kind == "belt" and b.pose.pos[:2] == pytest.approx((0, 3)) and b.params["length"] == pytest.approx(4.0)
+        app.start_tool("along", "curved_belt", reverse=True)
+        app._tool_point(app._snap_point([5.0 + 0.7071, 0.7071], 0.05))
+        c = app.project.elements[-1]
+        assert c.kind == "curved_belt" and c.params["radius"] == pytest.approx(1.0)
+        assert (c.params["start_deg"], c.params["end_deg"]) == (pytest.approx(90.0), pytest.approx(0.0))  # reversed
+        app.start_tool("shape", "polygon_belt")
+        app._tool_point(app._snap_point([2.0, 0.5], 0.05))  # the right edge (2,0)-(2,1): the belt carries +y
+        pb = app.project.elements[-1]
+        assert pb.kind == "polygon_belt" and pb.pose.rpy_deg[2] == pytest.approx(90.0)
+        corners = parse_outline(pb.params["outline"])
+        assert len(corners) == 4 and corners[1] == pytest.approx((1.0, 0.0))
+        app.start_tool("shape", "polygon_belt", reverse=True)
+        app._tool_point(app._snap_point([2.0, 0.5], 0.05))
+        assert app.project.elements[-1].pose.rpy_deg[2] == pytest.approx(-90.0)
+        app.start_tool("shape", "polygon_belt")
+        n = len(app.project.elements)
+        app._tool_point(app._snap_point([2.0, 3.0], 0.05))  # a lone line: no closed shape, nothing added
+        assert len(app.project.elements) == n
+        app.stop_tool()
+    finally:
+        app.close()
+
+
+def test_toasts_reach_the_panel(tmp_path):
+    """emit's event type is positional-only: a toast's kind (info, error) goes to the panel, not into the signature."""
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import Project
+
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, Project(name="t"), None, port=_free_port(), verbose=False)
+    q = app.subscribe()
+    app.emit("toast", kind="error", text="boom")
+    assert q.get_nowait() == {"type": "toast", "kind": "error", "text": "boom"}

@@ -793,7 +793,21 @@ a bare number: a radius, or a length along the last direction).
   1), the nearest point on a line, the grid; else the free point. The radius grows with the distance to the camera.
 - Views: every browser's camera framed on the scene (bodies and drawings): top (straight down, +y up on screen; the
   up direction is set first, setting it re-aims the camera), front (from -y), side (from +x), iso, fit (the same
-  direction).
+  direction), focus (the same direction, framed on the selected sketch line or arc, else the selected element, else
+  the active sketch).
+- Lock: viser cannot switch its camera controls off from the server, but the 3D view is served through the studio's
+  own port (/viser/), so the panel reaches into it: a capture listener swallows pointer moves with the left button
+  down (rotation) before the camera controls see them; clicks, right-button panning and the wheel pass. On in Sketch
+  and Place. Checked in a browser: an unlocked drag moved the camera 5.7 m, a locked one 0, a locked click placed.
+- Sketch manager: several sketches (layouts without a file); the active one (chosen, else the first) takes the
+  tools; select a line or arc (list or Select tool: nearest within the snap radius; drawn orange, 6 px) to edit its
+  numbers or delete it; show or hide a sketch; DXF import lives here.
+- From the sketch: `along` (a straight conveyor along a sketch line as drawn, else a drawing's straight run; a curved
+  conveyor along a sketch arc, counter-clockwise as drawn), `shape` (a polygon belt filling the closed loop through
+  the clicked line, followed turning as far left as possible at each corner, carrying along that line); reverse
+  flips each.
+- `emit(event_type, /, **payload)`: positional-only, so a toast's `kind` reaches the panel (before, every
+  `emit("toast", kind=...)` raised a TypeError instead: the instability and worker-error toasts too).
 - Automatic frame joins (`project._frame_cuts`, `shapes._trim_frame`): each conveyor gets the nearby conveyors'
   surfaces (convex footprints: rectangles, a curve's 5 degree pieces, a polygon belt's pieces) and its side frames
   are cut where they would stand over them (Cyrus-Beck, the footprints shrunk 4 mm so touching ends do not cut).

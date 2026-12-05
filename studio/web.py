@@ -31,7 +31,8 @@ URL, so /viser/ works without changes to viser.
                                  place|conveyor|curve|along|polygon (equipment, with kind, yaw, reverse), point};
                                  {input: "x,y" | "@dx,dy" | "len<angle"}: a typed point; {finish}; {snaps, grid};
                                  {} stops it
-    POST /api/view               {view: top|front|side|iso|fit}: every browser's camera
+    POST /api/view               {view: top|front|side|iso|fit|focus}: every browser's camera (focus: the selection)
+    POST /api/sketch             the sketch manager: {activate: id} | {new: true} | {select: {sketch, kind, index}}
     POST /api/command            equipment (MuJoCo flow): {element, speed|run|push|stroke|level|steer|wheel_speed (row)|on|
                                  interval|empty|reset_count}, or {clear: true}
     POST /api/place              {element, layout, index, rotate}: move an element onto a block reference of a layout
@@ -295,6 +296,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/reload":
                 app.reload()
+                return self._json({"ok": True})
+            if path == "/api/sketch":  # the sketch manager: activate, new, select
+                app.sketch_action(data)
                 return self._json({"ok": True})
             if path == "/api/view":
                 app.set_view(data.get("view", "fit"))

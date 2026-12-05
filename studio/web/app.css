@@ -328,3 +328,8 @@ a.link { cursor: pointer; color: var(--accent, #2563eb); }
 .tool-row .num { width: 56px; }
 .btn.on, .add-btn.on { outline: 2px solid #2563eb; background: #eff5ff; }
 .tool-row .sep { color: var(--faint); }
+.ent-list { max-height: 260px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px; }
+.ent-row { display: grid; grid-template-columns: 44px 1fr auto; gap: 6px; align-items: center; padding: 2px 6px; font-size: 12px; cursor: pointer; }
+.ent-row:hover { background: #f6f7f9; }
+.ent-row.on { background: #fff4ea; cursor: default; }
+.ent-row .xyz input { width: 64px; }

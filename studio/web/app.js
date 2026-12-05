@@ -785,7 +785,7 @@ function renderProject() {
   if (document.activeElement !== name) name.value = p.doc.name;
   $$("#proj-sim button").forEach((b) => b.classList.toggle("active", b.dataset.sim === p.doc.simulator));
 
-  $("#add-grid").replaceChildren(...ADD.map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : kind === "layout" ? "a 2D CAD drawing (DXF) on the floor, to place robots and equipment by" : `add a ${kind}`,
+  $("#add-grid").replaceChildren(...ADD.filter(([kind]) => kind === "robot").map(([kind, glyph, label]) => h("button", { class: "add-btn", title: kind === "robot" ? "add a robot from a model file" : kind === "layout" ? "a 2D CAD drawing (DXF) on the floor, to place robots and equipment by" : `add a ${kind}`,
     onclick: () => { if (kind === "robot") showLibrary(); else if (kind === "layout") showLayoutRow(); else edit({ action: "add", kind }); } },
     h("span", { class: "glyph" }, glyph), label)),
     ...(p.doc.elements.some((e) => e.type === "ground") ? [] : [h("button", { class: "add-btn", onclick: () => edit({ action: "add", kind: "ground" }) }, h("span", { class: "glyph" }, "▁"), "Ground")]));
@@ -1016,7 +1016,8 @@ const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "sta
 const CURVED_KINDS = new Set(["curved_belt", "curved_roller"]);
 const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 const PLACEABLE = ["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator",
-  "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "wall", "stairs", "ramp"];
+  "source", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "stairs", "ramp"];
+S.placeFrom = "clicks";
 const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"], ["grid", "grid"]];
 S.layoutMode = "view";
 S.snaps = new Set(SNAP_NAMES.map(([k]) => k));
@@ -1029,13 +1030,29 @@ async function toolApi(body) {
 }
 async function placeTool(kind) {
   S.placeKind = kind;
-  const mode = kind === "polygon_belt" ? "polygon" : CURVED_KINDS.has(kind) ? "curve" : LINEAR_KINDS.has(kind) ? (S.placeAlong && CONVEYOR_KINDS.has(kind) ? "along" : "conveyor") : "place";
+  const fromSketch = S.placeFrom === "sketch";
+  const mode = kind === "polygon_belt" ? (fromSketch ? "shape" : "polygon") : CURVED_KINDS.has(kind) ? (fromSketch ? "along" : "curve")
+    : LINEAR_KINDS.has(kind) ? (fromSketch && CONVEYOR_KINDS.has(kind) ? "along" : "conveyor") : "place";
   await toolApi({ mode, kind, yaw: Number($("#place-yaw").value) || 0, reverse: $("#place-reverse").checked, snaps: [...S.snaps], grid: S.grid });
 }
 async function sketchTool(t) { S.sketchTool = t; await toolApi({ mode: t, snaps: [...S.snaps], grid: S.grid }); }
 async function stopTool() { await api("/api/tool", {}); st().tool = null; renderToolStatus(); }
+// lock: no rotating in the 3D view (left-button drags are swallowed before the camera controls see them; clicks,
+// right-button panning and the wheel still work). The view is this page's own origin (/viser/), so it can be reached.
+function applyLock() {
+  const w = $("#viser").contentWindow;
+  if (w && !w.__studioLock) {
+    w.__studioLock = true;
+    const swallow = (e) => { if (S.viewLock && (e.buttons & 1)) e.stopImmediatePropagation(); };
+    w.addEventListener("pointermove", swallow, true);
+    w.addEventListener("mousemove", swallow, true);
+  }
+  $("#lay-lock").checked = !!S.viewLock;
+}
 async function setLayoutMode(m) {
   S.layoutMode = m;
+  S.viewLock = m !== "view";   // drawing and placing: the view stays put (the lock can be switched off)
+  applyLock();
   if (m === "view") { S.placeKind = null; await stopTool(); }
   else if (m === "sketch") await sketchTool(S.sketchTool || "line");
   else { S.placeKind = null; await stopTool(); }
@@ -1047,6 +1064,9 @@ function renderLayoutTab() {
   $("#tab-mode").textContent = m === "view" ? "" : m === "sketch" ? "✎" : "▦";
   $("#tab-mode").className = "count " + (m === "view" ? "" : "warn");
   $("#lay-sketch").classList.toggle("hidden", m !== "sketch");
+  $("#lay-sketches").classList.toggle("hidden", m !== "sketch");
+  $$("#place-from button").forEach((b) => b.classList.toggle("active", b.dataset.f === S.placeFrom));
+  renderSketchManager();
   $("#lay-place").classList.toggle("hidden", m !== "place");
   $("#lay-snap").classList.toggle("hidden", m === "view");
   $("#lay-command").classList.toggle("hidden", m === "view");
@@ -1062,6 +1082,54 @@ function renderLayoutTab() {
   $("#lay-sketch-info").textContent = sk ? `${sk.id}: ${sk.lines.length} lines, ${(sk.arcs || []).length} arcs` : "no sketch yet";
   renderToolStatus();
 }
+// ---- the sketch manager: sketches and drawings, the active sketch's lines and arcs ----
+const isSketch = (e) => e.type === "layout" && !e.file;
+function sketchSel() { return (st() && st().sketch && st().sketch.selection) || null; }
+async function selectEntity(sel) { await api("/api/sketch", { select: sel }); st().sketch = { ...(st().sketch || {}), selection: sel }; renderSketchManager(); }
+function renderSketchManager() {
+  const box = $("#lay-sketch-list");
+  if (!box || !doc()) return;
+  const els = doc().elements, active = st().sketch && st().sketch.active, sel = sketchSel();
+  const rows = els.filter((e) => e.type === "layout").map((e) => {
+    const sk = isSketch(e), hidden = (e.hidden_layers || []).includes("SKETCH");
+    return h("div", { class: "el-row " + (sk && e.id === active ? "selected" : "") },
+      sk ? h("input", { type: "radio", name: "active-sketch", checked: e.id === active, title: "the tools draw into this sketch",
+        onchange: () => api("/api/sketch", { activate: e.id }).then(loadState) }) : h("span", { class: "icon" }, "▦"),
+      h("span", { class: "name" }, e.id), h("span", { class: "hint" }, sk ? `${e.lines.length} lines · ${(e.arcs || []).length} arcs` : e.file),
+      sk ? h("label", { class: "chk", title: "show it" }, h("input", { type: "checkbox", checked: !hidden,
+        onchange: (ev) => update(e.id, { hidden_layers: ev.target.checked ? [] : ["SKETCH"] }) }), "shown") : null,
+      h("button", { class: "btn small ghost", title: sk ? "delete this sketch" : "remove this drawing", onclick: () => edit({ action: "remove", id: e.id }) }, "✕"));
+  });
+  box.replaceChildren(...(rows.length ? rows : [h("div", { class: "hint" }, "No sketch or drawing yet: draw with the tools below (a sketch is made), or import a DXF.")]));
+  const sk = els.find((e) => e.id === active && isSketch(e)), list = $("#lay-entities");
+  if (!sk) { list.replaceChildren(); return; }
+  const setItem = (kind, k, vals) => {
+    const lines = sk.lines.map((x) => [...x]), arcs = (sk.arcs || []).map((x) => [...x]);
+    (kind === "line" ? lines : arcs)[k] = vals;
+    update(sk.id, { lines, arcs });
+  };
+  const remove = (kind, k) => {
+    const lines = sk.lines.filter((_, j) => kind !== "line" || j !== k), arcs = (sk.arcs || []).filter((_, j) => kind !== "arc" || j !== k);
+    update(sk.id, { lines, arcs }); selectEntity(null);
+  };
+  const entRow = (kind, k, vals) => {
+    const on = sel && sel.sketch === sk.id && sel.kind === kind && sel.index === k;
+    const labels = kind === "line" ? ["x0", "y0", "x1", "y1"] : ["cx", "cy", "r", "a0°", "a1°"];
+    const info = kind === "line" ? `${Math.hypot(vals[2] - vals[0], vals[3] - vals[1]).toFixed(3)} m` : ((vals[4] - vals[3] + 360) % 360 < 1e-6 ? "circle" : `${((vals[4] - vals[3] + 360) % 360).toFixed(1)}°`);
+    return h("div", { class: "ent-row " + (on ? "on" : ""), onclick: () => { if (!on) selectEntity({ sketch: sk.id, kind, index: k }); } },
+      h("span", { class: "hint" }, `${kind === "line" ? "╱" : "◠"} ${k}`),
+      on ? h("span", { class: "xyz" }, ...labels.flatMap((l, j) => [h("span", { class: "ax" }, l),
+        numInput(Number(vals[j]).toFixed(3), (v) => { const nv = [...vals]; nv[j] = v; setItem(kind, k, nv); }, { step: j > 2 ? 5 : 0.05 })]),
+        h("button", { class: "btn small ghost", title: "delete it", onclick: (ev) => { ev.stopPropagation(); remove(kind, k); } }, "✕"))
+        : h("span", { class: "mono" }, vals.map((v) => Number(v).toFixed(2)).join(", ")),
+      h("span", { class: "hint" }, info));
+  };
+  const items = [...sk.lines.map((v, k) => entRow("line", k, v)), ...(sk.arcs || []).map((v, k) => entRow("arc", k, v))];
+  list.replaceChildren(h("div", { class: "h" }, `${sk.id}: lines and arcs`, h("span", { class: "hint" }, " click one to select and edit it (or Select in the 3D view) · Focus frames it")),
+    h("div", { class: "ent-list" }, ...items.slice(0, 300)),
+    items.length > 300 ? h("div", { class: "hint" }, `first 300 of ${items.length}`) : null);
+}
+
 function renderToolStatus() {
   const t = st() && st().tool, box = $("#tool-status");
   if (!box) return;
@@ -1766,6 +1834,7 @@ function onEvent(ev) {
     }
     case "flow": s.flow = ev.flow; updateFlowLive(); break;
     case "tool": s.tool = ev.tool; renderToolStatus(); break;
+    case "sketch": s.sketch = { active: ev.active, selection: ev.selection }; renderSketchManager(); break;
     case "toast": toast(ev.kind || "info", ev.text); break;
     case "ik":
       K.ik = ev.result;
@@ -1834,7 +1903,10 @@ function wire() {
   $("#robot-asset").addEventListener("keydown", (e) => { if (e.key === "Enter") addRobot(); if (e.key === "Escape") $("#add-robot-row").classList.add("hidden"); });
   $("#robot-cancel").addEventListener("click", hideLibrary);
   $("#layout-go").addEventListener("click", addLayout);
-  $("#place-along").addEventListener("change", (ev) => { S.placeAlong = ev.target.checked; if (S.placeKind) placeTool(S.placeKind); });
+  $$("#place-from button").forEach((b) => b.addEventListener("click", () => { S.placeFrom = b.dataset.f; renderLayoutTab(); if (S.placeKind) placeTool(S.placeKind); }));
+  $("#lay-lock").addEventListener("change", (ev) => { S.viewLock = ev.target.checked; applyLock(); });
+  $("#lay-new-sketch").addEventListener("click", () => api("/api/sketch", { new: true }));
+  $("#lay-import").addEventListener("click", showLayoutRow);
   $("#place-reverse").addEventListener("change", () => { if (S.placeKind) placeTool(S.placeKind); });
   $("#place-yaw").addEventListener("change", () => { if (S.placeKind) placeTool(S.placeKind); });
   $$("#lay-mode button").forEach((b) => b.addEventListener("click", () => setLayoutMode(b.dataset.m)));

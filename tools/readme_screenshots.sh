@@ -70,8 +70,9 @@ shot conveyor_line $LINE --camera=1.6,1.2,3.4 --look-at 5,5.2,0.9 --wait 12 --pl
 # the merge line: inductions zipper-merging, the wheel deck sorting, the controller's log
 shot merge_line $MERGE --camera=3,-6.5,6 --look-at 7.5,0,0.6 --wait 12 --play 40 --tab Project \
   --scroll "#controller-card"
-# the Layout tab: sketch mode (a rectangle, a circle, a line typed in), the top view
-shot layout_tab $FACTORY --camera 12,-6,17 --look-at 12,6.5,0 --wait 12 --tab Layout \
-  --eval "(async () => { await setLayoutMode('sketch'); for (const [m, pts] of [['rect', ['15,7.5', '21,12']], ['circle', ['18,9.75', '1.4']], ['line', ['14,9.75', '22,9.75']]]) { await sketchTool(m); for (const p of pts) await toolApi({ input: p }); await toolApi({ finish: true }); } await sketchTool('trim'); await api('/api/view', { view: 'top' }); })()" \
+# the Layout tab: sketch mode (a rectangle, a circle, a line typed in), the sketch manager with a line selected,
+# the top view
+shot layout_tab $FACTORY --camera 12,-6,17 --look-at 12,6.5,0 --wait 12 --tab Layout --size 1600x1100 \
+  --eval "(async () => { await setLayoutMode('sketch'); for (const [m, pts] of [['rect', ['15,7.5', '21,12']], ['circle', ['18,9.75', '1.4']], ['line', ['14,9.75', '22,9.75']]]) { await sketchTool(m); for (const p of pts) await toolApi({ input: p }); await toolApi({ finish: true }); } await sketchTool('select'); await selectEntity({ sketch: 'sketch', kind: 'line', index: 4 }); await api('/api/view', { view: 'top' }); })()" \
   --click-wait 8
 rm -rf "$TMP"

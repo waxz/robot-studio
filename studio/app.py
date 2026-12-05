@@ -27,6 +27,37 @@ from studio.worker_client import WorkerClient, WorkerError
 HIGHLIGHT = (255, 170, 0)
 
 
+def _trace_loop(lines: list, k: int):
+    """The closed loop of lines through line k, followed from its end, turning as far left as possible at each corner
+    (so the loop is the face on the left of the line): its corners from line k's start, or None if it does not close."""
+    key = lambda x, y: (round(x, 5), round(y, 5))  # noqa: E731
+    ends: dict = {}
+    for j, (x0, y0, x1, y1) in enumerate(lines):
+        ends.setdefault(key(x0, y0), []).append((j, (x1, y1)))
+        ends.setdefault(key(x1, y1), []).append((j, (x0, y0)))
+    x0, y0, x1, y1 = lines[k]
+    start, cur, prev, used = (x0, y0), (x1, y1), (x0, y0), {k}
+    corners = [start]
+    for _ in range(len(lines)):
+        corners.append(cur)
+        if key(*cur) == key(*start):
+            return corners[:-1] if len(corners) > 3 else None
+        d_in = np.array(cur) - np.array(prev)
+        best = None
+        for j, other in ends.get(key(*cur), []):
+            if j in used:
+                continue
+            d_out = np.array(other) - np.array(cur)
+            turn = np.degrees(np.arctan2(d_in[0] * d_out[1] - d_in[1] * d_out[0], d_in @ d_out))  # + = left
+            if best is None or turn > best[0]:
+                best = (turn, j, other)
+        if best is None:
+            return None
+        used.add(best[1])
+        prev, cur = cur, best[2]
+    return None
+
+
 def _point_in_polygon(p, poly) -> bool:
     inside = False
     n = len(poly)
@@ -237,8 +268,9 @@ class StudioApp:
             if q in self._listeners:
                 self._listeners.remove(q)
 
-    def emit(self, kind: str, **payload) -> None:
-        event = _jsonable({"type": kind, **payload})
+    def emit(self, event_type: str, /, **payload) -> None:
+        """An event to every open panel. Positional-only: a toast's `kind` (info, error) is part of the payload."""
+        event = _jsonable({"type": event_type, **payload})
         with self._listeners_lock:
             for q in self._listeners:
                 try:
@@ -555,7 +587,8 @@ class StudioApp:
                 table = np.array([d.colors[n] for n in d.layers], np.uint8)
                 colors = np.repeat(table[layer_of][:, None, :], 2, axis=1)
             T = self._layout_world(el.id)
-            h = sc.add_line_segments(f"/layout/{el.id}", points=pts, colors=colors, thickness=1.5, thickness_units="screen",
+            h = sc.add_line_segments(f"/layout/{el.id}", points=pts, colors=colors, thickness=1.5 if el.file else 2.5,
+                                     thickness_units="screen",
                                      position=tuple(T[:3, 3] + [0, 0, 0.004]), wxyz=tuple(rpy_quat(el.pose.rpy_deg)))
             try:
                 h.on_click(lambda _e, _id=el.id: self.select(("robot", _id)))
@@ -608,8 +641,8 @@ class StudioApp:
     LINEAR = ("belt", "roller", "diverter", "wheel_sorter", "stairs", "ramp", "wall")  # start and end clicks
     CURVED = ("curved_belt", "curved_roller")                                         # centre, start, end
     SENSORS = ("ir_sensor", "laser_banner")
-    SKETCH_MODES = ("line", "rect", "circle", "arc", "trim", "extend", "erase")
-    PLACE_MODES = ("place", "conveyor", "curve", "along", "polygon")
+    SKETCH_MODES = ("select", "line", "rect", "circle", "arc", "trim", "extend", "erase")
+    PLACE_MODES = ("place", "conveyor", "curve", "along", "polygon", "shape")
     SNAPS = ("endpoint", "midpoint", "center", "intersection", "nearest", "grid")
 
     def start_tool(self, mode: str, kind: str | None = None, yaw: float = 0.0, reverse: bool = False,
@@ -665,7 +698,9 @@ class StudioApp:
         hints = {
             "conveyor": [f"{what}: its start", f"{what}: its end (the next one starts there)"],
             "curve": [f"{what}: the centre of the circle", f"{what}: where it starts (the radius)", f"{what}: where it ends"],
-            "along": [f"{what}: click a line of the drawing: the conveyor runs along it"],
+            "along": [f"{what}: click a line (a curved one: an arc) of the sketch or drawing: it runs along it, the way it was drawn"],
+            "shape": [f"{what}: click an edge of a closed shape in the sketch: the belt fills the shape and carries along that edge"],
+            "select": ["select: click a line or arc of the sketch to edit it"],
             "polygon": [f"{what}: its corners; the first edge is the direction it carries"],
             "line": ["line: its start", "line: the next point (Finish ends the chain)"],
             "rect": ["rectangle: a corner", "rectangle: the opposite corner"],
@@ -681,8 +716,49 @@ class StudioApp:
             text += " · click the first corner again (or Finish) to close it"
         return text + " · or type a point: x,y · @dx,dy · length<angle"
 
+    def _sketches(self) -> list:
+        return [e for e in self.project.elements if e.type == "layout" and not e.file]
+
     def _sketch(self):
-        return next((e for e in self.project.elements if e.type == "layout" and not e.file), None)
+        """The active sketch (the tools draw into it): the one chosen, else the first."""
+        sks = self._sketches()
+        return next((e for e in sks if e.id == getattr(self, "active_sketch", None)), sks[0] if sks else None)
+
+    def sketch_action(self, data: dict) -> None:
+        """The sketch manager: {activate: id} | {new: name?} | {select: {sketch, kind, index} or null}."""
+        if "activate" in data:
+            self.active_sketch = data["activate"]
+            self.sketch_sel = None
+        if "new" in data:
+            ids = {e.id for e in self.project.elements}
+            self.edit({"action": "add", "kind": "sketch", "lines": [], "arcs": []})
+            self.active_sketch = next(e.id for e in self.project.elements if e.id not in ids)
+            self.sketch_sel = None
+        if "select" in data:
+            self.sketch_sel = data["select"]
+        self._draw_sketch_selection()
+        active = self._sketch()  # the one in use: the chosen one, else the first
+        self.emit("sketch", active=active.id if active else None, selection=getattr(self, "sketch_sel", None))
+
+    def _draw_sketch_selection(self) -> None:
+        """The selected sketch line or arc, thick and orange."""
+        try:
+            self.server.scene.remove_by_name("/tool/selected")
+        except Exception:
+            pass
+        sel = getattr(self, "sketch_sel", None)
+        sk = next((e for e in self._sketches() if sel and e.id == sel.get("sketch")), None)
+        if sk is None:
+            return
+        from studio.cad.sketch import flatten
+
+        items = sk.lines if sel["kind"] == "line" else sk.arcs
+        if not 0 <= sel["index"] < len(items):
+            return
+        segs = [list(items[sel["index"]])] if sel["kind"] == "line" else flatten([items[sel["index"]]])
+        pts = np.array([[[x0, y0, 0.03], [x1, y1, 0.03]] for x0, y0, x1, y1 in segs], np.float32)
+        self.server.scene.add_line_segments("/tool/selected", points=pts, colors=(249, 115, 22), thickness=6.0,
+                                            thickness_units="screen")
 
     def _sketch_update(self, lines=None, arcs=None) -> None:
         sk = self._sketch()
@@ -898,6 +974,23 @@ class StudioApp:
         try:
             if mode == "point":
                 tool["points"] = [hit["point"]]
+            elif mode == "select":
+                from studio.cad.sketch import nearest
+
+                tool["points"] = []
+                found = None
+                for sk in [self._sketch(), *[e for e in self._sketches() if e is not self._sketch()]]:
+                    if sk is None:
+                        continue
+                    n = nearest([list(x) for x in sk.lines], [list(x) for x in sk.arcs], hit["raw"],
+                                max(hit.get("radius", 0.05), 0.05))
+                    if n:
+                        found = {"sketch": sk.id, "kind": n[0], "index": n[1]}
+                        break
+                tool["note"] = "nothing there" if found is None else f"{found['kind']} {found['index']} of {found['sketch']}"
+                if found:
+                    self.active_sketch = found["sketch"]
+                self.sketch_action({"select": found})
             elif mode == "place":
                 self._place(kind, hit["point"], tool["yaw"])
                 tool["points"] = []
@@ -957,6 +1050,12 @@ class StudioApp:
                     tool["note"] = note
                     if lines != [list(x) for x in sk.lines] or arcs != [list(x) for x in sk.arcs]:
                         self._sketch_update(lines=lines, arcs=arcs)
+            elif mode == "along" and kind in self.CURVED:  # along an arc of a sketch
+                self._along_arc(kind, hit)
+                tool["points"] = []
+            elif mode == "shape":
+                self._from_shape(kind, hit)
+                tool["points"] = []
             elif mode == "along":
                 run = self._straight_run(hit) if hit["snap"] not in ("grid", "free", "typed") else None
                 if run is None:
@@ -1001,8 +1100,57 @@ class StudioApp:
         self._draw_tool()
         self.emit("tool", tool=tool)
 
+    def _along_arc(self, kind: str, hit: dict) -> None:
+        """A curved conveyor on the sketch arc clicked: its centre, radius, start and end (counter-clockwise as drawn;
+        reversed: clockwise)."""
+        from studio.cad.sketch import nearest
+
+        for sk in self._sketches():
+            n = nearest([], [list(a) for a in sk.arcs], hit["raw"], max(hit.get("radius", 0.05), 0.1))
+            if n:
+                cx, cy, r, a0, a1 = sk.arcs[n[1]]
+                sweep = (a1 - a0) % 360
+                if sweep < 1e-6:
+                    raise ValueError("that is a whole circle: trim it to an arc first")
+                start, end = (a0, a0 + sweep) if not self.tool["reverse"] else (a0 + sweep, a0)
+                self._add(kind, [cx, cy], 0.0, {"radius": round(r, 4), "start_deg": round(start, 3), "end_deg": round(end, 3)})
+                return
+        self.emit("toast", kind="info", text="no sketch arc there: draw one with Arc (Sketch mode), or click a line for a straight conveyor")
+
+    def _from_shape(self, kind: str, hit: dict) -> None:
+        """A polygon belt filling the closed shape of sketch lines whose edge was clicked; it carries along that edge
+        (its drawn direction, or reversed)."""
+        from studio.cad.sketch import nearest
+
+        for sk in self._sketches():
+            lines = [list(x) for x in sk.lines]
+            n = nearest(lines, [], hit["raw"], max(hit.get("radius", 0.05), 0.1))
+            if not n:
+                continue
+            loop = _trace_loop(lines, n[1])
+            if loop is None:
+                raise ValueError("that line is not part of a closed shape (its ends must meet other lines all round)")
+            if self.tool["reverse"]:
+                loop = [loop[1], loop[0], *loop[:1:-1]]  # the same shape, the first edge the other way
+            pts = np.array(loop, float)
+            e = pts[1] - pts[0]
+            yaw = float(np.degrees(np.arctan2(e[1], e[0])))
+            c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
+            loc = (pts - pts[0]) @ np.array([[c, -s_], [s_, c]])
+            self._add(kind, pts[0], yaw, {"outline": " ".join(f"{u:.4f},{v:.4f}" for u, v in loc), "travel_deg": 0.0})
+            return
+        self.emit("toast", kind="info", text="no sketch line there: click an edge of a closed shape")
+
     def _straight_run(self, hit: dict):
-        """The drawing line clicked, extended through the lines that continue it straight: its two ends."""
+        """The line clicked, extended through the lines that continue it straight: its two ends. A sketch line runs
+        the way it was drawn."""
+        from studio.cad.sketch import nearest
+
+        for sk in self._sketches():
+            n = nearest([list(x) for x in sk.lines], [], hit["raw"], max(hit.get("radius", 0.05), 0.1))
+            if n:
+                x0, y0, x1, y1 = sk.lines[n[1]]
+                return [[x0, y0], [x1, y1]]
         pts, kinds, segs = self._snap_targets()
         if not len(segs):
             return None
@@ -1063,9 +1211,36 @@ class StudioApp:
                             for i in range(len(tool["points"]) - 1)], np.float32)
             sc.add_line_segments("/tool/rubber", points=pts, colors=(37, 99, 235), thickness=3.0, thickness_units="screen")
 
+    def _focus_points(self):
+        """What Focus frames: the selected sketch line or arc, else the selected element, else the active sketch."""
+        from studio.cad.sketch import flatten
+
+        sel = getattr(self, "sketch_sel", None)
+        sk = next((e for e in self._sketches() if sel and e.id == sel.get("sketch")), None)
+        if sk is not None:
+            items = sk.lines if sel["kind"] == "line" else sk.arcs
+            if 0 <= sel["index"] < len(items):
+                segs = [list(items[sel["index"]])] if sel["kind"] == "line" else flatten([items[sel["index"]]])
+                return np.array([[x, y, 0.0] for x0, y0, x1, y1 in segs for x, y in ((x0, y0), (x1, y1))])
+        if self.sel and self.scene:
+            eid = self.sel[1] if self.sel[0] in ("robot", "joint") else self.scene["bodies"][self.sel[1]]["element"]
+            bodies = self.element_bodies(eid)
+            if bodies and self.poses:
+                return np.asarray(self.poses["pos"], float)[bodies]
+        sk = self._sketch()
+        if sk is not None and (sk.lines or sk.arcs):
+            segs = [list(x) for x in sk.lines] + flatten([list(a) for a in sk.arcs])
+            return np.array([[x, y, 0.0] for x0, y0, x1, y1 in segs for x, y in ((x0, y0), (x1, y1))])
+        return None
+
     def set_view(self, view: str) -> None:
-        """Every browser's camera: top (looking down), front (from -y), side (from +x), iso, or fit (the same direction,
-        the whole scene in view)."""
+        """Every browser's camera: top (looking down), front (from -y), side (from +x), iso, fit (the same direction,
+        the whole scene in view), or focus (the same direction, the selection in view)."""
+        if view == "focus":
+            pts = self._focus_points()
+            if pts is None:
+                raise ValueError("nothing to focus on: select an element or a sketch line first")
+            return self._frame(pts, "fit", min_size=1.0)
         pos = np.asarray(self.poses["pos"], float) if self.poses else np.zeros((0, 3))
         pts = [pos[pos[:, 2] > -5][:, :3]] if len(pos) else []
         for el in self.project.elements:  # the drawings' own extents (not the floor grid around them)
@@ -1074,10 +1249,12 @@ class StudioApp:
                 c = d.segments.reshape(-1, 2)
                 T = self._layout_world(el.id)
                 pts.append((np.c_[c, np.zeros(len(c)), np.ones(len(c))] @ T.T)[:, :3])
-        pts = np.vstack(pts) if pts else np.zeros((1, 3))
+        self._frame(np.vstack(pts) if pts else np.zeros((1, 3)), view)
+
+    def _frame(self, pts, view: str, min_size: float = 2.0) -> None:
         lo, hi = pts.min(0), pts.max(0)
         centre = (lo + hi) / 2
-        size = max(float(np.max(hi[:2] - lo[:2])), float(hi[2] - lo[2]), 2.0)
+        size = max(float(np.max(hi[:2] - lo[:2])), float(hi[2] - lo[2]), min_size)
         dirs = {"top": (0, 0, 1), "front": (0, -1, 0.35), "side": (1, 0, 0.35), "iso": (1, -1, 0.8)}
         for client in self.server.get_clients().values():
             cam = client.camera
@@ -1178,6 +1355,7 @@ class StudioApp:
         self._beam_state = {}
         self._draw_beams()
         self._draw_tool()
+        self._draw_sketch_selection()
         self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._visual_bodies = {m["body"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._mesh_body = {}
@@ -2159,6 +2337,7 @@ class StudioApp:
             "elements": elements, "bodies": bodies, "joints": joints, "selection": self.selection_json(),
             "display": self.display, "isolate": self.isolate, "mirror": self.mirror, "sim": self.sim,
             "physics": sc.get("physics"), "ik_target": self.ik_target, "flow": self.flow, "tool": self.tool,
+            "sketch": {"active": (self._sketch().id if self._sketch() else None), "selection": getattr(self, "sketch_sel", None)},
             "flow_kinds": (sc.get("flow") or {}).get("units", {}),
             "free": [{"element": e, "name": n, **r} for (e, n), r in self.free.items()],
             "limit": self.last_limit, "report": self.report, "error": self.error})

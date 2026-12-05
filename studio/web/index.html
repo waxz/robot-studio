@@ -98,14 +98,9 @@
         </div>
       </div>
       <div class="card">
-        <div class="card-title">Add</div>
+        <div class="card-title">Add <span class="hint">robots here; equipment, shapes, sketches and drawings in the Layout tab</span></div>
         <div id="add-grid" class="add-grid"></div>
         <div id="robot-library" class="lib-list hidden"></div>
-        <div id="add-layout-row" class="file-row hidden">
-          <input id="layout-file" class="text" type="text" placeholder="a DXF (or DWG) drawing, relative to the project folder" spellcheck="false" list="drawing-files">
-          <button id="layout-go" class="btn small primary">Add</button>
-          <button id="layout-cancel" class="btn small ghost">Cancel</button>
-        </div>
         <div id="add-robot-row" class="file-row hidden">
           <input id="robot-asset" class="text" type="text" placeholder="or a file: URDF, xacro, MJCF, USD (relative to the project folder)" spellcheck="false" list="lib-ids">
           <button id="robot-go" class="btn small primary">Add</button>
@@ -127,12 +122,28 @@
         <div class="tool-row">
           <span id="lay-mode" class="seg"><button data-m="view" class="active">View</button><button data-m="sketch">✎ Sketch</button><button data-m="place">▦ Place</button></span>
           <span style="flex:1"></span>
-          <span class="seg small" id="lay-views" title="the camera"><button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="iso">Iso</button><button data-v="fit">Fit</button></span>
+          <span class="seg small" id="lay-views" title="the camera"><button data-v="top">Top</button><button data-v="front">Front</button><button data-v="side">Side</button><button data-v="iso">Iso</button><button data-v="fit">Fit</button><button data-v="focus" title="frame the selection: a sketch line or arc, an element, or the sketch">Focus</button></span>
+          <label class="chk" title="no rotating with the left mouse button (clicks, panning with the right button and zooming still work): on while sketching and placing"><input type="checkbox" id="lay-lock"> 🔒 lock view</label>
         </div>
+      </div>
+      <div class="card hidden" id="lay-sketches">
+        <div class="card-title">Sketches and drawings <span class="hint">the tools draw into the active sketch</span></div>
+        <div id="lay-sketch-list"></div>
+        <div class="tool-row">
+          <button class="btn small" id="lay-new-sketch">+ New sketch</button>
+          <button class="btn small" id="lay-import" title="a DXF (or DWG) floor plan as a drawing to snap to and place by">Import DXF…</button>
+        </div>
+        <div id="add-layout-row" class="file-row hidden">
+          <input id="layout-file" class="text" type="text" placeholder="a DXF (or DWG) drawing, relative to the project folder" spellcheck="false" list="drawing-files">
+          <button id="layout-go" class="btn small primary">Add</button>
+          <button id="layout-cancel" class="btn small ghost">Cancel</button>
+        </div>
+        <div id="lay-entities"></div>
       </div>
       <div class="card hidden" id="lay-sketch">
         <div class="card-title">Sketch <span class="hint">lines and arcs kept in the project; they can become walls and guide conveyors</span></div>
         <div class="tool-row" id="lay-sketch-tools">
+          <button class="btn small" data-t="select" title="click a line or arc: select it to edit its numbers (in the list above) or delete it">⬚ Select</button>
           <button class="btn small" data-t="line" title="a chain of lines: each click a line from the last point; Finish ends the chain">╱ Line</button>
           <button class="btn small" data-t="rect" title="two opposite corners">▭ Rect</button>
           <button class="btn small" data-t="circle" title="the centre, then a point on it (or type the radius)">◯ Circle</button>
@@ -152,8 +163,9 @@
         <div class="card-title">Place <span class="hint">a conveyor from its start click to its end click; a curve from centre, start, end; a polygon belt from its corners; the rest where you click</span></div>
         <div id="lay-place-grid" class="add-grid"></div>
         <div class="tool-row">
-          <label class="chk" title="a conveyor along the straight drawing line you click"><input type="checkbox" id="place-along"> along a drawing line</label>
-          <label class="chk" title="the conveyor runs the other way along the line"><input type="checkbox" id="place-reverse"> reverse</label>
+          <span class="hint">from</span>
+          <span id="place-from" class="seg small" title="clicks: by points; sketch: a straight conveyor along a line, a curved one along an arc, a polygon belt filling a closed shape (click the edge it carries along)"><button data-f="clicks" class="active">clicks</button><button data-f="sketch">sketch / drawing</button></span>
+          <label class="chk" title="along a line or arc: the other way; a shape: the clicked edge reversed"><input type="checkbox" id="place-reverse"> reverse</label>
           <span class="hint">turn</span><input type="number" class="num" id="place-yaw" value="0" step="15" title="rotation (°) of what one click places (a polygon belt: its travel); sensors and sources on a conveyor turn with it">
         </div>
       </div>
