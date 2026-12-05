@@ -1309,6 +1309,10 @@ function applyLock() {
     w.addEventListener("pointermove", swallow, true);
     w.addEventListener("mousemove", swallow, true);
     w.addEventListener("pointermove", (e) => hoverAt(w, e), { passive: true });
+    w.addEventListener("pointerdown", (e) => {   // where this panel saw the press: the server pairs it with viser's click
+      const q = canvasUV(w, e);
+      if (q && e.button === 0) fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...q, down: true }) });
+    }, true);
     w.document.addEventListener("pointerleave", () => {   // off the 3D view: the mark goes
       S.hoverNext = null; S.hoverOut = true; $("#tool-hover").textContent = "";
       if (st() && st().tool) fetch("/api/hover", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"clear": true}' });
@@ -1342,15 +1346,20 @@ async function escTool() {
 }
 // CAD's live snap: while a tool is on, where the pointer would land (snapped, with its guide lines) is drawn in the
 // 3D view as it moves. One request at a time; the latest position wins.
+function canvasUV(w, e) {   // the pointer over viser's canvas: 0..1 across and down, as viser measures it (pixel centres)
+  const canvas = [...w.document.querySelectorAll("canvas")].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+  if (!canvas) return null;
+  const r = canvas.getBoundingClientRect();
+  const u = (e.clientX - r.left + 0.5) / r.width, v = (e.clientY - r.top + 0.5) / r.height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  return { u, v, size: [r.width, r.height, w.devicePixelRatio || 1] };
+}
 function hoverAt(w, e) {
   if (!st() || !st().tool || (e.buttons & 1)) return;
-  const canvas = [...w.document.querySelectorAll("canvas")].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-  if (!canvas) return;
-  const r = canvas.getBoundingClientRect();
-  const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
-  if (u < 0 || u > 1 || v < 0 || v > 1) return;
+  const q0 = canvasUV(w, e);
+  if (!q0) return;
   S.hoverOut = false;
-  S.hoverNext = { u, v, size: [r.width, r.height, w.devicePixelRatio || 1] };   // which browser's camera: this one's
+  S.hoverNext = q0;   // which browser's camera: this one's (its canvas size)
   if (S.hoverBusy) return;
   const go = async () => {
     const q = S.hoverNext; S.hoverNext = null;

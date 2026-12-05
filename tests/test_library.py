@@ -131,7 +131,7 @@ def test_cli(ws):
 def test_example_library():
     entries = {e["id"]: e for e in scan([EXAMPLES / "robots"])}
     assert set(entries) == {"anymal_d", "fanuc_crx10ia", "fanuc_lrmate200id", "abb_irb1200", "kuka_kr6r900", "ur5e",
-                            "franka_fr3"}
+                            "franka_fr3", "microduck"}
     assert all(not e["error"] for e in entries.values())
     for project in ("anymal_d", "industrial_arms"):
         text = (EXAMPLES / project / "project.yaml").read_text()

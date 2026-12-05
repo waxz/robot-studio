@@ -838,7 +838,15 @@ entries {t, level, text} (`io.log(level=)`, `io.debug/info/warn/error`; a load e
 level error; 200 kept): the details card filters it (that level and above), follows the newest, and clears it
 (`/api/command {clear_log: FILE}`). Hover: the camera of the browser that last clicked in the 3D view (its pointer
 events carry the client), when its canvas fits; the mark goes when the pointer leaves the view or the tool changes
-(before, a mark stayed behind after a tool ended). Hidden sketches give no snap points. No controller by
+(before, a mark stayed behind after a tool ended). Hidden sketches give no snap points.
+- Hover calibration (`_calibrate`, `_hover_axes`): viser offers no hover event, so the hover ray is the server's
+  model of the browser's camera; a model that is off (a stale aspect, a zoom, a page scaled differently than
+  measured) misplaces the mark. Every click fixes that from facts: the panel reports where it saw the pointer go down
+  (`/api/hover {down}`), viser's click carries the true ray; the ray in the camera's frame (x/z, y/z) against the
+  panel's position, per axis, over the last 8 clicks on a canvas of this size, gives a line (two clicks apart) or
+  the model's slope shifted onto one click. The hover then maps through it. Each click prints a line in the server's
+  terminal: viser's pixel and the panel's, the true and the modelled camera-frame position, fov, aspects, the
+  origin's distance to the camera (a stale pose). The panel sends the canvas's own aspect with every hover. No controller by
 default (the joints limp); an old `controller: FILE` becomes that file. `POST /api/controllers`
 (studio/controller_plugins.py, like ik_plugins) lists the menu without importing anything (ast: the docstring, NAME,
 DESCRIPTION, a step function): the joint hold (an error "needs a robot" without one; the panel hides it), the

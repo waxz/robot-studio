@@ -332,6 +332,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "tool": None})
             if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
                 return self._json({"ok": True, **app.controllers_available()})
+            if path == "/api/hover" and data.get("down"):  # the pointer went down: pairs with viser's click
+                app.pointer_down(float(data["u"]), float(data["v"]), data.get("size"))
+                return self._json({"ok": True})
             if path == "/api/hover" and data.get("clear"):  # the pointer left the 3D view: no mark
                 app.clear_hover()
                 return self._json({"ok": True})

@@ -428,3 +428,24 @@ def test_controllers_list_hold_without_rebuild_and_sketch_keys(tmp_path):
         app.stop_tool()
     finally:
         app.close()
+
+
+def test_hover_calibrated_by_clicks():
+    """The hover's screen-to-ray mapping is fitted to viser's clicks: with a field of view the server has wrong (as a
+    zoomed view would give) and the panel's positions as they are, two clicks bring the hover onto the true rays."""
+    import numpy as np
+
+    from studio.app import StudioApp
+
+    app = StudioApp.__new__(StudioApp)  # only the fitting, no server
+    cam = NS(fov=np.radians(75.0), aspect=1.5)
+    size = (1500, 1000, 1)
+    true_t = np.tan(np.radians(50.0) / 2)  # what the browser really shows
+    truth = lambda u, v: ((2 * u - 1) * true_t * 1.5, (2 * v - 1) * true_t)  # noqa: E731
+    ax, ay = app._hover_axes(0.9, 0.2, size, cam)
+    assert abs(ax - truth(0.9, 0.2)[0]) > 0.1  # the plain model: off
+    app._calib_pairs = [(u, v, *truth(u, v), size) for u, v in ((0.2, 0.8), (0.85, 0.3))]
+    assert app._hover_axes(0.9, 0.2, size, cam) == pytest.approx(truth(0.9, 0.2), abs=1e-9)
+    app._calib_pairs = app._calib_pairs[:1]  # one click: the slope stays the model's, the offset fits
+    assert app._hover_axes(0.2, 0.8, size, cam) == pytest.approx(truth(0.2, 0.8), abs=1e-9)
+    assert app._hover_axes(0.5, 0.5, (800, 600, 1), cam) == pytest.approx((0.0, 0.0))  # another canvas: the model

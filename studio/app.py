@@ -1062,11 +1062,77 @@ class StudioApp:
 
     def _tool_click(self, event) -> None:
         self._note_client(event)
+        try:
+            self._calibrate(event)
+        except Exception as e:  # never in the way of the click
+            print(f"[hover] calibration skipped: {e}", flush=True)
         if self.tool is None:
             return
         hit = self._snap(event.ray_origin, event.ray_direction)
         if hit is not None:
             self._tool_point(hit)
+
+    def pointer_down(self, u: float, v: float, size: tuple | None = None) -> None:
+        """Where the panel saw the pointer go down in the 3D view: paired with viser's click (its true ray) to
+        calibrate the hover."""
+        import time
+
+        self._down = (float(u), float(v), tuple(size) if size else None, time.monotonic())
+
+    def _calibrate(self, event) -> None:
+        """A click from viser carries the true ray for the pixel. Put it in the camera's frame (x/z, y/z: what a
+        screen position maps to) and pair it with where the panel saw the pointer go down; the hover maps the
+        panel's positions through a line fitted to the last pairs (per axis), so a canvas measured differently (a
+        zoom, a scaled page), a field of view or aspect the server has wrong all drop out. Each click prints how far
+        the plain model was off (the server's terminal)."""
+        import time
+
+        sp, cid = getattr(event, "screen_pos", None), getattr(event, "client_id", None)
+        down = getattr(self, "_down", None)
+        client = self.server.get_clients().get(cid) if cid is not None else None
+        if sp is None or client is None:
+            return
+        cam = client.camera
+        d = np.asarray(event.ray_direction, float)
+        d /= np.linalg.norm(d)
+        dc = _quat_mat(cam.wxyz).T @ d
+        if dc[2] <= 1e-6:
+            return
+        ax, ay = dc[0] / dc[2], dc[1] / dc[2]
+        sx, sy = float(sp[0]), float(sp[1])
+        t = np.tan(float(cam.fov) / 2)
+        size = down[2] if down else None
+        aspect = float(size[0]) / float(size[1]) if size and float(size[1]) > 0 else float(cam.aspect)
+        model = ((2 * sx - 1) * t * aspect, (2 * sy - 1) * t)  # viser's own pixel through the plain model
+        fresh = down is not None and time.monotonic() - down[3] < 2.0
+        if fresh and cid == getattr(self, "_ptr_client", cid):
+            pairs = self.__dict__.setdefault("_calib_pairs", [])
+            pairs.append((down[0], down[1], ax, ay, size))
+            del pairs[:-8]
+        origin_err = float(np.linalg.norm(np.asarray(event.ray_origin, float) - np.asarray(cam.position, float)))
+        print(f"[hover] click: viser pixel {sx:.3f},{sy:.3f}" + (f" panel {down[0]:.3f},{down[1]:.3f}" if fresh else " (no panel pointer)")
+              + f" | camera-frame {ax:.4f},{ay:.4f} model {model[0]:.4f},{model[1]:.4f}"
+              + f" | fov {np.degrees(float(cam.fov)):.1f}° aspect server {float(cam.aspect):.3f} panel {aspect:.3f}"
+              + f" | origin {origin_err * 1000:.0f} mm", flush=True)
+
+    def _hover_axes(self, u: float, v: float, size, cam) -> tuple[float, float]:
+        """The pointer's position in the camera frame (x/z, y/z): fitted to the clicks when there are some for this
+        canvas size, else the plain model (vertical field of view, the canvas's aspect)."""
+        t = np.tan(float(cam.fov) / 2)
+        aspect = float(size[0]) / float(size[1]) if size and float(size[1]) > 0 else float(cam.aspect)
+        out = [(2 * u - 1) * t * aspect, (2 * v - 1) * t]
+        same = lambda s: s is None or size is None or all(abs(float(a) - float(b)) < 2 for a, b in zip(s[:2], size[:2]))  # noqa: E731
+        pairs = [p for p in getattr(self, "_calib_pairs", []) if same(p[4])]
+        for k, (q, val) in enumerate(((u, 0), (v, 1))):
+            xs = np.array([p[k] for p in pairs], float)
+            ys = np.array([p[2 + k] for p in pairs], float)
+            slope0 = 2 * t * (aspect if k == 0 else 1.0)  # the plain model: centre at 0.5, this slope
+            if len(xs) >= 2 and np.ptp(xs) > 0.15:  # a line through the clicks
+                a, b = np.polyfit(xs, ys, 1)
+                out[k] = a * q + b
+            elif len(xs) >= 1:  # one click (or close ones): the model's slope, shifted onto them
+                out[k] = slope0 * (q - 0.5) + float(np.mean(ys - slope0 * (xs - 0.5)))
+        return out[0], out[1]
 
     def hover(self, u: float, v: float, size: tuple | None = None) -> dict | None:
         """The pointer over the 3D view (u, v: 0..1 across and down the canvas) while a tool is on: where a click would
@@ -1094,8 +1160,9 @@ class StudioApp:
         # the browser that last clicked in the 3D view, when its canvas fits; else the best fitting, latest moved
         mine = next((c for c in ready if c.client_id == getattr(self, "_ptr_client", None) and mismatch(c) <= 4), None)
         cam = (mine or min(ready, key=lambda c: (round(mismatch(c)) > 4, mismatch(c), -latest(c)))).camera
-        t = np.tan(float(cam.fov) / 2)
-        d = _quat_mat(cam.wxyz) @ np.array([(2 * u - 1) * t * float(cam.aspect), (2 * v - 1) * t, 1.0])
+        ax, ay = self._hover_axes(u, v, size, cam)  # the canvas's own aspect; calibrated by the clicks
+        d = _quat_mat(cam.wxyz) @ np.array([ax, ay, 1.0])
+        d /= np.linalg.norm(d)  # a unit ray, as viser's clicks (the snap radius grows with the distance)
         self._hover = self._snap(np.asarray(cam.position, float), d)
         self._draw_hover()
         return self._hover
