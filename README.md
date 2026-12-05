@@ -205,7 +205,7 @@ lines.
 
 `examples/long_line` is a 113 m loop at 2 m/s with up to 300 parcels from one source, to measure the flow's speed:
 `tools/bench_flow.py examples/long_line` runs it without a browser and reports the real-time factor and where each
-frame's time goes (the simulation alone: about 1.9x real time with 170 parcels on w1; the app plays it at 1x).
+frame's time goes (the simulation alone: about 3x real time with 170 parcels on w1; the app plays it at 1x).
 
 Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
 of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an

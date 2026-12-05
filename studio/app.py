@@ -2344,11 +2344,22 @@ class StudioApp:
         old = self.poses
         self.poses = poses
         pos, quat = np.asarray(poses["pos"]), np.asarray(poses["quat"])
-        if getattr(self, "_parcel_node", None) is not None:  # every parcel in one update
+        if getattr(self, "_parcel_node", None) is not None:  # every parcel in one update; only what changed is sent
+            node = self._parcel_node
+            ppos = pos[self._parcel_bodies].astype(np.float32)
+            pquat = quat[self._parcel_bodies].astype(np.float32)
+            scales = self._parcel_scales(pos)
+            last = getattr(self, "_parcel_sent", None)
+            if last is None or last[0] is not node:
+                last = (node, None, None, None)
             with self.server.atomic():
-                self._parcel_node.batched_positions = pos[self._parcel_bodies].astype(np.float32)
-                self._parcel_node.batched_wxyzs = quat[self._parcel_bodies].astype(np.float32)
-                self._parcel_node.batched_scales = self._parcel_scales(pos)
+                if last[1] is None or not np.array_equal(last[1], ppos):
+                    node.batched_positions = ppos
+                if last[2] is None or not np.array_equal(last[2], pquat):
+                    node.batched_wxyzs = pquat
+                if last[3] is None or not np.array_equal(last[3], scales):  # a parcel spawned or parked: rarely
+                    node.batched_scales = scales
+            self._parcel_sent = (node, ppos, pquat, scales)
         if old is not None and len(old["pos"]) == len(pos):
             moved = np.flatnonzero(np.any(np.abs(pos - np.asarray(old["pos"])) > 1e-6, axis=1)
                                    | np.any(np.abs(quat - np.asarray(old["quat"])) > 1e-6, axis=1))

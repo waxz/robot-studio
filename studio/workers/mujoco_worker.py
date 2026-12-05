@@ -221,8 +221,11 @@ class MujocoWorker(SimWorker, ContactLimits):
                     if not shape.get("collide", True):
                         extra = {"contype": 0, "conaffinity": 0}
                     elif shape.get("role") == "surface":  # a conveying surface: slippery, the flow's traction drives
-                        extra = {"priority": int(opts.get("surface_priority", 1)),
-                                 "friction": [float(opts.get("surface_friction", fl.SURFACE_FRICTION[0])), *fl.SURFACE_FRICTION[1:]]}
+                        mu = float(opts.get("surface_friction", fl.SURFACE_FRICTION[0]))
+                        extra = {"priority": int(opts.get("surface_priority", 1)), "friction": [mu, *fl.SURFACE_FRICTION[1:]]}
+                        if mu <= 0.01:  # frictionless: a normal force only (condim 1; the surface's priority makes it the
+                            extra["condim"] = 1  # contact's). A third of the constraint rows: MuJoCo's step ~40% faster
+                                                 # on a long line (tools/bench_flow.py)
                     if not shape.get("draw", True):  # a contact surface only (a roller conveyor's): not drawn
                         extra["group"] = HIDDEN_GROUP
                     if shape["type"] == "prism":  # a polygon slab: a mesh (convex: MuJoCo collides its hull)
@@ -567,7 +570,15 @@ class MujocoWorker(SimWorker, ContactLimits):
 
     # ---- physics -----------------------------------------------------------------------------------------------------
     def _scalar_joints(self) -> list[tuple[str, str, int, int]]:
-        """(element, name, qpos address, dof address) of every hinge and slide joint of the robots."""
+        """(element, name, qpos address, dof address) of every hinge and slide joint of the robots; once per model."""
+        cache = getattr(self, "_joints_cache", None)
+        if cache is not None and cache[0] is self.m:
+            return cache[1]
+        out = self._find_scalar_joints()
+        self._joints_cache = (self.m, out)
+        return out
+
+    def _find_scalar_joints(self) -> list[tuple[str, str, int, int]]:
         m = self.m
         out = []
         for j in range(m.njnt):
@@ -604,16 +615,18 @@ class MujocoWorker(SimWorker, ContactLimits):
 
         clock = time.perf_counter
         t_flow = t_phys = 0.0
+        if hold and joints:  # the targets are fixed for this call's steps: as arrays, the PD is one numpy line a step
+            qa_ = np.array([j[2] for j in joints])
+            da_ = np.array([j[3] for j in joints])
+            tgt = np.array([self.targets.setdefault((e, nm), float(d.qpos[qa])) for e, nm, qa, _ in joints])
         for _ in range(max(1, n)):
             t0 = clock()
             if flow:
                 flow.before_step(float(m.opt.timestep))
             t1 = clock()
             d.qfrc_applied[:] = 0
-            if hold:  # PD on every joint towards its target (the value when it was first held, or as set)
-                for element, name, qa, da in joints:
-                    target = self.targets.setdefault((element, name), float(d.qpos[qa]))
-                    d.qfrc_applied[da] = kp * (target - d.qpos[qa]) - kd * d.qvel[da]
+            if hold and joints:  # PD on every joint towards its target (the value when it was first held, or as set)
+                d.qfrc_applied[da_] = kp * (tgt - d.qpos[qa_]) - kd * d.qvel[da_]
             mujoco.mj_step(m, d)
             t_flow += t1 - t0
             t_phys += clock() - t1
@@ -626,8 +639,13 @@ class MujocoWorker(SimWorker, ContactLimits):
         for element, name, qa, _ in joints:
             values.setdefault(element, {})[name] = float(d.qpos[qa])
         po = flow.parcel_of if flow else None  # parcels resting on the equipment are not news: leave them out
-        contacts = [d.contact[i].pos.tolist() for i in range(min(d.ncon, 200)) if d.contact[i].dist < 0
-                    and (po is None or (po[d.contact[i].geom1] < 0 and po[d.contact[i].geom2] < 0))]
+        contacts = []
+        if d.ncon:  # the touching contacts (not a parcel's), at most 200: arrays, not a Python object per contact
+            c = d.contact
+            hit = c.dist < 0
+            if po is not None:
+                hit &= (po[c.geom[:, 0]] < 0) & (po[c.geom[:, 1]] < 0)
+            contacts = c.pos[hit][:200].tolist()
         unstable = bool(not np.all(np.isfinite(d.qpos))) or int(d.warning[bad].number) > resets0
         if unstable:  # the simulation blew up: back to the start rather than send NaN poses
             self.reset()

@@ -36,6 +36,8 @@ program, is the project's controller: a Python file whose step(io) runs once per
 
 from __future__ import annotations
 
+import bisect
+
 import numpy as np
 
 import mujoco
@@ -197,6 +199,17 @@ class Unit:
             return self.world_dir(np.array([speed * np.cos(a), speed * np.sin(a), 0.0])), 0.0
         return self.world_dir(np.array([speed, 0.0, 0.0])), 0.0
 
+    def uniform_velocity(self) -> np.ndarray | None:
+        """The surface's world velocity when it is the same at every point (a straight belt or roller conveyor), else
+        None (curves, wheel sorters: per point, surface_velocities)."""
+        if self.kind in ("wheel_sorter", "curved_belt", "curved_roller"):
+            return None
+        speed = self.motors["belt"].actual
+        if self.kind == "polygon_belt":
+            a = np.radians(self.p["travel_deg"])
+            return self.world_dir(np.array([speed * np.cos(a), speed * np.sin(a), 0.0]))
+        return self.world_dir(np.array([speed, 0.0, 0.0]))
+
     def surface_velocities(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """surface_velocity for many world points at once (n, 3): velocities (n, 3) and turn rates (n,)."""
         n = len(X)
@@ -281,7 +294,7 @@ def _rates(times: list[float], since: float, now: float) -> dict:
     span = max(now - since, 1e-9)
     n = len(times)
     return {"total": n, "per_min": round(60.0 * n / span, 2), "per_hour": round(3600.0 * n / span, 1),
-            "last_min": sum(1 for t in times if t > now - 60.0), "seconds": round(span, 1)}
+            "last_min": n - bisect.bisect_right(times, now - 60.0), "seconds": round(span, 1)}  # times ascending
 
 
 class ControllerIO:
@@ -732,10 +745,11 @@ class Flow:
         order = np.lexsort((-cnt, pp))
         first = np.ones(len(order), bool)
         first[1:] = pp[order][1:] != pp[order][:-1]
-        main = dict(zip(pp[order][first].tolist(), uu[order][first].tolist()))
-        modes = {ui: (self.traction if self.order[ui].mode == "project" else self.order[ui].mode) for ui in set(main.values())}
-        kin = np.array([pi for pi, ui in main.items() if modes[ui] == "kinematic"], np.int64)
-        fri = [pi for pi, ui in main.items() if modes[ui] != "kinematic"]
+        main_p, main_u = pp[order][first], uu[order][first]  # main_p ascending (the lexsort's primary key)
+        is_kin = np.array([(self.traction if u_.mode == "project" else u_.mode) == "kinematic" for u_ in self.order])
+        kin_rows = is_kin[main_u]
+        kin = main_p[kin_rows].astype(np.int64)
+        fri = main_p[~kin_rows].tolist()
         if len(kin):
             self._kinematic_many(kin, pp, uu, cnt, pushed, dt)
         if not fri:
@@ -786,17 +800,29 @@ class Flow:
             return
         sel = np.isin(pp, kin)
         pp, uu, w = pp[sel], uu[sel], cnt[sel].astype(float)
-        slot = np.searchsorted(kin, pp)  # kin is sorted (from a dict of sorted keys): each pair's row
+        slot = np.searchsorted(kin, pp)  # kin is sorted (_traction's main_p is): each pair's row
         tot = np.bincount(slot, weights=w, minlength=len(kin))
         share = w / tot[slot]
-        X = d.xipos[self.p_body[pp]]
-        V, W = np.zeros((len(pp), 3)), np.zeros(len(pp))
-        catch = np.zeros(len(pp))
-        for ui in np.unique(uu):
-            rows = uu == ui
-            unit = self.order[int(ui)]
-            V[rows], W[rows] = unit.surface_velocities(X[rows])
-            catch[rows] = unit.catch_up
+        nu = len(self.order)
+        table = np.zeros((nu, 3))
+        uniform = np.ones(nu, bool)
+        for i in np.unique(uu).tolist():  # the conveyors touched: a straight one's velocity is one vector
+            v = self.order[i].uniform_velocity()
+            if v is None:
+                uniform[i] = False
+            else:
+                table[i] = v
+        V, W = table[uu], np.zeros(len(pp))
+        catch = np.array([unit.catch_up for unit in self.order])[uu]
+        varying = ~uniform[uu]
+        if varying.any():  # curves and wheel sorters: per point
+            X = d.xipos[self.p_body[pp[varying]]]
+            uv = uu[varying]
+            Vv, Wv = np.zeros((len(uv), 3)), np.zeros(len(uv))
+            for ui in np.unique(uv):
+                rows = uv == ui
+                Vv[rows], Wv[rows] = self.order[int(ui)].surface_velocities(X[rows])
+            V[varying], W[varying] = Vv, Wv
         vs = np.stack([np.bincount(slot, weights=V[:, k] * share, minlength=len(kin)) for k in range(2)], axis=1)
         ws = np.bincount(slot, weights=W * share, minlength=len(kin))
         k = np.minimum(1.0, dt / np.bincount(slot, weights=catch * share, minlength=len(kin)))

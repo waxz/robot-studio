@@ -1158,7 +1158,7 @@ function updateFlowLive() {
   const flow = st().flow;
   const box = document.getElementById("flow-live");
   renderParcelsCard();
-  renderController();
+  controllerFlowChanged();
   const rb = document.getElementById("robot-live");
   if (rb) {
     const r = flow && flow.robots && flow.robots[rb.dataset.el];
@@ -1252,6 +1252,28 @@ function renderParcelsCard() {
   card.querySelector(".pc-info").textContent = !live ? `${sources.length} source${sources.length === 1 ? "" : "s"} · they run in MuJoCo (Project tab: simulator), on Play`
     : `${on} of ${sources.length} source${sources.length === 1 ? "" : "s"} on · ${delivered} delivered${chutes.length ? ` · ${rate.toFixed(1)} / min` : ""}`;
   $$("#parcels-card button").forEach((b) => { b.disabled = !live; });
+}
+
+// A flow event (10 a second while playing): the inner controllers' card is drawn again only when something it shows
+// changed (the list, a status, the selection, the menu); else only the selected one's scan count and log update, so a
+// click in the card is never lost to a redraw.
+function controllerFlowChanged() {
+  if (!doc()) return;
+  const all = doc().controllers || [], avail = S.ctrlAvail;
+  const infoOf = (use) => (avail && (avail.used.find((x) => x.use === use) || avail.controllers.find((x) => x.use === use))) || null;
+  const inner = all.filter((c) => (c.type || "inner") === "inner");
+  const sel = inner.find((c) => c.use === S.ctrlSel);
+  const selLive = sel ? ctrlLive(sel.use, infoOf(sel.use) || {}) : null;
+  const key = JSON.stringify([all, S.ctrlSel, S.ctrlAdding, !!avail, inner.map((c) => ctrlStatus(c, infoOf(c.use) || {})[0]),
+    selLive ? [!!selLive, selLive.error || null] : null]);
+  if (key !== S.ctrlFlowKey) { S.ctrlFlowKey = key; renderController(); return; }
+  if (selLive) {
+    const scans = document.getElementById("ctrl-scans");
+    if (scans) scans.textContent = String(selLive.steps || 0);
+    const box = document.getElementById("ctrl-log");
+    if (box) box.replaceChildren(controllerLog(sel.use, selLive));
+  }
+  externalChanged();
 }
 
 function renderController() {
@@ -1433,7 +1455,7 @@ function controllerDetails(c, k, ctrls, info, setAll) {
   const rows = [["status", h("span", {}, h("span", { class: `pill ${cls}` }, label), " ", h("span", { class: "hint" }, why))],
     ["source", builtin ? "built into the studio" : h("span", { class: "mono" }, info.file || c.use)],
     ["order", `${k + 1} of ${ctrls.length} (each frame, after the sensors are read)`]];
-  if (live) rows.push(["scans", String(live.steps || 0)]);
+  if (live) rows.push(["scans", h("span", { id: "ctrl-scans" }, String(live.steps || 0))]);
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, builtin ? "built in" : ctrlKindLabel(info.kind || "project")), h("span", { class: "d-title" }, info.name || c.use)),
     info.doc ? h("div", { class: "ctrl-doc" }, ...info.doc.split(/\n\s*\n/).map((para) => h("p", {}, para.replace(/\s*\n\s*/g, " ")))) : null, kv(rows)];
   if (builtin) {
@@ -1447,7 +1469,7 @@ function controllerDetails(c, k, ctrls, info, setAll) {
   }
   if (live && live.error) out.push(h("div", { class: "h" }, "Error"), h("pre", { class: "log err" }, live.error));
   if (info.error && !builtin) out.push(h("div", { class: "alert warning" }, info.error));
-  if (!builtin) out.push(controllerLog(c.use, live));
+  if (!builtin) out.push(h("div", { id: "ctrl-log" }, controllerLog(c.use, live)));
   out.push(h("div", { class: "form-actions" },
     h("button", { class: "btn small", onclick: () => setAll(ctrls.map((x, j) => (j === k ? { ...x, enabled: !x.enabled } : x))) }, c.enabled ? "Switch off" : "Switch on"),
     h("button", { class: "btn small", disabled: k === 0, title: "run it earlier", onclick: () => move(-1) }, "▲ Earlier"),

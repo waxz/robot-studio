@@ -81,7 +81,8 @@ def step(io):
     m = io.memory
     if m.get("inputs") is None:
         reset(io)
-    m["inputs"].send(inputs(io))
+    if m["outputs"].connected:  # a PLC there (its outputs topic comes first, external_controller.py): build and send
+        m["inputs"].send(inputs(io))  # the inputs; without one this frame costs nothing (a fifth of a pallet frame)
     outs = m["outputs"].drain()
     if io.params.get("lockstep") and m["outputs"].connected:
         end = time.monotonic() + 1.0
