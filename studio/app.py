@@ -181,6 +181,7 @@ class StudioApp:
         self.joint_specs: dict = {}
         self._assets: dict[str, str] = {}
         self._kin: dict = {}
+        self._layouts: dict = {}  # layout element id -> studio.cad.dxf.Drawing, or the error reading it
         self.ik_target: dict | None = None
         self._ik_gizmo = None
         self._ik_busy = False
@@ -270,6 +271,7 @@ class StudioApp:
             return
         self.scene = reply["scene"]
         self.poses = self.scene["poses"]
+        self._read_layouts(payload)
         self.sel, self.free, self.last_limit, self.report = None, {}, None, None
         self.isolate = False
         self._body_meshes.clear()
@@ -502,6 +504,112 @@ class StudioApp:
     def can_simulate(self) -> bool:
         return bool(self.scene and self.scene.get("capabilities", {}).get("physics"))
 
+    # ---- layouts (2D CAD drawings on the floor) -----------------------------------------------------------------------
+    def _read_layouts(self, payload: dict) -> None:
+        """The drawing of each layout element (studio.cad.dxf, cached per file version), or why it could not be read."""
+        from studio.cad import dxf
+
+        self._layouts = {}
+        for el in payload["elements"]:
+            if el["type"] != "layout":
+                continue
+            try:
+                self._layouts[el["id"]] = dxf.read(el["file"], el["units"], el["skip"], el["origin"])
+            except Exception as e:
+                self._layouts[el["id"]] = e
+
+    def _layout_world(self, eid: str) -> np.ndarray:
+        """4x4: the layout's frame (the drawing, in metres after its origin shift) in the world."""
+        el = next(e for e in self.project.elements if e.id == eid)
+        T = np.eye(4)
+        T[:3, :3] = _quat_mat(rpy_quat(el.pose.rpy_deg))
+        T[:3, 3] = el.pose.pos
+        return T
+
+    def _draw_layouts(self) -> None:
+        sc = self.server.scene
+        for el in self.project.elements:
+            d = self._layouts.get(el.id) if el.type == "layout" else None
+            if d is None or isinstance(d, Exception):
+                continue
+            segs, layer_of = d.visible(el.hidden_layers)
+            if not len(segs):
+                continue
+            pts = np.concatenate([segs, np.zeros((*segs.shape[:2], 1), np.float32)], axis=2)
+            if el.color is not None:
+                colors = np.tile(np.asarray([int(255 * c) for c in el.color], np.uint8), (len(segs), 2, 1))
+            else:
+                table = np.array([d.colors[n] for n in d.layers], np.uint8)
+                colors = np.repeat(table[layer_of][:, None, :], 2, axis=1)
+            T = self._layout_world(el.id)
+            h = sc.add_line_segments(f"/layout/{el.id}", points=pts, colors=colors, thickness=1.5, thickness_units="screen",
+                                     position=tuple(T[:3, 3] + [0, 0, 0.004]), wxyz=tuple(rpy_quat(el.pose.rpy_deg)))
+            try:
+                h.on_click(lambda _e, _id=el.id: self.select(("robot", _id)))
+            except Exception:  # not clickable in this viser version: select it in the panel
+                pass
+
+    def _floor_extent(self) -> tuple[float, float, float, float]:
+        """x0, y0, x1, y1 the ground grid covers: 20 x 20 m, or more to hold the layouts."""
+        lo, hi = np.array([-10.0, -10.0]), np.array([10.0, 10.0])
+        for el in self.project.elements:
+            d = self._layouts.get(el.id) if el.type == "layout" else None
+            if d is None or isinstance(d, Exception) or not len(d.segments):
+                continue
+            c = d.segments.reshape(-1, 2)
+            corners = np.array([[c[:, 0].min(), c[:, 1].min()], [c[:, 0].max(), c[:, 1].max()]])
+            box = np.array([[corners[i, 0], corners[j, 1], 0, 1] for i in (0, 1) for j in (0, 1)])
+            w = (self._layout_world(el.id) @ box.T).T[:, :2]
+            lo, hi = np.minimum(lo, w.min(0) - 2), np.maximum(hi, w.max(0) + 2)
+        return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
+
+    def layout_info(self, eid: str) -> dict:
+        from studio.cad import dxf
+
+        d = self._layouts.get(eid)
+        el = next((e for e in self.project.elements if e.id == eid), None)
+        if d is None or el is None:
+            return {"error": "not a layout"}
+        if isinstance(d, Exception):
+            return {"error": str(d)}
+        info = dxf.summary(d, el.hidden_layers, el.walls)
+        T = self._layout_world(eid)
+        for b in info["blocks"]:  # world positions, for placing
+            for ins in b["inserts"]:
+                ins["world"] = (T @ [*ins["pos"], 0.0, 1.0])[:3].round(4).tolist()
+        return info
+
+    def drawing_files(self) -> list[str]:
+        """DXF / DWG files in the project folder (and below, 3 levels), relative to it: what a layout can name."""
+        base = self._project_dir()
+        if base is None:
+            return []
+        out = []
+        for f in sorted(base.rglob("*")):
+            rel = f.relative_to(base)
+            if len(rel.parts) <= 4 and f.suffix.lower() in (".dxf", ".dwg") and not any(p.startswith(".") for p in rel.parts):
+                out.append(rel.as_posix())
+        return out[:200]
+
+    def place_at_insert(self, element: str, layout: str, index: int, rotate: bool = True) -> None:
+        """Move an element (a robot, a prop) onto a block reference of a layout: its x, y (and the block's rotation),
+        keeping its own height. One edit (undo)."""
+        d = self._layouts.get(layout)
+        if d is None or isinstance(d, Exception):
+            raise ValueError(f"no readable layout '{layout}'")
+        ins = d.inserts[int(index)]
+        el = next((e for e in self.project.elements if e.id == element), None)
+        if el is None or getattr(el, "pose", None) is None or el.type == "layout":
+            raise ValueError(f"'{element}' cannot be placed")
+        lay = next(e for e in self.project.elements if e.id == layout)
+        p = self._layout_world(layout) @ [*ins["pos"], 0.0, 1.0]
+        rpy = list(el.pose.rpy_deg)
+        if rotate:
+            rpy[2] = (lay.pose.rpy_deg[2] + ins["rot_deg"] + 180) % 360 - 180
+        self.edit({"action": "update", "id": element,
+                   "changes": {"pose": {"pos": [round(float(p[0]), 6), round(float(p[1]), 6), el.pose.pos[2]],
+                                        "rpy_deg": [round(float(v), 6) for v in rpy]}}})
+
     # ---- drawing -----------------------------------------------------------------------------------------------------
     def _draw(self, scene: dict) -> None:
         sc = self.server.scene
@@ -517,10 +625,15 @@ class StudioApp:
                 d = d / (np.linalg.norm(d) or 1.0)
                 sc.add_light_directional(f"/lights/{i}", color=color, intensity=light.intensity,
                                          cast_shadow=True, position=tuple(-5.0 * d))
+        x0, y0, x1, y1 = self._floor_extent()
+        big = max(x1 - x0, y1 - y0) > 40  # a hall: 1 m cells, 5 m sections
         for p in scene["planes"]:
-            sc.add_grid(f"/ground/{p['element'] or 'plane'}", width=20, height=20, cell_size=0.5, section_size=1.0,
+            sc.add_grid(f"/ground/{p['element'] or 'plane'}", width=x1 - x0, height=y1 - y0,
+                        cell_size=1.0 if big else 0.5, section_size=5.0 if big else 1.0,
                         plane_color=(225, 228, 232), plane_opacity=1.0, shadow_opacity=0.3,
-                        position=tuple(p["pos"]), wxyz=tuple(p["quat"]))
+                        position=(p["pos"][0] + (x0 + x1) / 2, p["pos"][1] + (y0 + y1) / 2, p["pos"][2]),
+                        wxyz=tuple(p["quat"]))
+        self._draw_layouts()
         self._has_visual = {scene["bodies"][m["body"]]["element"] for m in scene["meshes"] if m["kind"] == "visual"}
         self._mesh_body = {}
         pos, quat = scene["poses"]["pos"], scene["poses"]["quat"]
@@ -607,7 +720,7 @@ class StudioApp:
     def select(self, sel: tuple | None) -> None:
         if sel and sel[0] == "link" and self.scene:  # a part of a prop or generated shape: the whole element
             eid = self.scene["bodies"][sel[1]]["element"]
-            if eid is not None and self.scene["elements"].get(eid, {}).get("type") in ("prop", "generator"):
+            if eid is not None and self.scene["elements"].get(eid, {}).get("type") in ("prop", "generator", "layout"):
                 sel = ("robot", eid)
         self.sel = sel
         self._place_gizmo()
@@ -1449,10 +1562,11 @@ class StudioApp:
                   for (e, n), j in self.joint_info.items()]
         elements = []
         for eid, e in sc["elements"].items():
-            if e["type"] in ("prop", "generator"):
+            if e["type"] in ("prop", "generator", "layout"):
                 elements.append({"id": eid, "type": e["type"], "mass": e["mass"], "root_body": e["root_body"],
                                  "nbody": len(e["bodies"]), "njoint": 0, "tree": e["bodies"],
-                                 "dynamic": e.get("dynamic", False)})
+                                 "dynamic": e.get("dynamic", False),
+                                 **({"layout": self.layout_info(eid)} if e["type"] == "layout" else {})})
                 continue
             if e["type"] != "robot":
                 continue

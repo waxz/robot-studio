@@ -11,7 +11,8 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.6", "pyyaml>=6", "numpy>=1.26", "viser>=1.1", "plotly>=5",
                 "trimesh>=4", "yourdfpy>=0.0.56", "python-fcl>=0.7", "xacro>=2", "scipy>=1.10", "pycollada>=0.8",
                 "pin>=3.4",  # Pinocchio (kinematics tab: Jacobians, IK)
-                "EAIK>=1.2"]  # analytical IK by subproblem decomposition (arm design, all IK solutions)
+                "EAIK>=1.2",  # analytical IK by subproblem decomposition (arm design, all IK solutions)
+                "ezdxf>=1.3"]  # DXF floor plans (layout elements)
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

@@ -677,6 +677,49 @@ tolerances") is weak: a calibrated model of any arm has the same number of kinem
 the real axes of a "spherical" wrist do not meet exactly either, so a calibrated controller corrects the nominal
 closed form iteratively in both cases.
 
+### 3.15 Layouts (DXF floor plans) and generated equipment
+
+A plant layout is drawn in 2D CAD. A `layout` element puts one on the floor (`studio/cad/dxf.py`, ezdxf, MIT):
+modelspace flattened to line pieces (5 mm chord error), blocks expanded (layer-0 entities take the reference's
+layer, as in AutoCAD), texts always and dimensions, hatches and leaders by default left out, 3D solids left out with
+a warning. Units from `$INSUNITS`; a unitless drawing is taken as millimetres with a warning, and a result over 3 km
+or under 0.5 m is flagged. The drawing's lower-left corner goes to the element's pose (plant drawings sit far from
+their own 0,0), or its own 0,0. The read is cached per file version: a 1.7 MB drawing (8,100 entities, 51,000
+pieces) reads in 1.5 s.
+
+- The studio reads the drawing (the workers stay free of ezdxf) and draws it as one line-segment node in the layer
+  colours (white and pale ones darkened for the light floor); the ground grid grows to cover it.
+- `walls: {LAYER: height}` makes each piece of those layers a static box (`wall_thickness`), sent to the worker like
+  a generator's boxes, so the built-in collision check, MuJoCo and Isaac all see the walls and fences. At most 3,000.
+- The drawing's block references (INSERT: name, position, rotation, layer) are placement points: "Place" moves a
+  robot or a prop onto one, with the block's rotation, as one edit (`POST /api/place`). A robot base drawn as a
+  block, rotated to face its conveyor, places the robot facing it.
+- DWG is a closed format: it is read only through the ODA File Converter (`ezdxf.addons.odafc`), when installed;
+  otherwise the message says to install it or to save the drawing as DXF. LibreDWG (GPL-3) is not packaged on
+  Ubuntu 26.04.
+
+Equipment follows plc_simulator's numbers (`heights.py`, `equipment_geometry.py`): the origin at the start of the
+equipment on the floor, travel along +x, the belt or roller top at `height` (0.75 m). Each kind is built from boxes and
+cylinders (`studio/workers/shapes.py`), the element's colour on the frame:
+
+| Kind | Parameters | Parts |
+|---|---|---|
+| `belt` | length, width, height, frame, leg_pitch, drum_d | belt, two drums, side frames, legs and braces |
+| `roller` | length, width, height, roller_d, pitch, frame, leg_pitch | rollers (at most 200), side frames, legs |
+| `diverter` | length, width, height, stroke (0 home .. 1 across), side (+1 pushes to +y) | a belt section, a paddle pusher beside it: body, guide rods, push plate (as plc_simulator's `pusher_parts`) |
+| `wheel_sorter` | length, width, height, rows, columns, steer_deg | a deck of pop-up wheels turned by the steer angle, side frames, legs |
+| `elevator` | length, width, height, levels, level_height, platform (level, 0 .. levels - 1) | four masts, top beams, a carriage with a roller deck at the platform's height, level marks |
+
+All of it is static geometry: a pusher's stroke, an elevator's platform and a sorter's steer are where the numbers
+put them. Moving them (joints driven by signals) and belts that carry parts (a surface velocity: PhysX has one;
+MuJoCo needs moving carrier bodies) are the next steps, together with plc_simulator's layout import.
+
+Found while testing in MuJoCo: the global joint hold (kp 300, kd 8 on every joint, applied as an explicit force) makes
+the FANUC CRX-10iA unstable at a 2 ms step (its light wrist); MuJoCo then resets the state itself, which looked like a
+clock stuck near zero. The worker now reports MuJoCo's own resets as unstable (the app pauses and says so). The real
+fix is per-joint gains or implicit damping and motor inertia (armature). The KUKA KR 6 and LR Mate models have no
+inertia and cannot run in MuJoCo at all.
+
 ## 4. Configuration
 
 | File | Where | Content |
@@ -767,7 +810,8 @@ Element types:
 |---|---|
 | `robot` | URDF/MJCF/USD asset, pose, fixed or floating base, initial joint angles |
 | `prop` | primitive (box: full extents; sphere: radius; cylinder, capsule: radius and length along z); static or dynamic; mass; colour; friction. Meshes later |
-| `generator` | shape described by a few numbers: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness). The numbers stay in the file; the boxes are generated when the scene is built. Later: gap, terrain, plugins |
+| `generator` | shape described by a few numbers. Terrain: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness). Equipment (section 3.15): belt, roller, diverter, wheel_sorter, elevator. The numbers stay in the file; the parts are generated when the scene is built |
+| `layout` | a 2D CAD drawing on the floor (DXF; DWG with the ODA File Converter): file, units (auto from `$INSUNITS`), origin (lower-left corner or the drawing's 0,0), pose, hidden layers, skipped entity types, walls (layer -> height) and their thickness (section 3.15) |
 | `ground` | plane (heightfield later) |
 
 Constraints and how each simulator does them:

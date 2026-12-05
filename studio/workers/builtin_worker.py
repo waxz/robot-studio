@@ -127,7 +127,7 @@ class BuiltinWorker(SimWorker, ContactLimits):
                 elements[eid] = {"type": "ground"}
                 coll.add_ground()
                 continue
-            if el["type"] in ("prop", "generator"):
+            if el["type"] in ("prop", "generator", "layout"):
                 mine = []
                 for shape in expand(el):
                     k = len(bodies)

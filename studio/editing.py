@@ -1,8 +1,8 @@
 """Project edits as pure functions: each takes a Project and returns a new, validated one (the old one is untouched, so
 undo is a stack of Projects). The studio rebuilds the scene from the result (design D7: the project is the truth).
 
-    apply_edit(project, {"action": "add", "kind": "box"|"sphere"|"cylinder"|"capsule"|"stairs"|"ramp"|"wall"|"robot"
-                         |"ground", "asset"?: path, "pos"?: [x, y, z]})
+    apply_edit(project, {"action": "add", "kind": "box"|"sphere"|"cylinder"|"capsule"|"stairs"|"ramp"|"wall"|"belt"|"roller"|"diverter"|"wheel_sorter"|"elevator"|"robot"
+                         |"ground"|"layout", "asset"?: path (robot; layout: the drawing file), "pos"?: [x, y, z]})
     apply_edit(project, {"action": "update", "id": ..., "changes": {...}})   deep merge into the element; "id" renames
     apply_edit(project, {"action": "remove", "id": ...})
     apply_edit(project, {"action": "duplicate", "id": ...})
@@ -20,8 +20,8 @@ import numpy as np
 from studio.project import Project
 
 SHAPES = ("box", "sphere", "cylinder", "capsule")
-GENERATORS = ("stairs", "ramp", "wall")
-KINDS = (*SHAPES, *GENERATORS, "robot", "ground")
+GENERATORS = ("stairs", "ramp", "wall", "belt", "roller", "diverter", "wheel_sorter", "elevator")
+KINDS = (*SHAPES, *GENERATORS, "robot", "ground", "layout")
 
 _SIZES = {"box": [0.3, 0.3, 0.3], "sphere": [0.15, 0.0, 0.0], "cylinder": [0.1, 0.4, 0.0], "capsule": [0.08, 0.3, 0.0]}
 
@@ -54,6 +54,12 @@ def new_element(kind: str, taken, asset: str | None = None, pos=None, base: str 
         raise ValueError(f"unknown element kind '{kind}' (one of {', '.join(KINDS)})")
     if kind == "ground":
         return {"id": unique_id("ground", taken), "type": "ground"}
+    if kind == "layout":
+        if not asset:
+            raise ValueError("a layout needs a drawing: a DXF (or DWG) path relative to the project")
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "_", re.sub(r"\.(dxf|dwg)$", "", asset.split("/")[-1], flags=re.I)) or "layout"
+        return {"id": unique_id(name or stem, taken), "type": "layout", "file": asset,
+                "pose": {"pos": list(pos or [0.0, 0.0, 0.0]), "rpy_deg": [0.0, 0.0, 0.0]}}
     if kind == "robot":
         if not asset:
             raise ValueError("a robot needs an asset: a URDF, MJCF or USD path")

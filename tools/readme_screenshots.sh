@@ -20,6 +20,7 @@ EOF
 }
 ARMS=examples/industrial_arms
 ANYMAL=examples/anymal_d
+FACTORY=examples/factory_layout
 
 # the six-arm world, Explore: the robot bar, the tree, a selected link
 shot overview $ARMS --camera 4.4,0.6,2.2 --look-at 0,-0.4,0.3 --wait 10 --select ur5e/forearm_link
@@ -56,4 +57,9 @@ shot operating_space $ARMS --camera 2.4,-4.2,1.6 --look-at 0,-2.2,0.4 --tab Kine
 # Kinematics: compare the six arms
 shot compare_arms $ARMS --camera 4.4,0.6,2.2 --look-at 0,-0.4,0.3 --tab Kinematics --size 1600x1000 --wait 10 \
   --click "#kin-compare-run" --click-wait 70 --scroll "#kin-compare"
+# a DXF floor plan as the layout: walls from its layers, its block references to place robots on
+shot layout $FACTORY --camera 12,-6,17 --look-at 12,6.5,0 --wait 12 --eval "select(selRobot('plan'))" --click-wait 3
+# generated equipment: a belt, a pusher diverter, an elevator; the elevator's parameters
+shot equipment $FACTORY --camera 19.3,0.6,2.4 --look-at 21.2,3.6,0.8 --tab Project --wait 12 \
+  --eval "S.editId='elevator_1'; renderProject()" --click-wait 2 --scroll "#el-form"
 rm -rf "$TMP"

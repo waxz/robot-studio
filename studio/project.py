@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from studio.config import SimulatorName
+from studio.cad.dxf import DEFAULT_SKIP, UNITS  # numpy only at import (ezdxf when a drawing is read)
 from studio.workers.shapes import GENERATOR_DEFAULTS  # numpy only: shared with the workers
 
 SCHEMA_VERSION = 1
@@ -59,11 +60,12 @@ class PropElement(_Strict):
 
 
 class GeneratorElement(_Strict):
-    """A shape made of boxes from a few numbers (GENERATOR_DEFAULTS); always static. The origin is at the start of the
-    shape, on the ground: stairs climb along +x, a ramp rises along +x, a wall runs along +x."""
+    """A shape made from a few numbers (GENERATOR_DEFAULTS); always static. Terrain: stairs, ramp, wall. Equipment, as
+    plc_simulator builds it: belt and roller conveyors, a pusher diverter, a wheel sorter, an elevator (lift). The
+    origin is at the start of the shape, on the ground: everything runs or climbs along +x."""
     id: str
     type: Literal["generator"] = "generator"
-    kind: Literal["stairs", "ramp", "wall"] = "stairs"
+    kind: Literal["stairs", "ramp", "wall", "belt", "roller", "diverter", "wheel_sorter", "elevator"] = "stairs"
     params: dict[str, float] = Field(default_factory=dict)
     pose: Pose = Field(default_factory=Pose)
     color: Vec3 = (0.72, 0.70, 0.66)
@@ -73,7 +75,27 @@ class GeneratorElement(_Strict):
         return {**GENERATOR_DEFAULTS[self.kind], **self.params}
 
 
-Element = Annotated[Union[RobotElement, GroundElement, PropElement, GeneratorElement], Field(discriminator="type")]
+class LayoutElement(_Strict):
+    """A 2D CAD drawing on the floor (DXF; DWG with the ODA File Converter): lines to place robots and equipment by,
+    and static walls for the layers given a height (`walls`: layer -> height m). `origin` "lower_left" puts the
+    drawing's lower-left corner at the pose; "drawing" its own 0,0. `color` None: the drawing's layer colours."""
+    id: str
+    type: Literal["layout"] = "layout"
+    file: str  # relative to the project folder
+    units: Literal["auto", *UNITS] = "auto"
+    origin: Literal["lower_left", "drawing"] = "lower_left"
+    pose: Pose = Field(default_factory=Pose)
+    hidden_layers: list[str] = Field(default_factory=list)
+    skip: list[str] = Field(default_factory=lambda: list(DEFAULT_SKIP))  # DXF entity types left out
+    walls: dict[str, float] = Field(default_factory=dict)
+    wall_thickness: float = Field(0.1, gt=0)
+    color: Vec3 | None = None
+    wall_color: Vec3 = (0.80, 0.80, 0.82)
+    friction: float = Field(0.8, ge=0)
+
+
+Element = Annotated[Union[RobotElement, GroundElement, PropElement, GeneratorElement, LayoutElement],
+                    Field(discriminator="type")]
 
 
 class MujocoPhysics(_Strict):
@@ -163,6 +185,19 @@ def worker_payload(project: Project, project_dir: Path | str | None, package_pat
         library = lib.library_dirs(project_dir=base if project_dir else None)
     data = project.model_dump(mode="json")
     for el in data["elements"]:
+        if el["type"] == "layout":  # read here (ezdxf is the studio's): the workers get plain boxes
+            el["file"] = str((base / Path(el["file"]).expanduser()).resolve())
+            el["boxes"] = []
+            try:
+                from studio.cad import dxf
+
+                d = dxf.read(el["file"], el["units"], el["skip"], el["origin"])
+                el["boxes"], msgs = dxf.walls(d, el["walls"], el["wall_thickness"], el["hidden_layers"])
+            except Exception as e:  # a missing or unreadable drawing must not stop the rest of the project
+                msgs = [str(e)]
+            if warnings is not None:
+                warnings += [{"element": el["id"], "message": m} for m in msgs]
+            continue
         if el["type"] != "robot":
             continue
         el["packages"] = [str((base / Path(p).expanduser()).resolve()) for p in el.get("packages") or []]

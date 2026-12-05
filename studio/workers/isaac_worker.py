@@ -802,7 +802,7 @@ class IsaacWorker(SimWorker, ContactLimits):
                 planes.append({"element": eid, "pos": [0, 0, 0], "quat": [1, 0, 0, 0]})
                 elements[eid] = {"type": "ground"}
                 continue
-            if el["type"] in ("prop", "generator"):
+            if el["type"] in ("prop", "generator", "layout"):
                 mine = []
                 for shape in expand(el):  # each primitive is a scene body of its own, parented to the world
                     k = len(bodies)

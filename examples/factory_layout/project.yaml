@@ -1,0 +1,37 @@
+# A factory floor plan (plan.dxf, millimetres) as the layout, two robot arms placed on its ROBOT_BASE blocks.
+#   ~/.venv-studio/bin/studio serve examples --project factory_layout
+# The drawing: tools/make_example_layout.py. Walls (3 m) and the cell fence (1.8 m) are made from its WALL and FENCE
+# layers, so the collision check stops an arm at the fence. The conveyors are generated equipment (belt, roller,
+# diverter, wheel sorter, elevator: Project tab -> Add) laid on the drawing's conveyor lines.
+# Explore -> the layout -> "Place on a block" moves a robot onto a block reference (position and rotation).
+schema_version: 1
+name: Factory layout
+simulator: builtin
+elements:
+  - {id: ground, type: ground}
+  - id: plan
+    type: layout
+    file: plan.dxf
+    walls: {WALL: 3.0, FENCE: 1.8}
+    wall_thickness: 0.06
+    hidden_layers: [TEXT]
+  # conveyor 1 (y 3.5 m): a belt, a pusher diverter, a belt, an elevator to the second level
+  - {id: belt_1a, type: generator, kind: belt, params: {length: 15.5, width: 0.6}, pose: {pos: [1.5, 3.5, 0]}}
+  - {id: diverter_1, type: generator, kind: diverter, params: {length: 1.0, width: 0.6, stroke: 0.5}, pose: {pos: [17.0, 3.5, 0]}}
+  - {id: belt_1b, type: generator, kind: belt, params: {length: 4.0, width: 0.6}, pose: {pos: [18.0, 3.5, 0]}}
+  - {id: elevator_1, type: generator, kind: elevator, params: {length: 1.4, width: 0.8, platform: 0.6}, pose: {pos: [22.0, 3.5, 0]},
+     color: [0.03, 0.57, 0.70]}
+  # conveyor 2 (y 10.5 m): rollers, a wheel sorter, rollers
+  - {id: roller_2a, type: generator, kind: roller, params: {length: 6.5, width: 0.6}, pose: {pos: [1.5, 10.5, 0]}}
+  - {id: sorter_2, type: generator, kind: wheel_sorter, params: {length: 1.0, width: 0.6, steer_deg: 30}, pose: {pos: [8.0, 10.5, 0]}}
+  - {id: roller_2b, type: generator, kind: roller, params: {length: 13.0, width: 0.6, pitch: 0.12}, pose: {pos: [9.0, 10.5, 0]}}
+  - id: fanuc_crx10ia
+    type: robot
+    asset: lib://fanuc_crx10ia
+    base: fixed
+    pose: {pos: [10.0, 4.3, 0.0], rpy_deg: [0, 0, -90]}
+  - id: abb_irb1200
+    type: robot
+    asset: lib://abb_irb1200
+    base: fixed
+    pose: {pos: [14.0, 9.7, 0.0], rpy_deg: [0, 0, 90]}

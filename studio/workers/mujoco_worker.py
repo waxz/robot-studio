@@ -196,7 +196,7 @@ class MujocoWorker(SimWorker, ContactLimits):
                 frame = world.worldbody.add_frame(pos=pose.get("pos", [0, 0, 0]),
                                                   quat=rpy_deg_to_quat(pose.get("rpy_deg", [0, 0, 0])))
                 world.attach(spec, prefix=f"{el['id']}/", frame=frame)
-            elif el["type"] in ("prop", "generator"):
+            elif el["type"] in ("prop", "generator", "layout"):
                 for shape in expand(el):  # static: a body without joints (selectable); dynamic: a free body
                     body = world.worldbody.add_body(name=shape["name"], pos=shape["pos"], quat=shape["quat"])
                     if shape["dynamic"]:
@@ -264,7 +264,7 @@ class MujocoWorker(SimWorker, ContactLimits):
             if el["type"] == "ground":
                 elements[el["id"]] = {"type": "ground"}
                 continue
-            if el["type"] in ("prop", "generator"):
+            if el["type"] in ("prop", "generator", "layout"):
                 mine = [b for b in range(1, m.nbody) if bodies[b]["element"] == el["id"]]
                 moving = [b for b in mine if m.body_jntnum[b]]  # static shapes are fixed: their mass means nothing
                 elements[el["id"]] = {"type": el["type"], "mass": float(sum(m.body_mass[b] for b in moving)),
@@ -516,6 +516,10 @@ class MujocoWorker(SimWorker, ContactLimits):
                 self.targets[(element, name)] = float(v)
         kp = float((hold or {}).get("kp", 0.0))
         kd = float((hold or {}).get("kd", 0.0))
+        # MuJoCo resets the state itself when the accelerations blow up (and warns): count those, or a scene that
+        # keeps blowing up looks like a clock stuck near zero instead of an unstable simulation
+        bad = mujoco.mjtWarning.mjWARN_BADQACC
+        resets0 = int(d.warning[bad].number)
         for _ in range(max(1, n)):
             d.qfrc_applied[:] = 0
             if hold:  # PD on every joint towards its target (the value when it was first held, or as set)
@@ -527,7 +531,7 @@ class MujocoWorker(SimWorker, ContactLimits):
         for element, name, qa, _ in joints:
             values.setdefault(element, {})[name] = float(d.qpos[qa])
         contacts = [d.contact[i].pos.tolist() for i in range(min(d.ncon, 200)) if d.contact[i].dist < 0]
-        unstable = bool(not np.all(np.isfinite(d.qpos)))
+        unstable = bool(not np.all(np.isfinite(d.qpos))) or int(d.warning[bad].number) > resets0
         if unstable:  # the simulation blew up: back to the start rather than send NaN poses
             self.reset()
         return {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,

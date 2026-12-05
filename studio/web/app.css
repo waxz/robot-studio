@@ -312,3 +312,11 @@ table.t td.wrap { white-space: normal; min-width: 160px; }
 .seg.off { opacity: .45; pointer-events: none; }
 .run-row .btn, .form-actions .btn { white-space: nowrap; }
 .form .xyz .hint { white-space: nowrap; }
+.chk { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted); margin-right: 8px; white-space: nowrap; }
+.blk-head { margin: 8px 0 2px; font-size: 12px; }
+.blk-list { display: flex; flex-direction: column; gap: 2px; }
+.blk-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; font-size: 12px; }
+.msg { font-size: 12px; padding: 5px 8px; border-radius: 6px; margin-top: 6px; }
+.msg.warn { background: #fff7e6; color: #8a5300; border: 1px solid #f5d9a8; }
+.msg.error { background: #fdecec; color: #a51d1d; border: 1px solid #f3c2c2; }
+.form .xyz .chk input { width: auto; margin: 0; }

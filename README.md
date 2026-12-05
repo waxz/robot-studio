@@ -88,6 +88,21 @@ volume. For the FANUC LR Mate 200iD the reach figures equal its catalogue's (717
 
 ![Six arms compared: layout, closed form, analytical against numerical IK](docs/images/compare_arms.jpg)
 
+### Factory layouts and equipment
+
+Put a plant's floor plan on the floor: a DXF drawing (DWG through the ODA File Converter), its units read from the
+file, blocks expanded, dimensions and hatches left out, each layer shown or hidden. Layers given a height become walls
+and fences that the collision check and the physics see. The drawing's block references are placement points: one
+click moves a robot onto a robot base drawn in the plan, turned the way the block is.
+
+![A DXF floor plan: walls and the cell fence from its layers, its blocks as placement points](docs/images/layout.jpg)
+
+Conveyor equipment is generated from a few numbers, as in plc_simulator: belt and roller conveyors, a pusher
+diverter, a wheel sorter and an elevator, the belt top at 0.75 m. Change a number in the Project tab and the parts
+follow. `examples/factory_layout` has both: the drawing comes from `tools/make_example_layout.py`.
+
+![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
+
 ### Projects, workspaces and the robot library
 
 A workspace is a folder of projects; switch between them from the project name in the top bar, or create one. The
@@ -113,7 +128,7 @@ tools/setup.sh --dry-run          # print the commands, change nothing
 | Part | What | Where |
 |---|---|---|
 | `cuda` | the CUDA toolkit (nvcc) from NVIDIA's apt repository, matched to the driver; `--driver` also installs Ubuntu's recommended NVIDIA driver (then reboot and run it again) | `/usr/local/cuda` |
-| `studio` | the app: viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK, Playwright | `~/.venv-studio` |
+| `studio` | the app: viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK, ezdxf, Playwright | `~/.venv-studio` |
 | `mujoco` | MuJoCo, MuJoCo Warp, the mesh loaders, PyTorch for the driver's CUDA (`--no-torch`, `--torch VER`) | `~/.venv-mujoco` |
 | `isaac` | Isaac Sim 6.2 with urdf-usd-converter and PyTorch 2.11 (`--isaacsim`, `--isaac-torch`); asks you to accept the NVIDIA Omniverse EULA (`--accept-eula`). Needs an RTX GPU with 8 GB or more and Ubuntu 22.04 or newer; about 25 GB | `~/.venv-isaac-sim` |
 
@@ -161,6 +176,8 @@ above.
 - `examples/anymal_d`: ANYmal D with the GrandTour Boxi payload (64.49 kg).
 - `examples/industrial_arms`: FANUC CRX-10iA and LR Mate 200iD, ABB IRB 1200, KUKA KR 6 R900, Universal Robots
   UR5e and Franka FR3 in one world, each in the same task pose.
+- `examples/factory_layout`: a DXF floor plan (24 x 14 m hall, walls, a fenced robot cell) with generated conveyors, a
+  diverter, a wheel sorter and an elevator, and two arms placed on the plan's robot bases.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

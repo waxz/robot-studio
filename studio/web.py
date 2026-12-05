@@ -26,6 +26,8 @@ URL, so /viser/ works without changes to viser.
                                  "realtime"?}
     POST /api/reset              joints back to the initial pose (and the physics to time 0)
     POST /api/reload             re-read the project file and rebuild
+    GET  /api/drawings           DXF / DWG files in the project folder (for a layout)
+    POST /api/place              {element, layout, index, rotate}: move an element onto a block reference of a layout
     POST /api/edit               one project edit (studio/editing.py): add, update, remove, duplicate, physics, project
     POST /api/undo, /api/redo    step through the edits
     POST /api/save               {"path"?}: the project file (another path = save as)
@@ -196,6 +198,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"viser_path": "/viser/"})
         if path == "/api/ik_solvers":
             return self._json(self.app.ik_solvers())
+        if path == "/api/drawings":
+            return self._json({"ok": True, "files": self.app.drawing_files()})
         if path == "/api/library":
             return self._json(self.app.library())
         if path == "/api/projects":
@@ -284,6 +288,9 @@ class _Handler(BaseHTTPRequestHandler):
             if path == "/api/reload":
                 app.reload()
                 return self._json({"ok": True})
+            if path == "/api/place":
+                app.place_at_insert(data["element"], data["layout"], int(data["index"]), bool(data.get("rotate", True)))
+                return self._json({"ok": True, "error": app.error})
             if path == "/api/edit":
                 app.edit(data)
                 return self._json({"ok": True, "error": app.error})
