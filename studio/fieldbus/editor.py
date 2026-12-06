@@ -50,12 +50,26 @@ def _side_model(doc: dict | None) -> list[dict]:
     for dev, d in (doc or {}).items():
         dev = str(dev)
         sim_dev, items = (str(d.get("from", dev)), d.get("fields") or []) if isinstance(d, dict) else (dev, d or [])
+        kind = str(d.get("type") or "") if isinstance(d, dict) else ""
         fields = []
         for item in items:
             s, src = tcp.parse_field(item)
             fields.append({"type": s.type, "name": s.name, "count": s.count, "src": src or s.name})
-        out.append({"dev": dev, "from": sim_dev, "fields": fields})
+        out.append({"dev": dev, "from": sim_dev, "type": kind, "fields": fields})
     return out
+
+
+def with_types(model: dict, project) -> dict:
+    """The model with each device's type: the one it has, else the simulation's kind of its device (PhotoEye,
+    Conveyor, Source, Robot, Clock ...), so the file the tab writes names every device's type."""
+    kinds = {d["id"]: d["kind"] for d in catalog(project)["devices"]}
+    kinds.setdefault("clock", "Clock")
+    for c in model.get("channels") or []:
+        for side in ("inputs", "outputs"):
+            for d in c.get(side) or []:
+                if not d.get("type") and kinds.get(d.get("from") or d.get("dev")):
+                    d["type"] = kinds[d.get("from") or d.get("dev")]
+    return model
 
 
 def model_of_doc(doc: dict) -> dict:
@@ -86,7 +100,11 @@ def _side_doc(side: list[dict]) -> dict:
         if not d.get("fields"):
             continue
         items = [_field_text(f) for f in d["fields"]]
-        out[d["dev"]] = items if d.get("from", d["dev"]) == d["dev"] else {"from": d["from"], "fields": items}
+        if d.get("from", d["dev"]) == d["dev"] and not d.get("type"):
+            out[d["dev"]] = items
+        else:
+            out[d["dev"]] = {**({"from": d["from"]} if d.get("from", d["dev"]) != d["dev"] else {}),
+                             **({"type": d["type"]} if d.get("type") else {}), "fields": items}
     return out
 
 
@@ -103,7 +121,8 @@ def text_of_model(model: dict) -> str:
     doc = doc_of_model(model)
     lines = ["# The fieldbus gateway's channels (studio/fieldbus/tcp.py: the format), written by the studio's Fieldbus tab.",
              "# One TCP port per channel; the fields its client reads (inputs) and writes (outputs). A field is",
-             '# "TYPE name" (the simulation\'s field of that name) or "TYPE name = field"; {from: device} names a device.',
+             '# "TYPE name" (the simulation\'s field of that name) or "TYPE name = field"; {from: device} names a device,',
+             "# type: its data type in the PLC's code (PhotoEye, Conveyor ...).",
              f"host: {doc['host']}", f"endian: {doc['endian']}", "channels:"]
     progs = {c["name"]: c.get("program") or "" for c in model.get("channels") or []}
     for name, c in doc["channels"].items():
@@ -118,7 +137,8 @@ def text_of_model(model: dict) -> str:
             lines.append(f"    {side}:")
             for dev, d in c[side].items():
                 if isinstance(d, dict):
-                    lines.append(f"      {dev}: {{from: {d['from']}, fields: [{', '.join(_quote(x) for x in d['fields'])}]}}")
+                    head = "".join(f"{k}: {d[k]}, " for k in ("from", "type") if k in d)
+                    lines.append(f"      {dev}: {{{head}fields: [{', '.join(_quote(x) for x in d['fields'])}]}}")
                 else:
                     lines.append(f"      {dev}: [{', '.join(_quote(x) for x in d)}]")
     return "\n".join(lines) + "\n"
@@ -167,7 +187,7 @@ def load(project, project_dir: Path | None) -> dict:
     model, error = {"host": "127.0.0.1", "endian": "LE", "channels": []}, None
     if path is not None and path.exists():
         try:
-            model = model_of_doc(yaml.safe_load(path.read_text()) or {})
+            model = with_types(model_of_doc(yaml.safe_load(path.read_text()) or {}), project)
         except (ValueError, OSError, yaml.YAMLError) as e:
             error = f"{name}: {e}"
     progs = {}

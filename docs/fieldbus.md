@@ -118,7 +118,7 @@ An array (`"REAL steer[6]"`, a laser banner's `beam[24]`) is its elements in a r
 Channel `unloader` (`fieldbus.yaml`):
 
 ```
-inputs: CHUTE: {from: chute_out, fields: [BIT full, "DWORD parcels = count"]}, clock: [LWORD t_ns]
+inputs: CHUTE: {from: chute_out, type: Chute, fields: [BIT full, "DWORD parcels = count"]}, clock: {type: Clock, fields: [LWORD t_ns]}
 
 offset  type    path               full = TRUE, parcels = 7, t_ns = 1.5 s:
    0.0  BOOL    CHUTE/full         01
@@ -129,7 +129,9 @@ offset  type    path               full = TRUE, parcels = 7, t_ns = 1.5 s:
 
 **The fingerprint** is a CRC-32 (zlib's) of every field's `byte.bit:TYPE:path` (bit -1 for a value), joined by `;`:
 `0.0:BIT:CHUTE/full;1.-1:DWORD:CHUTE/parcels;5.-1:LWORD:clock/t_ns` → `6F4D4242`. Any change to a name, type, order or
-offset changes it, so LAYOUT_CHECK catches a client built for another config.
+offset changes it, so LAYOUT_CHECK catches a client built for another config. A device's `type:` (PhotoEye, Conveyor,
+Source, Robot, Clock ...; the Fieldbus tab writes the simulation's kind of each device) is not in it: it only names the
+device's data type in a PLC's code.
 
 In Python (`tcp.py`, all a client needs):
 
@@ -161,7 +163,7 @@ It is in `NAMESPACE Fieldbus.<channel>` (`--namespace` for another) and needs `S
 
 | | what | use |
 |---|---|---|
-| `TYPE <device>_In`, `<device>_Out` | a STRUCT per device and direction, each member's byte and bit as a comment; devices with the same members share one (`eye_In` for eye_2, eye_div ...; `on_Out` when they have no common name), their bytes and bits then on their lines in the image | members of the images |
+| `TYPE <Type>In`, `<Type>Out` | a STRUCT per device type and direction (`PhotoEyeIn`, `ConveyorOut`: the config's `type:`; without one the device's name, `Eye2In`), each member's byte and bit as a comment; devices of one type with the same fields share it, their bytes and bits then on their lines in the image; another set of fields of that type is numbered (`PhotoEyeIn2`) | members of the images |
 | `TYPE Inputs`, `Outputs` | the images: a member per device | `inputs.CHUTE.parcels`, `outputs.CHUTE.empty` |
 | `DeserializeFromBytes(startOffset, source, value : Inputs)` | the inputs from an IO frame's payload | every input frame |
 | `SerializeToBytes(startOffset, value : Outputs, dest)` | the outputs into an IO frame's payload | every cycle |

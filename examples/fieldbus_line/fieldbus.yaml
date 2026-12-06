@@ -13,29 +13,29 @@ channels:
     port: 5001
     node: 1
     inputs:
-      eye_2: [BIT blocked]                # plc.py counts parcels on the beam's rising edge: no DWORD count
-      eye_div: [BIT blocked]
-      eye_lift: [BIT blocked]
-      eye_3: [BIT blocked]
-      eye_loop: [BIT blocked]
-      lift_1: [REAL level, WORD on_deck]
-      scan_1: [DWORD measured, REAL length, REAL width]
-      loop_src: [WORD active]
-      chute_out: [BIT full]
-      clock: [LWORD t_ns, DWORD scan]
+      eye_2: {type: PhotoEye, fields: [BIT blocked]}   # plc.py counts parcels on the beam's rising edge: no DWORD count
+      eye_div: {type: PhotoEye, fields: [BIT blocked]}
+      eye_lift: {type: PhotoEye, fields: [BIT blocked]}
+      eye_3: {type: PhotoEye, fields: [BIT blocked]}
+      eye_loop: {type: PhotoEye, fields: [BIT blocked]}
+      lift_1: {type: Elevator, fields: [REAL level, WORD on_deck]}
+      scan_1: {type: LaserBanner, fields: [DWORD measured, REAL length, REAL width]}
+      loop_src: {type: Source, fields: [WORD active]}
+      chute_out: {type: Chute, fields: [BIT full]}
+      clock: {type: Clock, fields: [LWORD t_ns, DWORD scan]}
     outputs:
-      belt_2: [BIT run]
-      diverter_1: [BIT push]
-      lift_1: [BIT run, WORD level]
-      sorter_1: ["REAL steer[6]"]
-      loop_src: [BIT on]
-      source_1: [BIT on]
-      clock: [LWORD ack_ns, DWORD scan]   # the inputs' clock copied back: the simulator logs the round trip
+      belt_2: {type: Conveyor, fields: [BIT run]}
+      diverter_1: {type: Diverter, fields: [BIT push]}
+      lift_1: {type: Elevator, fields: [BIT run, WORD level]}
+      sorter_1: {type: WheelSorter, fields: ["REAL steer[6]"]}
+      loop_src: {type: Source, fields: [BIT on]}
+      source_1: {type: Source, fields: [BIT on]}
+      clock: {type: Clock, fields: [LWORD ack_ns, DWORD scan]}   # the inputs' clock copied back: the simulator logs the round trip
   unloader:                             # whoever empties chute_out (an operator's panel, a robot cell): unloader.py
     port: 5002
     node: 2
     inputs:
-      CHUTE: {from: chute_out, fields: [BIT full, "DWORD parcels = count"]}
-      clock: [LWORD t_ns]
+      CHUTE: {from: chute_out, type: Chute, fields: [BIT full, "DWORD parcels = count"]}
+      clock: {type: Clock, fields: [LWORD t_ns]}
     outputs:
-      CHUTE: {from: chute_out, fields: [BIT empty]}
+      CHUTE: {from: chute_out, type: Chute, fields: [BIT empty]}

@@ -596,18 +596,21 @@ def read_check(payload: bytes, endian: str = "LE") -> tuple[tuple[int, int, int,
 #       port: 5001
 #       node: 1                     # the client's node id in its frames
 #       inputs:                     # simulation -> this client: its devices and fields, in this order
-#         eye_2: [BIT blocked, DWORD count]                  # the simulation's eye_2/blocked, eye_2/count
-#         sorter_1: ["REAL steer[6]"]                        # an array (quoted: [ ] in a YAML list)
-#         clock: [LWORD t_ns, DWORD scan]
+#         eye_2: {type: PhotoEye, fields: [BIT blocked, DWORD count]}   # the simulation's eye_2/blocked, eye_2/count
+#         sorter_1: {type: WheelSorter, fields: ["REAL steer[6]"]}      # an array (quoted: [ ] in a YAML list)
+#         clock: [LWORD t_ns, DWORD scan]                               # no type: the device's own
 #       outputs:                    # this client -> simulation
-#         lift_1: [BIT run, WORD level]
+#         lift_1: {type: Elevator, fields: [BIT run, WORD level]}
 #     unloader:
 #       port: 5002
 #       inputs:
-#         CHUTE: {from: chute_out, fields: [BIT full, "DWORD parcels = count"]}   # names of its own
+#         CHUTE: {from: chute_out, type: Chute, fields: [BIT full, "DWORD parcels = count"]}   # names of its own
 #       outputs:
-#         CHUTE: {from: chute_out, fields: [BIT empty]}
+#         CHUTE: {from: chute_out, type: Chute, fields: [BIT empty]}
 #
+# A device's type (the studio writes the simulation's kind: PhotoEye, Conveyor, Source, Robot ...) names its data
+# type in a PLC's code (st_export: devices of one type with the same fields share one STRUCT, PhotoEyeIn); it is not in
+# the image or its fingerprint.
 # A field is "TYPE name", "TYPE name[n]" or either with "= source": the simulation's field it is (in the device's
 # `from`, or "device/field"); without one, the field of the same name. The types are the image's (BIT .. LREAL); a
 # value is converted to the channel's type (a REAL level as a WORD: rounded). An output of the simulation belongs to
@@ -655,9 +658,11 @@ def _side(doc: dict | None, endian: str, where: str) -> tuple[Layout, dict[str, 
     for dev, d in (doc or {}).items():
         dev = str(dev)
         if isinstance(d, dict):
-            sim_dev, items = str(d.get("from", dev)), d.get("fields") or []
+            sim_dev, items, kind = str(d.get("from", dev)), d.get("fields") or [], str(d.get("type") or "")
+            if kind and not (kind[0].isalpha() and kind.replace("_", "a").isalnum()):
+                raise ValueError(f"{where}/{dev}: a type is a name (letters, digits and _), not {kind!r}")
         else:
-            sim_dev, items = dev, d or []
+            sim_dev, items, kind = dev, d or [], ""
         specs = []
         for item in items:
             try:
@@ -673,7 +678,7 @@ def _side(doc: dict | None, endian: str, where: str) -> tuple[Layout, dict[str, 
                 raise ValueError(f"{where}/{dev}/{s.name}: an array's source is an array (no index)")
             else:
                 sources.update({f"{dev}/{s.name}[{i}]": f"{src}[{i}]" for i in range(s.count)})
-        devices.append((dev, sim_dev, specs))
+        devices.append((dev, kind, specs))  # kind: the config's type ("" when it has none)
     return Layout(devices, endian), sources
 
 

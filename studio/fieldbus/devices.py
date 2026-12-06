@@ -313,9 +313,9 @@ def config_text(chan: Channel, port: int = 5001, name: str = "plc", host: str = 
     """A config file (studio/fieldbus/tcp.py: channels) with one channel of the whole line: a start to cut down."""
     def side(layout: Layout) -> list[str]:
         out = []
-        for dev, _kind, specs in layout.devices:
+        for dev, kind, specs in layout.devices:
             fields = ", ".join(f'"{s.type} {s.name}{"" if s.count is None else f"[{s.count}]"}"' for s in specs)
-            out.append(f"      {dev}: [{fields}]")
+            out.append(f"      {dev}: {{type: {kind}, fields: [{fields}]}}")
         return out
 
     return "\n".join([

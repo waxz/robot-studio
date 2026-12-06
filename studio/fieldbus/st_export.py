@@ -8,10 +8,11 @@ PLC (or device) on that channel needs to exchange its images with the gateway, g
     ~/.venv-studio/bin/python -m studio.fieldbus.st_export fieldbus.yaml --channel plc --check   (CI: 1 if stale)
 
 In NAMESPACE Fieldbus.<channel> (or --namespace):
-  TYPE: a STRUCT per device and direction (<device>_In / <device>_Out: its fields, arrays as ARRAY[0..n-1] OF ...,
-  each with its byte and bit as a comment), and the images Inputs (simulation -> PLC) and Outputs (PLC -> simulation):
-  a member per device. Devices with the same members share one STRUCT (eye_2, eye_div, eye_3 with BIT blocked: eye_In;
-  no common name: their fields', on_Out), each one's byte and bit then on its line in the image. A direction without fields has no STRUCT (and no function).
+  TYPE: a STRUCT per device type and direction (<Type>In / <Type>Out, Type the config's type of the device: PhotoEyeIn,
+  ConveyorOut; without one the device's name, Eye2In: its fields, arrays as ARRAY[0..n-1] OF ..., each with its byte
+  and bit as a comment), and the images Inputs (simulation -> PLC) and Outputs (PLC -> simulation): a member per
+  device. Devices of one type with the same fields share its STRUCT, each one's byte and bit then on its line in the
+  image; another set of fields of that type is numbered (PhotoEyeIn2). A direction without fields has no STRUCT (and no function).
   DeserializeFromBytes(startOffset, source, value: Inputs): the inputs from an IO frame's payload;
   SerializeToBytes(startOffset, value: Outputs, dest): the outputs into an IO frame's payload;
   DeserializeFromBytes(startOffset, source, value: Outputs): the outputs from the gateway's HOLD answer (what the
@@ -81,34 +82,32 @@ def st_name(text: str) -> str:
     return s
 
 
-def _share_types(devices: list, suffix: str) -> tuple[list, set]:
-    """Devices whose members are the same (names, types, array sizes) share one STRUCT type. Its name: the devices'
-    common leading name (eye_2, eye_div, eye_3: eye_In), else their fields (loop_src, source_1 with BIT on: on_Out),
-    else the first device's. Names come from the config alone (a file saved from the studio and one made on the
-    command line are the same). Returns the devices with their type names, and the shared types' names."""
+def pascal(text: str) -> str:
+    """A type name in the program's style: eye_2 -> Eye2, chute_out -> ChuteOut, PhotoEye stays."""
+    return "".join(p[:1].upper() + p[1:] for p in st_name(text).split("_")) or "X"
+
+
+def _share_types(devices: list, kinds: list[str], suffix: str) -> tuple[list, set]:
+    """Each device's STRUCT type: <Type>In / <Type>Out, Type the config's type of the device (PhotoEye, Conveyor ...),
+    else its own name in PascalCase (eye_2: Eye2In). Devices of one type with the same members (names, types, array
+    sizes) share it; another set of members of that type is numbered (PhotoEyeIn2). From the config alone: a file saved
+    from the studio and one made on the command line are the same. Returns the devices with their types, and the
+    types that several devices share."""
     groups: dict[tuple, list[int]] = {}
-    for i, (_m, _s, members) in enumerate(devices):
-        groups.setdefault(tuple((n, t, c) for n, t, c, _w in members), []).append(i)
-    used = {s.upper() for _m, s, _f in devices} | {"INPUTS", "OUTPUTS", "FIELDBUSCONTRACT"}
-    out, shared = list(devices), set()
-    for sig, idx in groups.items():
-        if len(idx) < 2:
-            continue
-        names = [devices[i][0] for i in idx]
-        toks = [n.split("_") for n in names]
-        common = []
-        for parts in zip(*toks):
-            if len({p.upper() for p in parts}) != 1:
-                break
-            common.append(parts[0])
-        fields = [n[:-1] if n.endswith("x") and n[:-1].upper() in _RESERVED else n for n, _t, _c in sig]  # on, not onx
-        base = "_".join(common) or ("_".join(fields) if len(fields) <= 3 and len("_".join(fields)) <= 24 else names[0])
-        used -= {devices[i][1].upper() for i in idx}  # their own per-device names are not used now
-        name, k = f"{base}_{suffix}", 2
+    for i, ((_m, _s, members), kind) in enumerate(zip(devices, kinds)):
+        base = pascal(kind) if kind else pascal(devices[i][0])
+        groups.setdefault((base, tuple((n, t, c) for n, t, c, _w in members)), []).append(i)
+    used = {m.upper() for m, _s, _f in devices} | {"INPUTS", "OUTPUTS", "FIELDBUSCONTRACT"}
+    out, shared, seen = list(devices), set(), {}
+    for (base, _sig), idx in groups.items():
+        k = seen[base] = seen.get(base, 0) + 1
+        name = f"{base}{suffix}" + ("" if k == 1 else str(k))
         while name.upper() in used:
-            name, k = f"{base}_{suffix}{k}", k + 1
+            k += 1
+            name = f"{base}{suffix}{k}"
         used.add(name.upper())
-        shared.add(name)
+        if len(idx) > 1:
+            shared.add(name)
         for i in idx:
             out[i] = (devices[i][0], name, devices[i][2])
     return out, shared
@@ -138,8 +137,8 @@ class _Image:
             base = f.name.partition("[")[0]
             where.setdefault((f.device, base), []).append(f)
         self.devices = []  # (member, struct type, [(member, st type, count, where)])
-        member_of = {}
-        for dev, _kind, specs in self.layout.devices:
+        member_of, kinds = {}, []
+        for dev, kind, specs in self.layout.devices:
             m = st_name(dev)
             members = []
             for s in specs:
@@ -153,8 +152,9 @@ class _Image:
                 members.append((n, ST_TYPES[s.type], s.count, at))
                 member_of[(dev, s.name)] = (m, st_name(s.name))
             if specs:
-                self.devices.append((m, f"{m}_{suffix}", members))
-        self.devices, self.shared = _share_types(self.devices, suffix)
+                self.devices.append((m, "", members))
+                kinds.append(kind)
+        self.devices, self.shared = _share_types(self.devices, kinds, suffix)
         self.fields = []  # (Field, member expression, st type)
         for f in self.layout.fields:
             base, _, idx = f.name.partition("[")
@@ -182,11 +182,10 @@ class _Image:
                 continue
             done.add(sname)
             users = [d for d, s, _ in self.devices if s == sname]
+            out.append(f"    {sname} : STRUCT    // {', '.join(users)}")
             if sname in self.shared:  # one type for several devices: their places are in the image STRUCT below
-                out.append(f"    {sname} : STRUCT    // {', '.join(users)}")
                 out += [decl[m, n] for n, _t, _c, _w in members]
             else:
-                out.append(f"    {sname} : STRUCT")
                 out += [f"{decl[m, n]:<{width}}// {w}" for n, _t, _c, w in members]
             out.append("    END_STRUCT;")
         out.append(f"    {self.name} : STRUCT")

@@ -491,7 +491,7 @@ class StudioApp:
                     "saved": self.project_path is not None}
         if op == "catalog":  # the line's devices and signals as the project is now (an edit, saved or not)
             return editor.catalog(self.project)
-        model = data["model"]
+        model = editor.with_types(data["model"], self.project)  # a device added in the tab: its kind
         file = str(data.get("file") or "fieldbus.yaml")
         try:
             specs = editor.specs_of_model(model)
