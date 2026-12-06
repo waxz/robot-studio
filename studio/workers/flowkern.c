@@ -246,3 +246,31 @@ int parcels_on_json(const int32_t* pp, const int32_t* uu, int npairs, const int3
     offsets[nconv] = n;
     return n;
 }
+
+/* The same parcels as numbers (the IO bridge's binary format): counts[k] rows of 3 doubles per conveyor, in order.
+   Returns the number of rows, or -1 when they do not fit in cap rows. */
+int parcels_on_rows(const int32_t* pp, const int32_t* uu, int npairs, const int32_t* conv, int nconv,
+                    const double* uR, const double* ut, const double* xipos, const int32_t* p_body,
+                    double* out, int cap, int32_t* counts) {
+    int n = 0;
+    for (int k = 0; k < nconv; ++k) {
+        const int32_t ui = conv[k];
+        const double* R = uR + 9 * ui;
+        const double* o = ut + 3 * ui;
+        int c = 0;
+        for (int i = 0; i < npairs; ++i) {
+            if (uu[i] != ui) continue;
+            if (n >= cap) return -1;
+            const double* x = xipos + 3 * p_body[pp[i]];
+            const double d0 = x[0] - o[0], d1 = x[1] - o[1], d2 = x[2] - o[2];
+            double* r = out + 3 * n;
+            r[0] = R[0] * d0 + R[3] * d1 + R[6] * d2;
+            r[1] = R[1] * d0 + R[4] * d1 + R[7] * d2;
+            r[2] = R[2] * d0 + R[5] * d1 + R[8] * d2;
+            ++n;
+            ++c;
+        }
+        counts[k] = c;
+    }
+    return n;
+}

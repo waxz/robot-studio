@@ -7,7 +7,8 @@ inner controller is, with the same io (studio/workers/controls.py), but its io r
 IO bridge (the inner controller studio:io_bridge.py, which the project must run) and the robots through their robot
 programs, over fastmq shared memory (studio/robot_link.py):
 
-  - each scan (4 ms of simulated time by default) the bridge sends the inputs; step(io) runs on them (a PLC scan); its commands and notes go back;
+  - each scan (4 ms of simulated time by default) the bridge sends the inputs (a binary frame, studio/bridge_codec.py,
+    or JSON); step(io) runs on them (a PLC scan); its commands and notes go back;
   - io.robot(id).request("pick" | "place" | "home" | "stop", ...) sends a task to that robot's program; done(),
     failed(), status follow it (the program's status topic);
   - io.element(id), io.to_world(id, local): the project file's geometry;
@@ -152,6 +153,9 @@ class ExternalIO:
         return dict(self._unit(eid))
 
     def ids(self, *kinds: str) -> list[str]:
+        lay = getattr(self._inputs, "layout", None)
+        if lay is not None:  # a binary frame: the kinds are in its layout
+            return [k for k, kind in lay.kinds.items() if not kinds or kind in kinds]
         return [k for k, u in (self._inputs.get("units") or {}).items() if not kinds or u.get("kind") in kinds]
 
     def blocked(self, sensor: str) -> bool:
@@ -167,6 +171,8 @@ class ExternalIO:
         return self._unit(sensor).get("measured")
 
     def parcels_on(self, eid: str) -> list[list[float]]:
+        if hasattr(self._inputs, "parcels_on"):  # a binary frame
+            return self._inputs.parcels_on(eid).tolist()
         return list((self._inputs.get("parcels_on") or {}).get(eid, []))
 
     def pallet(self, eid: str) -> list[dict]:
@@ -247,14 +253,20 @@ def run(file: Path, project: Path | None, params: dict | None = None, once_conne
 
     mod = load(file)
     io = ExternalIO(project, params)
-    inputs_r = rl.Reader(rl.topic(rl.BRIDGE, "inputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
+    from studio.bridge_codec import Decoder
+
+    inputs_r = rl.Reader(rl.topic(rl.BRIDGE, "inputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY, raw=True)
+    dec = Decoder()
     outputs_w = rl.Writer(rl.topic(rl.BRIDGE, "outputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
     print(f"{file.name}: waiting for the simulation (the project needs the inner controller studio:io_bridge.py)",
           flush=True)
     last_t, told = None, False
     try:
         while True:
-            inp = inputs_r.latest(timeout=0.1)
+            inp = None
+            for raw in inputs_r.drain() or [inputs_r.receive(timeout=0.1)]:  # all, in order: layouts on the way
+                if raw is not None:
+                    inp = dec.feed(raw) or inp
             if inp is None:
                 continue
             if not told:

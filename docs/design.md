@@ -801,6 +801,18 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
     simulator has them) and applies the PLC's outputs (commands, notes). The external runner gives the PLC file the
     same io as an inner controller, built on those messages; so a cell's logic moves out of the simulator unchanged
     (examples/pallet_line: controller.py became plc.py). `lockstep: 1` in its params waits for the PLC's answer.
+  - The inputs' format (studio/bridge_codec.py). JSON was the first: self-describing, any language parses it, easy
+    to read in a log; but it is formatted and parsed every scan, 250 times a second, though almost all of it is the
+    same numbers in the same places. Now a layout message (JSON, sent when the shape changes: a note appears, a box
+    leaves a pallet, a robot's status changes; to a PLC that connects; once a second) holds everything that is not
+    a number and each number's slot, and each scan sends a binary frame: a 32-byte header (b"SBF1", the layout's
+    id, counts, t), the numbers as float64, the parcels per conveyor (int32) and their positions (float64 x 3).
+    The encoder keeps each block (a unit, a pallet, a robot) while its value is the same and its tree's JSON while
+    only its numbers change; the parcels come from one C call (flowkern.c parcels_on_rows). The decoder reads a
+    block only when the program asks for it. Measured (tests/_bridge_check.py, the filled long line): encode 108 us
+    (JSON 140), decode one unit 21 us (JSON 112), 5.0 kB a frame (5.5); decoded, it equals the JSON to its 4-decimal
+    rounding. The outputs (PLC -> simulator) stay JSON: a few commands now and then, not a full image every scan.
+    `json: 1` in the bridge's params sends the JSON document per scan of before.
   - Each topic has one reader: the robot's `task` and `status` are the PLC's, so the simulator no longer reads them
     (the robot program puts its status into its commands too, for Explore). io.robot in an inner controller only
     reads the robot.

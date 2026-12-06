@@ -55,6 +55,8 @@ def load() -> ctypes.CDLL | None:
     lib.json_rows.restype = I
     lib.parcels_on_json.argtypes = [P, P, I, P, I, P, P, P, P, I, P, I, P]
     lib.parcels_on_json.restype = I
+    lib.parcels_on_rows.argtypes = [P, P, I, P, I, P, P, P, P, P, I, P]
+    lib.parcels_on_rows.restype = I
     _lib = lib
     return lib
 

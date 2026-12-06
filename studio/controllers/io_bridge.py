@@ -13,8 +13,12 @@ It is the line's fieldbus:
           {"ack": the inputs' t, "commands": [{"element": id, ...}: speed, run, push, level, steer, on, empty ...],
            "notes": {id: {name: value}} (shown in Explore)}
 
-params: lockstep 1 waits (up to 1 s) each scan for the PLC's answer to it: repeatable runs, a slow PLC; 0 (the
-default) runs on, the PLC's outputs applied when they come.
+By default it sends each scan's inputs as a fixed binary frame described by a layout message
+(studio/bridge_codec.py: no JSON to format or parse per scan; a Python PLC reads a unit's state only when it asks,
+a PLC in C reads values[slot] by tag); with the param json 1 it sends the document above every scan.
+
+params: json 1 sends JSON (above) instead of the binary frames; lockstep 1 waits (up to 1 s) each scan for the PLC's
+answer to it: repeatable runs, a slow PLC; 0 (the default) runs on, the PLC's outputs applied when they come.
 """
 
 NAME = "IO bridge (to an external PLC)"
@@ -41,6 +45,8 @@ def reset(io):
     io.memory["inputs"] = rl.Writer(rl.topic(rl.BRIDGE, "inputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
     io.memory["outputs"] = rl.Reader(rl.topic(rl.BRIDGE, "outputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
     io.memory["plc"] = None
+    io.memory["enc"] = None
+    io.memory["layout_at"] = None
 
 
 def close(io):
@@ -110,6 +116,42 @@ def _parts(io) -> dict:
             "parcels_on": "{" + ",".join(on) + "}", "robots": dumps(_round(robots))}
 
 
+def _frame(io) -> tuple[bool, bytes]:
+    """The inputs in the binary format (studio/bridge_codec.py): (the layout changed, the frame)."""
+    from studio.bridge_codec import Encoder
+
+    mem = io.memory
+    enc = mem.get("enc")
+    if enc is None:
+        enc = mem["enc"] = Encoder()
+    conveyors = mem.get("conveyors")
+    if conveyors is None:
+        conveyors = mem["conveyors"] = io.ids("belt", "roller", "curved_belt", "curved_roller", "polygon_belt",
+                                              "diverter", "wheel_sorter", "elevator")
+        mem["unit_ids"] = io.ids()
+    blocks, pallet_ids = [], []
+    for u in mem["unit_ids"]:
+        st = io.state(u)
+        p = ("units", u)
+        blocks.append((p, *enc.block(p, st)))
+        if st["kind"] == "pallet" or "stacked" in st:
+            pallet_ids.append(u)
+    for u in pallet_ids:
+        def boxes(u=u):
+            ids, pos, top, yaw, size = io._pallet_rows(u)
+            return [{"id": k, "pos": p_, "top": t_, "yaw_deg": float(y_), "size": s_}
+                    for k, p_, t_, y_, s_ in zip(ids, pos, top, yaw, size)]
+        p = ("pallets", u)
+        blocks.append((p, *enc.block(p, boxes, key=io._pallet_key(u))))
+    for rid in io.robots():
+        r = io.robot(rid)
+        p = ("robots", rid)
+        blocks.append((p, *enc.block(p, {"joints": r.joints, "tool": r.tool, "holding": r.holding,
+                                         "connected": r.connected, "status": r.status})))
+    counts, rows = io._parcels_on_rows(conveyors)
+    return enc.encode(io.t, blocks, conveyors, counts, rows)
+
+
 def _encode(parts: dict) -> bytes:
     return ("{" + ",".join(f'"{k}":{v}' for k, v in parts.items()) + "}").encode()
 
@@ -143,7 +185,15 @@ def step(io):
     if m.get("inputs") is None:
         reset(io)
     if m["outputs"].connected:  # a PLC there (its outputs topic comes first, external_controller.py): build and send
-        m["inputs"].send_json(_encode(_parts(io)))  # the inputs; without one a scan costs nothing
+        if io.params.get("json"):  # the inputs; without one a scan costs nothing
+            m["inputs"].send_json(_encode(_parts(io)))
+        else:
+            changed, frame = _frame(io)
+            now = time.monotonic()
+            # the layout: when it changed, to a PLC that just came, and once a second (a PLC that restarted unseen)
+            if changed or not m.get("plc") or m.get("layout_at") is None or now - m["layout_at"] > 1.0:
+                m["layout_at"] = now if m["inputs"].send_json(m["enc"].layout) else None
+            m["inputs"].send_json(frame)
     outs = m["outputs"].drain()
     if io.params.get("lockstep") and m["outputs"].connected:
         end = time.monotonic() + 1.0

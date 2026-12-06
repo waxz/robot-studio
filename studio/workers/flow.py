@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import bisect
 import os
+import operator
 
 import numpy as np
 
@@ -48,6 +49,7 @@ from studio.workers.shapes import (GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sw
 
 CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
 FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner"}
+_ACTIVE = operator.itemgetter("active")  # a pool slot's flag
 POOLED = ("source", "pallet")  # the kinds that have parcels of their own
 PARCEL_GROUP = 3
 PARK_Z = -50.0
@@ -289,11 +291,11 @@ class Unit:
                        wheels=[[self.motors[f"wheel{i}_{j}"].actual for j in range(self.cols)] for i in range(self.rows)],
                        run=self.run)
         if self.kind == "source":
-            out.update(on=self.on, spawned=self.spawned, active=sum(s["active"] for s in self.slots),
+            out.update(on=self.on, spawned=self.spawned, active=sum(map(_ACTIVE, self.slots)),
                        pool=len(self.slots), blocked=self.blocked)
         if self.kind == "pallet":
             out.update(on=self.on, on_pallet=len(self.stack), picked=self.picked, pallets=self.pallets,
-                       active=sum(s["active"] for s in self.slots), pool=len(self.slots),
+                       active=sum(map(_ACTIVE, self.slots)), pool=len(self.slots),
                        refill_in=None if self.refill_at is None else max(0.0, round(self.refill_at - getattr(self, "now", 0.0), 1)),
                        error=self.error)
         if self.kind == "chute":
@@ -401,6 +403,34 @@ class ControllerIO:
         raw = ctypes.string_at(buf, n).decode()  # (buf.raw copies the whole buffer)
         o = offs[:len(eids) + 1].tolist()
         return [raw[o[k]:o[k + 1]] for k in range(len(eids))]
+
+    def _parcels_on_rows(self, eids: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        """parcels_on for each of these conveyors as numbers (the IO bridge's binary format, every scan): (counts (k,)
+        int32, rows (sum of counts, 3)), conveyor after conveyor; in one C call when the traction ran in C."""
+        f = self._f
+        ck = f._ck
+        pairs = ck.get("pairs") if ck is not None else None
+        if pairs is not None:
+            pp, uu, npairs = pairs
+            idx = ck.setdefault("conv_idx", {})
+            key = tuple(eids)
+            if key not in idx:
+                pos = {u.id: i for i, u in enumerate(f.order)}
+                idx[key] = np.array([pos[e] for e in eids], np.int32)
+            conv = idx[key]
+            out = np.empty((max(1, npairs), 3))
+            counts = np.zeros(len(eids), np.int32)
+            fixed = ck.get("pon_args")
+            if fixed is None:
+                fixed = ck["pon_args"] = (ck["uR"].ctypes.data, ck["ut"].ctypes.data, f.d.xipos.ctypes.data,
+                                          ck["p_body"].ctypes.data)
+            n = ck["lib"].parcels_on_rows(pp.ctypes.data, uu.ctypes.data, npairs, conv.ctypes.data, len(eids), *fixed,
+                                          out.ctypes.data, len(out), counts.ctypes.data)
+            if n >= 0:
+                return counts, out[:n]
+        arrs = [self._parcels_on_array(e) for e in eids]
+        return (np.array([len(a) for a in arrs], np.int32),
+                np.concatenate(arrs) if arrs else np.zeros((0, 3)))
 
     def _parcels_on_array(self, eid: str) -> np.ndarray:
         """parcels_on as an array (n, 3): the IO bridge formats it without a Python float per value."""

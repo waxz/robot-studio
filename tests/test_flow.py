@@ -260,6 +260,25 @@ def test_c_traction_matches_numpy(example, frames):
 
 
 @needs_mujoco
+@pytest.mark.parametrize("example,frames,start", [("pallet_line", 150, 0), ("long_line", 600, 400)])
+def test_bridge_binary_inputs_match_json(example, frames, start):
+    """The IO bridge's binary frames (studio/bridge_codec.py), decoded, are its JSON inputs to the JSON's rounding,
+    scan after scan, on a running line (tests/_bridge_check.py in the MuJoCo venv)."""
+    import json
+    import subprocess
+
+    root = Path(__file__).parents[1]
+    r = subprocess.run([str(MUJOCO_PY), str(root / "tests" / "_bridge_check.py"),
+                        str(root / "examples" / example / "project.yaml"), str(frames), str(start)],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["scans"] >= 30 and out["layouts"] >= 1 and not out["diffs"], out
+    if example == "long_line":
+        assert out["parcel_rows"] > 0, out
+
+
+@needs_mujoco
 def test_polygon_belt_carries_along_its_travel():
     proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=30, pool=1, max_length=0.25, max_width=0.25),
                     _gen("feed", "belt", length=1.0, speed=0.5),

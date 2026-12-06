@@ -22,7 +22,8 @@ planning. Per robot `rid` there are four topics (`topic(rid, kind)`):
 
 The IO bridge (the inner controller studio/controllers/io_bridge.py) has two more, `topic(BRIDGE, ...)`:
 
-  inputs  simulator -> PLC, every scan: {"t", "units", "pallets", "parcels_on", "robots"} (the bridge's docstring)
+  inputs  simulator -> PLC, every scan: a binary frame and, when it changes, its layout (studio/bridge_codec.py), or
+          with the bridge's json param {"t", "units", "pallets", "parcels_on", "robots"} (the bridge's docstring)
   outputs PLC -> simulator: {"ack", "commands": [{"element", ...}], "notes": {id: {...}}}
 
 The task and status topics are an external controller's (a PLC program, studio/external_controller.py): each topic
@@ -90,10 +91,10 @@ class Reader:
     """The reading end of a topic. fastmq's subscriber reconnects by itself: made before its writer, it attaches when
     the writer comes; when the writer starts over (a fresh segment), it follows."""
 
-    def __init__(self, name: str, max_size: int = MAX_SIZE, capacity: int = CAPACITY):
+    def __init__(self, name: str, max_size: int = MAX_SIZE, capacity: int = CAPACITY, raw: bool = False):
         import fastmq
 
-        self.name, self._size = name, (max_size, capacity)
+        self.name, self._size, self.raw = name, (max_size, capacity), raw  # raw: messages as bytes, not JSON
         self._sub = fastmq.Subscriber(name, max_size=max_size, capacity=capacity, connect_timeout=0.0,
                                       policy=fastmq.WaitPolicy.Hybrid, reconnect=True)
 
@@ -102,25 +103,25 @@ class Reader:
         """Its writer is there and running."""
         return self._sub is not None and self._sub.publisher_alive
 
-    def receive(self, timeout: float = 0.0) -> dict | None:
+    def receive(self, timeout: float = 0.0) -> dict | bytes | None:
         """The next message (waiting up to `timeout` s, for the writer too), or None."""
         if self._sub is None:
             return None
         try:
             m = self._sub.receive(timeout=timeout)
         except RuntimeError:  # a corrupted slot: skip it with a fresh attachment
-            self.__init__(self.name, *self._size)
+            self.__init__(self.name, *self._size, raw=self.raw)
             return None
-        return None if m is None else json.loads(m.data)
+        return None if m is None else (m.data if self.raw else json.loads(m.data))
 
-    def drain(self) -> list[dict]:
+    def drain(self) -> list:
         """Every message waiting, oldest first (no waiting)."""
         out = []
         while (m := self.receive(0.0)) is not None:
             out.append(m)
         return out
 
-    def latest(self, timeout: float = 0.0) -> dict | None:
+    def latest(self, timeout: float = 0.0):
         """The newest message waiting (the older ones dropped); waits up to `timeout` s if there is none."""
         msgs = self.drain()
         if not msgs and timeout > 0:

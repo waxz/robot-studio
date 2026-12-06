@@ -234,7 +234,12 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
   hold. They deal with signals: a line's interlocks, and the **IO bridge** (`studio:io_bridge.py`), which forwards
   the simulation's signals (sensors, conveyors, chutes, the boxes on the pallets, the robots) to an external PLC
   every scan and applies the PLC's commands at the next one: a sensor change reaches the PLC and its answer
-  acts within two scans (8 ms by default), at any speed the machine keeps up with.
+  acts within two scans (8 ms by default), at any speed the machine keeps up with. The inputs go as a fixed
+  binary frame per scan (`studio/bridge_codec.py`): a layout message, sent when the shape changes, names every
+  value's slot (`tags`, e.g. `units/eye_lap/edges`), and each scan sends only the numbers (float64) and the parcels'
+  positions, so a PLC in C reads `values[slot]` and the Python runner builds a unit's state only when asked
+  (about 20 us against 110 us to parse the JSON on the filled long line). `json: 1` in its params sends a JSON
+  document per scan instead.
 - **external controllers** are standalone processes the studio starts beside the simulation (MuJoCo, the project
   saved), shows (state, command line, their output as a log by level) and stops: Start, Stop, Restart, or switch one
   off. They keep running through rebuilds and resets and re-attach by themselves; a changed entry restarts its
