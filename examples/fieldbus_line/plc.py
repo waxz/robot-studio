@@ -10,10 +10,12 @@ same line logic as examples/conveyor_line/controller.py, written as a PLC writes
 - eye_3 at the end of the upper curve makes the wheel sorter send every second parcel down the side chute
 - the light curtain scan_1 measures each parcel: its size goes to the log
 - chute_out keeps parcels: when it is full, source_1 stops; it is emptied after 5 s and the source goes on
+- the loop (a long_line beside it): loop_src on while fewer than LOOP_FILL of its parcels are out; eye_loop's count
 """
 
 TOP = 1             # lift_1's top level (levels: 2)
 SETTLE = 0.8        # s the deck stays empty before the lift goes down
+LOOP_FILL = 200     # parcels kept on the loop
 
 
 def rising(plc, eye: str) -> int:
@@ -107,6 +109,13 @@ def step(plc):
     if s["measured"] and s["measured"] != m["measured"]:
         m["measured"] = s["measured"]
         plc.log(f"parcel {s['measured']}: {s['length'] * 1000:.0f} x {s['width'] * 1000:.0f} mm")
+
+    # the loop: keep about LOOP_FILL parcels on it; count them passing eye_loop (a lap counter, logged each minute)
+    o["loop_src"]["on"] = i["loop_src"]["active"] < LOOP_FILL
+    m["laps"] = m.get("laps", 0) + rising(plc, "eye_loop")
+    if plc.t - m.setdefault("lap_t", plc.t) >= 60.0:
+        plc.log(f"loop: {i['loop_src']['active']} parcels out, {m['laps']} passed eye_loop in the last minute")
+        m["lap_t"], m["laps"] = plc.t, 0
 
     # chute_out full: stop the source; empty it after 5 s, then the source goes on
     full = i["chute_out"]["full"]

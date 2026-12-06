@@ -12,6 +12,10 @@
 schema_version: 1
 name: Fieldbus line (a PLC over TCP)
 simulator: mujoco
+# 4 ms steps, Euler: the kinematic traction needs no finer step and nothing here is damped (a scan per step;
+# MuJoCo's contacts are most of the time: tools/bench_flow.py, docs/design.md "Speed against accuracy")
+physics:
+  mujoco: {timestep: 0.004, integrator: Euler}
 controllers:
   - {use: "studio:fieldbus.py"}
   - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}
@@ -54,3 +58,27 @@ elements:
   - {id: belt_out, type: generator, kind: belt, pose: {pos: [7, 11.9, 0]}, params: {length: 2.0, height: 1.75, speed: 0.6}}
   - {id: chute_out, type: generator, kind: chute, pose: {pos: [9.05, 11.9, 0]},
      params: {length: 1.4, width: 1.2, height: 0.3, wall: 0.6, capacity: 8, mode: keep}}
+  # the loop (as examples/long_line, 20 m south of the line): 113 m of belts at 2 m/s, up to 300 parcels from loop_src;
+  # the PLC keeps about 200 on it (loop_src on while fewer are out), eye_loop counts them passing, loop_chute takes
+  # some off. Its feedback and commands are in the same images: a big line for the real-time budget.
+  - {id: loop_south, type: generator, kind: belt, pose: {pos: [0, -20, 0]}, params: {length: 40, speed: 2.0, accel: 2.0}}
+  - {id: loop_se, type: generator, kind: curved_belt, pose: {pos: [40, -18.5, 0]},
+     params: {radius: 1.5, start_deg: -90, end_deg: 0, speed: 2.0, accel: 2.0}}
+  - {id: loop_east, type: generator, kind: belt, pose: {pos: [41.5, -18.5, 0], rpy_deg: [0, 0, 90]},
+     params: {length: 12, speed: 2.0, accel: 2.0}}
+  - {id: loop_ne, type: generator, kind: curved_belt, pose: {pos: [40, -6.5, 0]},
+     params: {radius: 1.5, start_deg: 0, end_deg: 90, speed: 2.0, accel: 2.0}}
+  - {id: loop_north, type: generator, kind: belt, pose: {pos: [39, -5, 0], rpy_deg: [0, 0, 180]},
+     params: {length: 39, speed: 2.0, accel: 2.0}}
+  - {id: loop_nw, type: generator, kind: curved_belt, pose: {pos: [0, -6.5, 0]},
+     params: {radius: 1.5, start_deg: 90, end_deg: 180, speed: 2.0, accel: 2.0}}
+  - {id: loop_west, type: generator, kind: belt, pose: {pos: [-1.5, -6.5, 0], rpy_deg: [0, 0, -90]},
+     params: {length: 12, speed: 2.0, accel: 2.0}}
+  - {id: loop_sw, type: generator, kind: curved_belt, pose: {pos: [0, -18.5, 0]},
+     params: {radius: 1.5, start_deg: 180, end_deg: 270, speed: 2.0, accel: 2.0}}
+  - {id: loop_src, type: generator, kind: source, pose: {pos: [39, -5, 0], rpy_deg: [0, 0, 180]},
+     params: {length: 0.5, width: 0.5, interval: 0.3, jitter: 0.05, min_length: 0.2, max_length: 0.35, min_width: 0.15,
+              max_width: 0.3, min_height: 0.1, max_height: 0.2, min_mass: 0.5, max_mass: 3.0, yaw_jitter_deg: 5.0,
+              pool: 300, seed: 3}}
+  - {id: eye_loop, type: generator, kind: ir_sensor, pose: {pos: [20, -20, 0]}}
+  - {id: loop_chute, type: generator, kind: chute, pose: {pos: [39, -5.1, 0]}}

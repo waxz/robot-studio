@@ -60,6 +60,20 @@ html, body { margin: 0; height: 100%; background: var(--bg); }
 .switch.mini span::after { width: 9px; height: 9px; }
 .switch.mini input:checked + span::after { left: 13px; }
 .simbar.off { opacity: .55; }
+.sim-history { position: fixed; right: 12px; top: 104px; z-index: 40; width: min(600px, calc(100vw - 24px));
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12);
+  padding: 8px 10px; }
+.sim-history .sh-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; }
+.sim-history .sh-actions { margin-left: auto; display: flex; gap: 4px; }
+.sim-history svg { width: 100%; height: auto; display: block; font-family: var(--mono); font-size: 10px; }
+.sim-history .sh-title { fill: var(--text); font-weight: 600; }
+.sim-history .sh-axis { stroke: var(--line); }
+.sim-history .sh-ref { stroke: var(--faint); stroke-dasharray: 3 3; }
+.sim-history .sh-tick { fill: var(--muted); }
+.sim-history .sh-a { stroke: var(--info); fill: none; stroke-width: 1.5; }
+.sim-history .sh-b { stroke: var(--warn); fill: none; stroke-width: 1.2; }
+.sim-history .sh-want { stroke: var(--muted); fill: none; stroke-width: 1; stroke-dasharray: 4 3; }
+.sim-history .sh-over { fill: var(--err); opacity: .12; }
 .btn.playing { background: var(--warn); border-color: var(--warn); }
 
 /* tabs */

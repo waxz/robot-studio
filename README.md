@@ -220,6 +220,7 @@ is the frame, not the cycle, that takes 10-14 ms. The physics options trade spee
 costs about 20 % less per step than `implicitfast` with the same results on a conveyor line (no joint damping;
 long_line uses it), `solver: CG` about 13 % less but softer contacts (more tilt), and a larger timestep makes the
 scan longer too (the scan is whole steps) and lets parcels sink through each other above 4 ms with implicitfast.
+📈 plot next to it shows the last 2 minutes as a chart (speed, cycle budget, time per step and lag; CSV export).
 
 Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
 of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an
@@ -300,7 +301,10 @@ layout from the project file and both check its CRC-32 fingerprint when it conne
       - {use: "studio:plc_mock", type: external, args: "--port 5001 --program my_plc.py"}  # or your PLC
 
 `examples/fieldbus_line` runs these three (`~/.venv-studio/bin/studio serve examples --project fieldbus_line`, then
-Play; a PLC of your own can connect to port 5001 beside the mock).
+Play; a PLC of your own can connect to port 5001 beside the mock). Beside the line it has a 120 m loop the PLC keeps
+at 200 parcels (4 ms Euler steps, as long_line): at 1x with the gateway and the PLC the cycle uses about 60 % of its
+budget on w1. A sensor is read only while a parcel is near it and a motor's parts move only when it moves, so idle
+equipment costs almost nothing; the rest is MuJoCo's contacts.
 `python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout` prints every signal's offset and PLC type
 for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
 = False`. The PLC copies the inputs' clock into its outputs: at 1x its answer is applied at the next scan (4.0 ms of
@@ -403,7 +407,8 @@ above.
   is the inner one.
 - `examples/fieldbus_line`: conveyor_line run by a PLC over TCP: the fieldbus inner controller, the gateway (a TCP
   server on port 5001) and `plc.py`, the line's logic as a PLC program on raw I/O images (edge counters, timers, a
-  photo eye at the lift's deck end), run by plc_mock. Measured at 1x: every answer applied at the next 4 ms scan.
+  photo eye at the lift's deck end), run by plc_mock, and a 120 m loop of 200 parcels. Measured at 1x: every answer
+  applied at the next 4 ms scan, 60 % of the cycle budget used.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

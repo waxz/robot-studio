@@ -323,11 +323,13 @@ def _curved(p: dict, rollers: bool) -> list[dict]:
 
 
 def pusher_geometry(p: dict) -> dict:
-    """A diverter's pusher: which side it stands on, its travel, and the plate's y at a stroke (0 home .. 1 across)."""
+    """A diverter's pusher: which side it stands on, its travel, and the plate's y at a stroke (0 home .. 1 across).
+    `reach`: where a full stroke leaves the plate, m past the belt's far edge (0: at the edge, so a parcel is pushed
+    all the way off; negative: short of it, as the old pusher that stopped at 85 % of the width)."""
     width = p["width"]
     side = -1.0 if p["side"] >= 0 else 1.0  # side +1: pushes to the left (+y), so it stands on the right
     edge = side * (width / 2 + 0.05)
-    travel = width * 0.85
+    travel = max(0.1, width + 0.05 + float(p.get("reach", 0.0)))
     return {"side": side, "edge": edge, "travel": travel, "plate_y": lambda s: edge - side * travel * float(np.clip(s, 0, 1))}
 
 
@@ -543,7 +545,7 @@ EQUIPMENT_DEFAULTS = {
     "polygon_belt": {"outline": "0,-0.3 1,-0.3 1,0.3 0,0.3", "travel_deg": 0.0, "height": 0.75, "frame": 0.12,
                      "frame_edges": "", "speed": 0.5, "accel": 1.0, "traction": "project", "catch_up": 0.1},
     "diverter": {"length": 1.0, "width": 0.6, "height": 0.75, "stroke": 0.0, "side": 1.0, "speed": 0.5, "accel": 1.0,
-                 "push_speed": 1.0, "traction": "project", "catch_up": 0.1},
+                 "push_speed": 1.0, "reach": 0.0, "traction": "project", "catch_up": 0.1},
     "wheel_sorter": {"length": 1.0, "width": 0.6, "height": 0.75, "rows": 6, "columns": 5, "steer_deg": 0.0,
                      "steer_rate": 180.0, "speed": 0.5, "accel": 2.0, "open_side": "none", "traction": "project", "catch_up": 0.1},
     "elevator": {"length": 1.4, "width": 1.0, "height": 0.75, "levels": 2, "level_height": 1.0, "platform": 0.0,

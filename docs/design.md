@@ -718,7 +718,7 @@ cylinders (`studio/workers/shapes.py`), the element's colour on the frame:
 |---|---|---|
 | `belt` | length, width, height, frame, leg_pitch, drum_d | belt, two drums, side frames, legs and braces |
 | `roller` | length, width, height, roller_d, pitch, frame, leg_pitch | rollers (at most 200), side frames, legs |
-| `diverter` | length, width, height, stroke (0 home .. 1 across), side (+1 pushes to +y) | a belt section, a paddle pusher beside it: body, guide rods, push plate (as plc_simulator's `pusher_parts`) |
+| `diverter` | length, width, height, stroke (0 home .. 1 across), side (+1 pushes to +y), push_speed, reach (m past the far edge at a full stroke: 0 the edge, the default; was 85 % of the width) | a belt section, a paddle pusher beside it: body, guide rods, push plate (as plc_simulator's `pusher_parts`) |
 | `wheel_sorter` | length, width, height, rows, columns, steer_deg | a deck of pop-up wheels turned by the steer angle, side frames, legs |
 | `elevator` | length, width, height, levels, level_height, platform (level, 0 .. levels - 1) | four masts, top beams, a carriage with a roller deck at the platform's height, level marks |
 
@@ -913,6 +913,19 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   follows the timestep, so the PLC's cycle would be 8 ms. Hence long_line uses Euler at 4 ms, `solver` and
   `iterations` are project options, and the default stays implicitfast (robots: joint damping, stiff actuators).
   The top bar shows the cost while playing (step ms, steps/s, the scan cycle's share of its wall-time budget).
+  📈 plot beside it opens the history of the last 2 minutes (speed actual and asked, the cycle budget with lines at
+  70 and 100 %, the time per step and the lag; sampled with each state while playing, CSV export).
+- The flow with many units (examples/fieldbus_line: conveyor_line, a PLC over TCP and a 120 m loop of 200 parcels
+  beside it; 2 ms implicitfast then): 0.78x real time in the worker, the flow's own Python 1.2 ms a step, as much as
+  MuJoCo. Three fixes: a sensor (beams and light curtains) is read only while a parcel is near it (its beams' box,
+  widened by the largest parcel's half diagonal, tested against the active parcels' positions with one array test;
+  a beam already blocked is always read, so its falling edge is not missed); a motor's mocap bodies are placed only
+  when one of its motors moved (a stopped or steady diverter, lift or sorter costs nothing; a belt has none); the
+  motor ramp without numpy scalars. The flow went to 0.18 ms a step (1.3x), then 4 ms Euler (as long_line): 2.4x
+  in the worker, and in the app with the gateway and the PLC at 1x the cycle uses 59 % of its budget with no slips
+  and every answer applied at the next scan. What is left is MuJoCo's collision (about 970 contacts: broad phase
+  0.23 ms, narrow 0.14, building the constraints 0.2-0.35 ms a step); next would be parked parcels (in a full chute,
+  on a stopped belt) out of the broad phase.
 - The PLC test bed (tools/bench_plc.py): the long line filled (60 s, 182 parcels), then played in the real app with
   the IO bridge and a PLC process that answers each edge of eye_lap with a note; the round trip is the simulated time
   from the inputs showing the edge to the inputs showing the note. Profiled there (per 4 ms step, one scan each):

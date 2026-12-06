@@ -106,8 +106,10 @@ class Motor:
         self.actual = self.init[0] if self.init[1] is None else float(self.init[1])
 
     def step(self, dt: float) -> None:
-        lim = self.rate * dt
-        self.actual += float(np.clip(self.set - self.actual, -lim, lim))
+        e = self.set - self.actual  # plain floats: dozens of motors every physics step
+        if e:
+            lim = self.rate * dt
+            self.actual += lim if e > lim else (-lim if e < -lim else e)
 
 
 class Unit:
@@ -172,6 +174,7 @@ class Unit:
     def reset(self) -> None:
         for m in self.motors.values():
             m.reset()
+        self._placed = None  # the moving parts placed again
         self.run = True
         self.on = True
         self.next = 0.3
@@ -181,7 +184,7 @@ class Unit:
         self.blocked = False
         self.full = False
         self.inside = set()
-        self.beam_state: list[bool] = []
+        self.beam_state: list[bool] = [False] * len(getattr(self, "beams", ()))  # all clear (the beams: at the build)
         self.rng = np.random.default_rng(int(self.p.get("seed", 1)) + 7)
         self.touch = set()                        # parcels on this conveyor (last step; a property, built on use)
         self.notes: dict = {}                     # what the controller shows in this element's live block
@@ -255,9 +258,16 @@ class Unit:
 
     # ---- moving parts --------------------------------------------------------------------------------------------
     def place_mocap(self, d) -> None:
+        """The moving parts (a pusher's plate, a lift's carriage, a sorter's wheels) where their motors are; only when
+        a motor moved (a wheel sorter has a mocap body per wheel: thirty every step otherwise)."""
         if not self.mocap:
             return
+        key = tuple(m.actual for m in self.motors.values())
+        if key == getattr(self, "_placed", None):
+            return
+        self._placed = key
         p = self.p
+        row_q: dict = {}
         for mid, pos, quat, group in self.mocap:
             off = np.zeros(3)
             q = quat
@@ -268,7 +278,9 @@ class Unit:
                 off[2] = (self.motors["lift"].actual - float(np.clip(p["platform"], 0, max(2, int(p["levels"])) - 1))) * p["level_height"]
             elif group.startswith("wheel:"):
                 i = int(group.split(":")[1])
-                q = _quat_mul(rpy_quat([0, 0, self.motors[f"steer{i}"].actual]), Y_AXIS)
+                q = row_q.get(i)
+                if q is None:
+                    q = row_q[i] = _quat_mul(rpy_quat([0, 0, self.motors[f"steer{i}"].actual]), Y_AXIS)
             d.mocap_pos[mid] = self.t + self.R @ (pos + off)
             d.mocap_quat[mid] = _quat_mul(self.q, q)
 
@@ -881,8 +893,9 @@ class Flow:
             for mtr in u.motors.values():
                 mtr.step(dt)
             u.place_mocap(self.d)
-            if u.kind == "laser_banner" and u.p["mount"] == "top":  # a measuring curtain scans at the physics rate
-                self._sense(u)
+            if u.kind == "laser_banner" and u.p["mount"] == "top":  # a measuring curtain scans at the physics rate,
+                if u.passing is not None or any(u.beam_state) or self._near(u):  # while a parcel is near it
+                    self._sense(u)
         for arm in self.arms.values():
             arm.before_step()
         self._traction(dt)
@@ -1112,7 +1125,8 @@ class Flow:
             elif u.kind == "chute":
                 self._chute(u)
             elif u.kind == "ir_sensor" or (u.kind == "laser_banner" and u.p["mount"] != "top"):
-                self._sense(u)
+                if any(u.beam_state) or self._near(u):  # nothing near and nothing seen: the beams stay clear
+                    self._sense(u)
         self.io._due()  # commands the controller asked for earlier
         for c in self.ctrls:  # the controllers' scan, after the sensors
             self._call(c, "step")
@@ -1196,6 +1210,31 @@ class Flow:
             else:
                 u.inside.add(k)
         u.full = p["mode"] == "keep" and (len(u.inside) + len(u.stack) >= int(p["capacity"]) or u.stack_full)
+
+    def _reach(self) -> float:
+        """The largest half-diagonal a parcel can have (any source's or pallet's), and 2 cm."""
+        r = getattr(self, "_reach_m", None)
+        if r is None:
+            r = max([float(np.linalg.norm(s["half"])) for s in self.parcels] + [0.0])
+            for u in self.order:
+                if u.kind == "source":
+                    r = max(r, 0.5 * float(np.linalg.norm([u.p["max_length"], u.p["max_width"], u.p["max_height"]])))
+            self._reach_m = r = r + 0.02
+        return r
+
+    def _near(self, u: Unit) -> bool:
+        """An active parcel's centre within the box round a sensor's beams, widened by a parcel's largest
+        half-diagonal: a parcel farther out cannot cross a beam, so skipping the rays then changes nothing (most
+        sensors, most of the time: a ray is about 7 us)."""
+        box = getattr(u, "sense_box", None)
+        if box is None:
+            pts = np.array([np.asarray(p, float) + k * np.asarray(v, float) for p, v in u.beams for k in (0.0, 1.0)])
+            r = self._reach()
+            u.sense_box = box = (pts.min(axis=0) - r, pts.max(axis=0) + r)
+        if not len(self.p_body):
+            return False
+        X = self.d.xipos[self.p_body]
+        return bool(np.any(np.all((X >= box[0]) & (X <= box[1]), axis=1) & self.p_active))
 
     def _sense(self, u: Unit) -> None:
         gid = np.array([-1], np.int32)

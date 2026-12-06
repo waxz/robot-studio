@@ -162,7 +162,9 @@ def test_equipment_parameters():
     rollers = [q for q in _parts("roller", length=2.0, pitch=0.1) if q["name"].split("/")[1].startswith("roller")]
     assert len(rollers) == 20 and all(q["type"] == "cylinder" and q["size"][1] == pytest.approx(0.6) for q in rollers)
     plate = lambda s: next(q for q in _parts("diverter", stroke=s) if q["name"].split("/")[1].startswith("plate"))["pos"][1]  # noqa: E731
-    assert plate(1.0) - plate(0.0) == pytest.approx(0.6 * 0.85)  # side +1 pushes towards +y
+    assert plate(1.0) - plate(0.0) == pytest.approx(0.6 + 0.05)  # side +1 pushes towards +y, to the far edge
+    reach = lambda r: [q for q in _parts("diverter", stroke=1.0, reach=r) if q["name"].split("/")[1].startswith("plate")][0]["pos"][1]  # noqa: E731
+    assert reach(0.2) - reach(0.0) == pytest.approx(0.2)  # reach: further past the far edge
     carriage = lambda lv: next(q for q in _parts("elevator", platform=lv) if q["name"].split("/")[1].startswith("carriage"))["pos"][2]  # noqa: E731
     assert carriage(1.0) - carriage(0.0) == pytest.approx(1.0)
     wheels = [q for q in _parts("wheel_sorter", rows=3, columns=4) if q["name"].split("/")[1].startswith("wheel")]

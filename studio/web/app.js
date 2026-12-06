@@ -766,6 +766,82 @@ function drawCharts(rep, links, torques) {
 }
 
 // ---------- simulation bar ----------
+// ---- the simulation's history: speed, cycle budget, time per step and lag, sampled with each "sim" event ----
+const SH = { open: false, pts: [], window: 120 };
+function simHistoryPush(sim) {
+  if (!sim || !sim.playing) return;
+  SH.pts.push({ w: performance.now() / 1000, t: Number(sim.time), actual: sim.actual, want: Number(sim.realtime ?? 1),
+    budget: sim.budget, step: sim.step_ms, sps: sim.steps_per_s, lag: sim.lag_ms, slips: sim.slips });
+  const cut = SH.pts.length - 3000;
+  if (cut > 0) SH.pts.splice(0, cut);
+  if (SH.open) renderSimHistory();
+}
+function simHistoryCsv() {
+  const cols = ["w", "t", "actual", "want", "budget", "step", "sps", "lag", "slips"];
+  const t0 = SH.pts.length ? SH.pts[0].w : 0;
+  const rows = SH.pts.map((p) => cols.map((c) => c === "w" ? (p.w - t0).toFixed(2) : (p[c] ?? "")).join(","));
+  const head = "wall_s,sim_s,actual_x,asked_x,cycle_budget_pct,ms_per_step,steps_per_s,lag_ms,slips";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([head + "\n" + rows.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = "sim_history.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function renderSimHistory() {
+  if (!SH.open) return;
+  const box = $("#sh-charts");
+  const W = 580, H = 92, L = 44, R = 8, T = 16, B = 14;
+  const now = performance.now() / 1000;
+  const kept = SH.pts.filter((p) => p.w >= now - SH.window);
+  const span = Math.max(10, Math.min(SH.window, kept.length ? now - kept[0].w : 0));  // the axis grows to 2 min
+  const x0 = now - span, pts = kept.filter((p) => p.w >= x0);
+  const X = (w) => L + (w - x0) / span * (W - L - R);
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H * 3}` });
+  const last = pts[pts.length - 1] || {};
+  const fmt = (v, d = 2) => v == null || Number.isNaN(v) ? "–" : Number(v).toFixed(d);
+  const panel = (k, title, series, opts) => {
+    const g = svg("g", { transform: `translate(0 ${k * H})` });
+    const vals = series.flatMap((s) => pts.map((p) => s.get(p))).filter((v) => v != null && Number.isFinite(v));
+    let lo = opts.min ?? Math.min(0, ...vals), hi = Math.max(opts.floorMax ?? 1e-9, ...vals, ...(opts.refs || []).map((r) => r * 1.05));
+    if (!vals.length) hi = opts.floorMax ?? 1;
+    const Y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
+    g.append(svg("line", { x1: L, x2: W - R, y1: Y(lo), y2: Y(lo), class: "sh-axis" }));
+    for (const r of opts.refs || []) {
+      g.append(svg("line", { x1: L, x2: W - R, y1: Y(r), y2: Y(r), class: "sh-ref" }));
+      const tk = svg("text", { x: L - 4, y: Y(r) + 3, "text-anchor": "end", class: "sh-tick" }); tk.textContent = `${r}`; g.append(tk);
+    }
+    if (!(opts.refs || []).some((r) => Math.abs(Y(r) - Y(hi)) < 10)) {  // the top value, unless a reference line is there
+      const tk = svg("text", { x: L - 4, y: Y(hi) + 8, "text-anchor": "end", class: "sh-tick" }); tk.textContent = fmt(hi, hi < 10 ? 1 : 0); g.append(tk);
+    }
+    if (opts.over != null) {  // shade where it is over the line
+      for (const p of pts) if ((series[0].get(p) ?? 0) >= opts.over) g.append(svg("rect", { x: X(p.w) - 1, y: T, width: 2.5, height: H - T - B, class: "sh-over" }));
+    }
+    for (const s of series) {
+      let d = "", pen = false;
+      for (const p of pts) {
+        const v = s.get(p);
+        if (v == null || !Number.isFinite(v)) { pen = false; continue; }
+        d += `${pen ? "L" : "M"}${X(p.w).toFixed(1)},${Y(v).toFixed(1)}`;
+        pen = true;
+      }
+      if (d) g.append(svg("path", { d, class: s.cls }));
+    }
+    const t = svg("text", { x: L, y: 11, class: "sh-title" });
+    t.textContent = title + "   " + series.map((s) => `${s.name} ${fmt(s.get(last), s.digits ?? 2)}${s.unit || ""}`).join(" · ");
+    g.append(t);
+    const step = span > 60 ? 30 : span > 30 ? 10 : span > 15 ? 5 : 2;
+    if (k === 2) for (let sec = Math.floor(span / step) * step; sec >= 0; sec -= step) {
+      const lx = svg("text", { x: X(now - sec), y: H - 2, "text-anchor": "middle", class: "sh-tick" }); lx.textContent = sec ? `-${sec}s` : "now"; g.append(lx);
+    }
+    root.append(g);
+  };
+  panel(0, "speed (×)", [{ name: "actual", get: (p) => p.actual, cls: "sh-a" }, { name: "asked", get: (p) => p.want || null, cls: "sh-want" }], { min: 0, floorMax: 1 });
+  panel(1, "cycle budget (%)", [{ name: "used", get: (p) => p.budget, cls: "sh-a", digits: 0, unit: " %" }], { min: 0, refs: [70, 100], floorMax: 100, over: 100 });
+  panel(2, "time", [{ name: "per step", get: (p) => p.step, cls: "sh-a", digits: 3, unit: " ms" }, { name: "lag", get: (p) => p.lag, cls: "sh-b", digits: 0, unit: " ms" }], { min: 0, floorMax: 1 });
+  box.replaceChildren(root);
+  if (!pts.length) { const e = document.createElement("div"); e.className = "hint"; e.textContent = "Play to record."; box.append(e); }
+}
+
 function renderSim() {
   const s = st(), sim = s.sim || {};
   const can = !!(s.capabilities && s.capabilities.physics);
@@ -845,6 +921,7 @@ const FLOWPARTS = [["source", "source"], ["pallet", "pallet"], ["chute", "chute"
 const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams", "layers", "spare"]);
 const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed", "travel_deg"]);
 const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "the push plate: 0 home at the belt edge … 1 across",
+  reach: "where a full push leaves the plate: m past the belt's far edge (0: at the edge, the parcel pushed all the way off; negative: short of it)",
   side: "+1 pushes to the left (+y), −1 to the right", steer_deg: "where the wheels point: 0 straight on", platform: "the platform's level: 0 … levels − 1",
   pitch: "roller spacing", leg_pitch: "a pair of legs every …", frame: "side frame height", level_height: "between two levels",
   speed: "the motor's set speed when the simulation starts (negative: reverse)", accel: "how fast the motor changes speed",
@@ -864,7 +941,7 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   spare: "boxes beyond one pallet's: out on the line while the next pallet is loaded", pallet_height: "the pallet's own height",
   stack: "keep mode: none (they pile up) or pallet (stacked on a pallet in rows and layers, no robot)", stack_height: "the stack's highest, above the pallet" };
 const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" } };
-const PARAM_UNITS_MORE = { catch_up: "s", traction: "", radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", every: "", delay: "s",
+const PARAM_UNITS_MORE = { catch_up: "s", traction: "", radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", reach: "m", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",
   span: "m", beam_height: "m", beams: "", beam_bottom: "m", beam_top: "m", travel_deg: "°", outline: "", frame_edges: "",
@@ -2736,6 +2813,7 @@ function onEvent(ev) {
     case "sim": {
       const wasPlaying = s.sim && s.sim.playing;
       s.sim = ev.sim;
+      simHistoryPush(ev.sim);
       for (const v of ev.values || []) { const j = jointOf(v.element, v.name); if (j) j.value = v.value; }
       if (ev.ncontacts !== undefined) $("#sim-contacts").textContent = `${ev.ncontacts} contact${ev.ncontacts === 1 ? "" : "s"}`;
       renderSim();
@@ -2794,6 +2872,10 @@ function wire() {
   $("#sim-gravity").addEventListener("change", (e) => api("/api/sim", { gravity: e.target.checked }));
   $("#sim-g").addEventListener("change", (e) => api("/api/sim", { g: Number(e.target.value) }));
   $("#sim-speed").addEventListener("change", (e) => api("/api/sim", { realtime: Number(e.target.value) }));
+  $("#sim-plot").addEventListener("click", () => { SH.open = !SH.open; $("#sim-history").classList.toggle("hidden", !SH.open); renderSimHistory(); });
+  $("#sh-close").addEventListener("click", () => { SH.open = false; $("#sim-history").classList.add("hidden"); });
+  $("#sh-clear").addEventListener("click", () => { SH.pts = []; renderSimHistory(); });
+  $("#sh-csv").addEventListener("click", simHistoryCsv);
   wireKin();
   wireSwitcher();
   wireDesign();
