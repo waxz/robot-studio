@@ -13,8 +13,11 @@ server's own origin (Origin header); a POST to /api/ must also carry the session
 page gets in a <meta> tag when it loads. A page on another site therefore cannot change the project, start external
 controllers or read the state, even while the studio runs on 127.0.0.1.
 
-Reached by a domain name (a reverse proxy or a tunnel that keeps the public Host): only the names in [server]
-allowed_hosts, and every request then needs the access key, a cookie set by signing in at /login (the studio runs
+Local means the request came from this machine (a loopback peer address), names it by address or as localhost, and
+carries no proxy's forwarding header (X-Forwarded-For, Forwarded, X-Real-IP, CF-Connecting-IP). Anything else (another
+machine on the network when bound to 0.0.0.0, a proxy) needs the access key; a proxy must pass the browser's Host
+or a forwarding header, or it looks local. Reached by a domain name (a reverse proxy or a tunnel that keeps the public
+Host): only the names in [server] allowed_hosts, and every request then needs the access key, a cookie set by signing in at /login (the studio runs
 commands on this machine, so a public URL must never open it without one). Put an access layer of the proxy's own in
 front as well where it has one (Cloudflare Access).
 
@@ -122,8 +125,9 @@ class StudioWeb:
         self.app = app
         self.token = secrets.token_urlsafe(32)  # the page's key to POST /api/ (see the module's docstring)
         self.allowed_hosts = frozenset(h.strip().lower() for h in allowed_hosts if h.strip())
-        # by a domain name (allowed_hosts): the key to sign in with; made here when none is configured
-        self.access_key = (access_key or secrets.token_urlsafe(24)) if self.allowed_hosts else None
+        # by a domain name (allowed_hosts) or from another machine (bound off loopback): the key to sign in with; made
+        # here when none is configured
+        self.access_key = access_key or (secrets.token_urlsafe(24) if self.allowed_hosts or not _loopback(host) else None)
         handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock(),
                                                 "allowed_hosts": self.allowed_hosts, "access_key": self.access_key})
         self.httpd = ThreadingHTTPServer((host, port), handler)
@@ -145,6 +149,16 @@ class StudioWeb:
 
 def _host_name(host: str | None) -> str:
     return (host or "").rsplit(":", 1)[0].strip("[]").lower() if not (host or "").endswith("]") else host.strip("[]").lower()
+
+
+def _loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address.strip("[]").removeprefix("::ffff:")).is_loopback
+    except ValueError:
+        return address.lower() == "localhost"
+
+
+FORWARDED = ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP")  # a proxy's: the request is not local
 
 
 def _host_ok(host: str | None) -> bool:
@@ -179,17 +193,23 @@ class _Handler(BaseHTTPRequestHandler):
     KEY_COOKIE = "studio_key"
     lock = None  # set by StudioWeb: see SERIAL
     protocol_version = "HTTP/1.1"
+    timeout = 120  # s: a connection that sends nothing for this long is closed (a slow or stalled client)
 
     def _guard(self, api_post: bool = False) -> bool:
         """True when the request may go on; otherwise answered with 403. See the module's docstring."""
         host = self.headers.get("Host")
-        remote = not _host_ok(host)  # named by a domain: one of allowed_hosts, signed in
-        if remote and _host_name(host) not in self.allowed_hosts:
+        domain = not _host_ok(host)  # named by a domain: one of allowed_hosts
+        if domain and _host_name(host) not in self.allowed_hosts:
             self._send(403, b"forbidden: unknown Host", "text/plain")
             return False
         origin = self.headers.get("Origin")
         if origin is not None and origin.lower() not in (f"http://{host}".lower(), f"https://{host}".lower()):
             self._send(403, b"forbidden: cross-origin request", "text/plain")
+            return False
+        remote = domain or not self._local_peer()  # by a domain, from another machine or through a proxy: signed in
+        if remote and not self.access_key:
+            self._send(403, b"forbidden: not from this machine (start the studio with an access key to allow it)",
+                       "text/plain")
             return False
         if remote and not self._signed_in():
             if self.path.split("?", 1)[0] == "/login":
@@ -206,6 +226,20 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(403, b"forbidden: missing or wrong X-Studio-Token", "text/plain")
             return False
         return True
+
+    def _local_peer(self) -> bool:
+        return _loopback(str(self.client_address[0])) and not any(self.headers.get(h) for h in FORWARDED)
+
+    def _length(self, limit: int) -> int:
+        """The request body's length (ValueError when it is not a number, negative or over limit)."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > limit:
+            self.close_connection = True  # its body is not read
+            raise ValueError(f"a request body of {self.headers.get('Content-Length')} bytes (at most {limit})")
+        return n
 
     def _signed_in(self) -> bool:
         from http.cookies import CookieError, SimpleCookie
@@ -225,7 +259,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         error = ""
         if self.command == "POST":
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = self._length(4096)
+            except ValueError as e:
+                return self._send(413, str(e).encode(), "text/plain")
             key = parse_qs(self.rfile.read(min(n, 4096)).decode(errors="replace")).get("key", [""])[0] if n else ""
             if self.access_key and hmac.compare_digest(key.encode(), self.access_key.encode()):
                 self.send_response(303)
@@ -254,6 +291,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")  # no other site frames it (the 3D view is our own frame)
+        self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -261,10 +300,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj).encode(), "application/json")
 
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_JSON:
-            self.close_connection = True  # its body is not read
-            raise ValueError(f"a request of {n} bytes (at most {MAX_JSON})")
+        n = self._length(MAX_JSON)
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     # ---- GET ---------------------------------------------------------------------------------------------------------
@@ -290,10 +326,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not upgrade:
             lines.append("Connection: close")
         upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = self._length(MAX_JSON)
+        except ValueError as e:
+            upstream.close()
+            return self._send(413, str(e).encode(), "text/plain")
         if n:
             upstream.sendall(self.rfile.read(n))
         client = self.connection
+        if upgrade:
+            client.settimeout(None)  # the 3D view's websocket: open as long as the page is
 
         def pipe(src, dst):
             try:
@@ -415,9 +457,10 @@ class _Handler(BaseHTTPRequestHandler):
                 from urllib.parse import parse_qs, urlparse
 
                 name = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
-                n = int(self.headers.get("Content-Length") or 0)
-                if n > 200 * 1024 * 1024:
-                    raise ValueError("a drawing over 200 MB: copy it into the project folder instead")
+                try:
+                    n = self._length(200 * 1024 * 1024)
+                except ValueError:
+                    raise ValueError("a drawing over 200 MB: copy it into the project folder instead") from None
                 rel = app.upload_drawing(name, self.rfile.read(n))
                 return self._json({"ok": True, "file": rel, "id": app.project.elements[-1].id})
             data = self._body()

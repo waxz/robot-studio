@@ -812,3 +812,16 @@ def test_a_chute_without_walls_builds_and_counts():
         w.request({"op": "build", "project": proj})
         u = _run(w, 6.0)["flow"]["units"]
         assert u["table"]["count"] >= 1 and u["table"]["inside"] >= 1  # landed on the table and counted there
+
+
+@needs_mujoco
+def test_chute_rates_keep_counting_past_the_kept_times():
+    """The chute keeps its last 20000 times; the total and the averages still count every parcel since the reset."""
+    import subprocess
+
+    code = ("from studio.workers.flow import _rates; "
+            "r = _rates([float(t) for t in range(3500, 3600)], 0.0, 3600.0, trimmed=29900); "
+            "assert r['total'] == 30000 and r['per_hour'] == 30000.0 and r['last_min'] == 59, r")
+    r = subprocess.run([str(MUJOCO_PY), "-c", code], capture_output=True, text=True, timeout=120,
+                       cwd=Path(__file__).resolve().parents[1])
+    assert r.returncode == 0, r.stderr

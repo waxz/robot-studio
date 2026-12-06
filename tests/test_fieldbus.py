@@ -690,3 +690,32 @@ def test_isolation_hides_other_elements_beams_drawings_and_parcels():
         assert all(n.visible for n in [*app._beam_nodes.values(), app._layout_nodes["hall"], app._parcel_node])
     finally:
         app.server.stop()
+
+
+def test_a_full_port_closes_its_idlest_client_and_keeps_listening(monkeypatch):
+    """Past MAX_CLIENTS a new client closes the one silent longest: idle sockets cannot lock the PLC out."""
+    import socket
+
+    monkeypatch.setattr(tcp, "MAX_CLIENTS", 3)
+    gone = []
+    srv = tcp.TcpServer("127.0.0.1", 0, on_disconnect=gone.append)
+    idle = [socket.create_connection(("127.0.0.1", srv.port)) for _ in range(3)]
+    try:
+        time.sleep(0.3)
+        plc = tcp.TcpClient("127.0.0.1", srv.port)
+        assert plc.wait_connected(5)
+        deadline = time.time() + 5
+        while not gone and time.time() < deadline:
+            time.sleep(0.05)
+        assert gone == [1]  # the first idle one
+        plc.close()
+    finally:
+        for s in idle:
+            s.close()
+        srv.close()
+
+
+def test_endian_is_le_or_be():
+    with pytest.raises(ValueError, match="endian"):
+        tcp.channels({"endian": "<script>", "channels": {"a": {"port": 5001}}})
+

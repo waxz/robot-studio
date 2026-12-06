@@ -212,3 +212,55 @@ def test_allowed_host_needs_the_access_key():
         other.httpd.server_close()
     finally:
         web.stop()
+
+
+def test_only_this_machine_skips_the_sign_in():
+    """Local is the peer's address and no proxy's header, not the Host header: a proxy that sends Host: 127.0.0.1
+    (nginx's default) with X-Forwarded-For, or another machine, needs the key; bodies are bounded; no framing."""
+    import http.client
+    import socket
+
+    from studio.web import StudioWeb
+
+    class App:
+        def state(self):
+            return {}
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    def req(port, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request(method, path, body=body, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+        r = c.getresponse()
+        out = (r.status, dict(r.getheaders()), r.read())
+        c.close()
+        return out
+
+    web = StudioWeb(App(), "127.0.0.1", port)  # no key: only this machine
+    web.start()
+    try:
+        code, h, _ = req(port, "GET", "/api/state")
+        assert code == 200 and h["X-Frame-Options"] == "SAMEORIGIN" and "frame-ancestors 'self'" in h["Content-Security-Policy"]
+        assert req(port, "GET", "/api/state", headers={"X-Forwarded-For": "203.0.113.9"})[0] == 403
+        assert req(port, "GET", "/", headers={"Forwarded": "for=203.0.113.9"})[0] == 403
+    finally:
+        web.stop()
+    web = StudioWeb(App(), "127.0.0.1", 0, access_key="k" * 24)  # with a key: a proxied request signs in
+    web.start()
+    p = web.httpd.server_address[1]
+    try:
+        code, h, _ = req(p, "GET", "/", headers={"X-Forwarded-For": "203.0.113.9"})
+        assert code == 303 and h["Location"] == "/login"
+        assert req(p, "GET", "/api/state", headers={"X-Forwarded-For": "203.0.113.9", "Cookie": "studio_key=" + "k" * 24})[0] == 200
+        c = socket.create_connection(("127.0.0.1", p), timeout=10)  # a negative length: refused, not read to EOF
+        c.sendall(f"POST /login HTTP/1.1\r\nHost: x.example\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: -1\r\n\r\n".encode())
+        assert c.recv(200).split(b"\r\n")[0].endswith(b"403 Forbidden")  # an unknown Host: before any read
+        c.close()
+        c = socket.create_connection(("127.0.0.1", p), timeout=10)
+        c.sendall(f"POST /login HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: -1\r\n\r\n".encode())
+        assert c.recv(200).split(b"\r\n")[0].endswith(b"413 Request Entity Too Large")
+        c.close()
+    finally:
+        web.stop()

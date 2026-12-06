@@ -294,7 +294,7 @@ def render(a: dict, title: str, config: str) -> str:
     for c in a["channels"]:
         s = c["spec"]
         parts.append(f'<h2>Channel {_e(s.name)} <span class="mut">· TCP {_e(s.host)}:{s.port} · node {s.node} · '
-                     f'{s.endian}</span></h2>')
+                     f'{_e(s.endian)}</span></h2>')
         for d, what in (("inputs", "simulation → client"), ("outputs", "client → simulation")):
             lay = c[d]["layout"]
             parts.append(f'<h3>{d} · {what} · {lay.size} bytes · layout {lay.fingerprint:08X}</h3>')

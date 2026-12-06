@@ -210,6 +210,9 @@ def _serve(args) -> int:
     if web.allowed_hosts:
         print(f"  also at {', '.join('https://' + h for h in sorted(web.allowed_hosts))}: sign in at /login with the "
               f"access key{'' if key else ' (made for this run)'}: {web.access_key}")
+    if web.access_key and host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"  from other machines: sign in at /login with the access key"
+              f"{'' if key else ' (made for this run)'}: {web.access_key}")
     app.start()
     try:
         import time

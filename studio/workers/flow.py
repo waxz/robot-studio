@@ -180,6 +180,7 @@ class Unit:
         self.spawned = self.count = self.edges = 0
         self.times: list[float] = []              # a chute: when each parcel was counted (since the last reset)
         self.since = 0.0                          # ... and when counting started
+        self.trimmed = 0                          # ... and how many were counted before the oldest time kept
         self.blocked = False
         self.full = False
         self.inside = set()
@@ -204,7 +205,7 @@ class Unit:
         return self.R @ v
 
     def stats(self) -> dict:
-        return _rates(self.times, self.since, getattr(self, "now", 0.0))
+        return _rates(self.times, self.since, getattr(self, "now", 0.0), self.trimmed)
 
     # ---- the conveying surface ---------------------------------------------------------------------------------
     def surface_velocity(self, x: np.ndarray) -> tuple[np.ndarray, float]:
@@ -323,13 +324,13 @@ class Unit:
         return out
 
 
-def _rates(times: list[float], since: float, now: float) -> dict:
+def _rates(times: list[float], since: float, now: float, trimmed: int = 0) -> dict:
     """Throughput: the counts since `since` (per minute and per hour, averaged over the time counted) and in the last
-    minute."""
+    minute. trimmed: the counts older than the first of `times` (dropped to keep the list short)."""
     span = max(now - since, 1e-9)
-    n = len(times)
+    n = len(times) + trimmed
     return {"total": n, "per_min": round(60.0 * n / span, 2), "per_hour": round(3600.0 * n / span, 1),
-            "last_min": n - bisect.bisect_right(times, now - 60.0), "seconds": round(span, 1)}  # times ascending
+            "last_min": len(times) - bisect.bisect_right(times, now - 60.0), "seconds": round(span, 1)}  # times ascending
 
 
 class ControllerIO:
@@ -1179,7 +1180,8 @@ class Flow:
     def _chute(self, u: Unit) -> None:
         p = u.p
         u.now = float(self.d.time)
-        if len(u.times) > 20000:  # an hour of a busy chute is plenty for the rates
+        if len(u.times) > 20000:  # an hour of a busy chute is plenty for the last minute; the total keeps counting
+            u.trimmed += len(u.times) - 20000
             del u.times[:-20000]
         L, W, h = p["length"], p["width"], p["height"]
         stacks = chute_stacks(p)
@@ -1366,7 +1368,7 @@ class Flow:
             self._load_pallet(u)
         if msg.get("reset_count") and u.kind in ("chute", "ir_sensor", "laser_banner", "source", "pallet"):
             u.count = u.edges = u.spawned = u.picked = u.pallets = 0
-            u.times, u.since = [], float(self.d.time)
+            u.times, u.since, u.trimmed = [], float(self.d.time), 0
         if u.kind in CONVEYORS:  # how it carries, live (the project keeps its own numbers)
             if msg.get("traction") in ("project", "kinematic", "friction"):
                 u.mode = msg["traction"]

@@ -56,6 +56,8 @@ TRAILER = 4
 MAX_PAYLOAD = 65536
 IO, LAYOUT_CHECK, TEXT, LAYOUT_JSON, HOLD = 1, 7, 9, 12, 13
 RECV_TIMEOUT = 1.0
+MAX_CLIENTS = 32  # per port; a new one past it closes the one silent longest
+MAX_PENDING = 64  # request answers queued for a client that does not read
 
 
 class Frame(NamedTuple):
@@ -136,6 +138,7 @@ class _Peer:
         self._pending: dict = {}
         self.closed = False
         self.sent = self.received = self.dropped = 0
+        self.last_rx = time.monotonic()  # when it last sent anything: the idlest goes when the server is full
         self.parser = StreamParser(endian)
         self._threads = [threading.Thread(target=self._rx, daemon=True), threading.Thread(target=self._tx, daemon=True)]
 
@@ -151,6 +154,9 @@ class _Peer:
             if self.closed:
                 return
             key = (type, node) if latest else (type, node, time.monotonic_ns())
+            if not latest and len(self._pending) >= MAX_PENDING:  # a client that asks and never reads
+                self.dropped += 1
+                return
             if key in self._pending:
                 self.dropped += 1
                 del self._pending[key]
@@ -183,6 +189,7 @@ class _Peer:
                 break
             if not data:
                 break
+            self.last_rx = time.monotonic()
             for f in self.parser.feed(data, self.conn):
                 self.received += 1
                 try:
@@ -257,14 +264,30 @@ class TcpServer:
                 s, _ = self._sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                return
-            _tune(s)
+            except OSError:  # out of file descriptors (EMFILE) and the like: wait, the listener stays
+                if self._stop:
+                    return
+                time.sleep(0.1)
+                continue
             with self._lock:
-                conn = self._next
-                self._next += 1
-                peer = self._peers[conn] = _Peer(s, conn, self.endian, self._on_frame, self._gone)
-            peer.start()
+                idlest = min(self._peers.values(), key=lambda q: q.last_rx) if len(self._peers) >= MAX_CLIENTS else None
+            if idlest is not None:  # full: the client that has been silent longest makes room
+                print(f"[fieldbus] port {self.port}: {MAX_CLIENTS} clients, closing the idlest ({idlest.conn})", flush=True)
+                idlest.close()
+            conn, peer = None, None
+            try:
+                _tune(s)
+                with self._lock:
+                    conn = self._next
+                    self._next += 1
+                    peer = self._peers[conn] = _Peer(s, conn, self.endian, self._on_frame, self._gone)
+                peer.start()
+            except (OSError, RuntimeError) as e:  # no thread for it ("can't start new thread"), a socket gone
+                print(f"[fieldbus] port {self.port}: a client refused: {e!r}", flush=True)
+                with self._lock:
+                    self._peers.pop(conn, None)
+                peer.close() if peer is not None else s.close()
+                continue
             if self._on_connect:
                 self._on_connect(conn)
 
@@ -673,6 +696,8 @@ def channels(config) -> list[ChannelSpec]:
     for name, c in (doc.get("channels") or {}).items():
         c = c or {}
         e = str(c.get("endian", endian))
+        if e not in ("LE", "BE"):
+            raise ValueError(f"channel {name}: endian {e!r} (LE or BE)")
         if "port" not in c:
             raise ValueError(f"channel {name}: no port")
         port = int(c["port"])

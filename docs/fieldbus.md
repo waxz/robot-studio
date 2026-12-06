@@ -54,7 +54,7 @@ IO from the client    12 34 56 78 | 02 | 01 | 01 00 00 00 | 01                  
 
 ### A session
 
-1. **Connect** to the channel's port (`host:port` of the config). The gateway takes any number of clients per channel.
+1. **Connect** to the channel's port (`host:port` of the config). The gateway takes up to 32 clients per port; one more closes the client that has sent nothing for longest.
 2. **LAYOUT_CHECK**: send the four values your code was generated with (`FieldbusContract`). Write no outputs until
    the answer's verdict is 1. Verdict 0: your PLC code and the gateway's config differ, regenerate it. Verdict 2: the
    simulation has not started; ask again (plc_mock asks once a second).
