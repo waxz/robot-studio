@@ -13,6 +13,11 @@ server's own origin (Origin header); a POST to /api/ must also carry the session
 page gets in a <meta> tag when it loads. A page on another site therefore cannot change the project, start external
 controllers or read the state, even while the studio runs on 127.0.0.1.
 
+Reached by a domain name (a reverse proxy or a tunnel that keeps the public Host): only the names in [server]
+allowed_hosts, and every request then needs the access key, a cookie set by signing in at /login (the studio runs
+commands on this machine, so a public URL must never open it without one). Put an access layer of the proxy's own in
+front as well where it has one (Cloudflare Access).
+
     GET  /                       the page
     *    /viser/...              the 3D view (viser), proxied
     GET  /static/<file>          studio/web/<file>; /static/plotly.min.js from the plotly package
@@ -89,6 +94,7 @@ import queue
 import secrets
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -110,10 +116,14 @@ def _plotly_js() -> Path | None:
 
 
 class StudioWeb:
-    def __init__(self, app, host: str = "127.0.0.1", port: int = 8090):
+    def __init__(self, app, host: str = "127.0.0.1", port: int = 8090, allowed_hosts=(), access_key: str | None = None):
         self.app = app
         self.token = secrets.token_urlsafe(32)  # the page's key to POST /api/ (see the module's docstring)
-        handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock()})
+        self.allowed_hosts = frozenset(h.strip().lower() for h in allowed_hosts if h.strip())
+        # by a domain name (allowed_hosts): the key to sign in with; made here when none is configured
+        self.access_key = (access_key or secrets.token_urlsafe(24)) if self.allowed_hosts else None
+        handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock(),
+                                                "allowed_hosts": self.allowed_hosts, "access_key": self.access_key})
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -129,6 +139,10 @@ class StudioWeb:
     def stop(self) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def _host_name(host: str | None) -> str:
+    return (host or "").rsplit(":", 1)[0].strip("[]").lower() if not (host or "").endswith("]") else host.strip("[]").lower()
 
 
 def _host_ok(host: str | None) -> bool:
@@ -158,23 +172,76 @@ MAX_JSON = 16 * 1024 * 1024  # a panel request is small; a drawing goes through 
 class _Handler(BaseHTTPRequestHandler):
     app = None  # set by StudioWeb
     token = ""  # set by StudioWeb
+    allowed_hosts: frozenset = frozenset()  # set by StudioWeb: domain names, each needing the access key
+    access_key: str | None = None
+    KEY_COOKIE = "studio_key"
     lock = None  # set by StudioWeb: see SERIAL
     protocol_version = "HTTP/1.1"
 
     def _guard(self, api_post: bool = False) -> bool:
         """True when the request may go on; otherwise answered with 403. See the module's docstring."""
         host = self.headers.get("Host")
-        if not _host_ok(host):
+        remote = not _host_ok(host)  # named by a domain: one of allowed_hosts, signed in
+        if remote and _host_name(host) not in self.allowed_hosts:
             self._send(403, b"forbidden: unknown Host", "text/plain")
             return False
         origin = self.headers.get("Origin")
         if origin is not None and origin.lower() not in (f"http://{host}".lower(), f"https://{host}".lower()):
             self._send(403, b"forbidden: cross-origin request", "text/plain")
             return False
+        if remote and not self._signed_in():
+            if self.path.split("?", 1)[0] == "/login":
+                return True  # the sign-in page itself
+            if self.command == "GET" and self.path.split("?", 1)[0] in ("/", "/index.html"):
+                self.send_response(303)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            self._send(401, b"sign in first: /login", "text/plain")
+            return False
         if api_post and not hmac.compare_digest(self.headers.get("X-Studio-Token", ""), self.token):
             self._send(403, b"forbidden: missing or wrong X-Studio-Token", "text/plain")
             return False
         return True
+
+    def _signed_in(self) -> bool:
+        from http.cookies import CookieError, SimpleCookie
+
+        if not self.access_key:
+            return False
+        try:
+            c = SimpleCookie(self.headers.get("Cookie") or "")
+        except CookieError:
+            return False
+        got = c[self.KEY_COOKIE].value if self.KEY_COOKIE in c else ""
+        return hmac.compare_digest(got.encode(), self.access_key.encode())
+
+    def _login(self) -> None:
+        """GET: the sign-in form; POST (key=...): the key checked, a cookie set (30 days), back to the page."""
+        from urllib.parse import parse_qs
+
+        error = ""
+        if self.command == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            key = parse_qs(self.rfile.read(min(n, 4096)).decode(errors="replace")).get("key", [""])[0] if n else ""
+            if self.access_key and hmac.compare_digest(key.encode(), self.access_key.encode()):
+                self.send_response(303)
+                self.send_header("Set-Cookie", f"{self.KEY_COOKIE}={key}; Path=/; Max-Age=2592000; HttpOnly; Secure; "
+                                 "SameSite=Strict")
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            time.sleep(1.0)  # a wrong key: slowly
+            error = "<p style='color:#c33'>Wrong key.</p>"
+        page = ("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+                "<title>Robot Studio: sign in</title><body style='font:15px system-ui;max-width:360px;margin:15vh auto'>"
+                "<h3>Robot Studio</h3><form method='post' action='/login'>"
+                "<input type='password' name='key' placeholder='access key' autofocus style='width:100%;padding:6px'>"
+                "<button style='margin-top:8px;padding:6px 14px'>Sign in</button></form>" + error +
+                "<p style='color:#777'>The key is printed where the studio was started (or [server] access_key).</p>")
+        self._send(401 if error else 200, page.encode(), "text/html; charset=utf-8")
 
     def log_message(self, *args):  # quiet
         pass
@@ -253,6 +320,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._guard():
             return
         path = self.path.split("?", 1)[0]
+        if path == "/login":
+            return self._login()
         if path == "/viser" and self.headers.get("Upgrade", "").lower() == "websocket":
             return self._proxy_viser()  # viser's client opens its websocket at its page URL without the slash
         if path == "/viser":
@@ -329,6 +398,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._guard(api_post=path.startswith("/api/")):
             self.close_connection = True  # its body is not read
             return
+        if path == "/login":
+            return self._login()
         if path.startswith("/viser/"):
             return self._proxy_viser()
         if path in SERIAL:

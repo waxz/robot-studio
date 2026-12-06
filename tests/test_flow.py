@@ -239,6 +239,27 @@ def test_scans_every_scan_period_paced_to_the_wall_clock(tmp_path):
 
 
 @needs_mujoco
+@pytest.mark.parametrize("example,frames", [("long_line", 900), ("conveyor_line", 1200)])
+def test_c_traction_matches_numpy(example, frames):
+    """The traction in C (studio/workers/flowkern.c, compiled on first use) gives the numpy code's velocities, forces
+    and parcels per conveyor, state by state: curves, a diverter's pushes, the friction traction; and the IO bridge's
+    parcels_on formatted in C is the arrays rounded."""
+    import json
+    import subprocess
+
+    root = Path(__file__).parents[1]
+    r = subprocess.run([str(MUJOCO_PY), str(root / "tests" / "_kernel_check.py"),
+                        str(root / "examples" / example / "project.yaml"), str(frames)],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["kernel"], "flowkern.c did not build (a C compiler?)"
+    assert out["states"] >= 50 and out["parcels"] > 0, out
+    assert out["dqvel"] < 1e-12 and out["dxfrc"] < 1e-9 and out["touch"] == 0, out
+    assert out["parcels_on"] <= 0.5e-4 + 1e-9, out
+
+
+@needs_mujoco
 def test_polygon_belt_carries_along_its_travel():
     proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=30, pool=1, max_length=0.25, max_width=0.25),
                     _gen("feed", "belt", length=1.0, speed=0.5),

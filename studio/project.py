@@ -173,7 +173,7 @@ def resolve_controller(use: str, base: Path | str | None) -> Path:
 class ControllerRef(_Strict):
     """One of the project's controllers. `enabled` switches one off without removing it.
 
-    inner     runs in the simulator's loop, once per frame (MuJoCo): a built-in one (BUILTIN_CONTROLLERS) or a Python
+    inner     runs in the simulator's loop, once per scan (MuJoCo, physics.mujoco.scan): a built-in one (BUILTIN_CONTROLLERS) or a Python
               file with step(io) (studio/workers/controls.py), relative to the project. Signals and fast logic: a
               line's interlocks, the IO bridge that forwards the signals to an external PLC (studio:io_bridge.py).
               Several run in order; `params` reach the file as io.params.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from studio import __version__
@@ -197,9 +198,18 @@ def _serve(args) -> int:
         sock.bind(("127.0.0.1", 0))
         internal = sock.getsockname()[1]
     app = StudioApp(cfg, project, path, host="127.0.0.1", port=internal, verbose=False, workspaces=workspaces)
-    web = StudioWeb(app, host, port)  # one port: the page, the panel API and the 3D view under /viser/
+    allowed = list(cfg.server.allowed_hosts) + list(args.allow_host or [])
+    key = args.access_key or os.environ.get("STUDIO_ACCESS_KEY") or cfg.server.access_key
+    if key and len(key) < 16:
+        print("the access key is short (under 16 characters): anyone who can reach the URL may guess it",
+              file=sys.stderr)
+    # one port: the page, the panel API and the 3D view under /viser/
+    web = StudioWeb(app, host, port, allowed_hosts=allowed, access_key=key)
     web.start()
     print(f"Robot Studio: {web.url}  (Ctrl-C to stop)")
+    if web.allowed_hosts:
+        print(f"  also at {', '.join('https://' + h for h in sorted(web.allowed_hosts))}: sign in at /login with the "
+              f"access key{'' if key else ' (made for this run)'}: {web.access_key}")
     app.start()
     try:
         import time
@@ -244,6 +254,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--package-path", action="append", metavar="DIR", help="with --robot: a folder with ROS packages")
     s.add_argument("--host", help="default: [server] host in studio.toml (127.0.0.1)")
     s.add_argument("--port", type=int, help="default: [server] port in studio.toml (8090)")
+    s.add_argument("--allow-host", action="append", metavar="NAME",
+                   help="also serve the page under this domain name (a reverse proxy, a Cloudflare tunnel), behind the "
+                        "access key; adds to [server] allowed_hosts")
+    s.add_argument("--access-key", help="the key to sign in with under an allowed host (default: STUDIO_ACCESS_KEY, "
+                   "[server] access_key, else one made at start and printed)")
     s.set_defaults(func=_serve)
 
     k = sub.add_parser("check", help="validate URDF / xacro robot models (no simulator needed)")

@@ -37,6 +37,7 @@ program, is the project's controller: a Python file whose step(io) runs once per
 from __future__ import annotations
 
 import bisect
+import os
 
 import numpy as np
 
@@ -145,6 +146,27 @@ class Unit:
         self.inside: set[int] = set()
         self.reset()
 
+    # the parcels on this conveyor at the last step: built from the traction's (parcel, conveyor) pairs when asked for
+    _touch: set | None = None
+    _touch_src: tuple | None = None  # (parcels, conveyors, this one's index): the pairs, parcels ascending
+
+    @property
+    def touch(self) -> set[int]:
+        if self._touch is None:
+            self._touch = set(self.touch_array().tolist())
+        return self._touch
+
+    @touch.setter
+    def touch(self, value) -> None:
+        self._touch, self._touch_src = set(value), None
+
+    def touch_array(self) -> np.ndarray:
+        """touch as an ascending array of parcel indices."""
+        if self._touch_src is not None:
+            pp, uu, i = self._touch_src
+            return pp[uu == i]
+        return np.array(sorted(self._touch or ()), np.int64)
+
     def reset(self) -> None:
         for m in self.motors.values():
             m.reset()
@@ -159,7 +181,7 @@ class Unit:
         self.inside = set()
         self.beam_state: list[bool] = []
         self.rng = np.random.default_rng(int(self.p.get("seed", 1)) + 7)
-        self.touch: set[int] = set()              # parcels on this conveyor (last step)
+        self.touch = set()                        # parcels on this conveyor (last step; a property, built on use)
         self.notes: dict = {}                     # what the controller shows in this element's live block
         self.measure: dict | None = None          # a top-down banner's last parcel
         self.passing: dict | None = None          # ... and the one under it now
@@ -341,8 +363,52 @@ class ControllerIO:
         return self._unit(sensor).measure
 
     def parcels_on(self, eid: str) -> list[list[float]]:
+        return self._parcels_on_array(eid).tolist()
+
+    def _parcels_on_json(self, eids: list[str], digits: int = 4) -> list[str] | None:
+        """parcels_on for each of these conveyors as JSON, rounded, in one C call (the IO bridge, every scan); None
+        when the traction did not run in C at the last step."""
+        f = self._f
+        ck = f._ck
+        pairs = ck.get("pairs") if ck is not None else None
+        if pairs is None:
+            return None
+        pp, uu, npairs = pairs
+        idx = ck.setdefault("conv_idx", {})
+        key = tuple(eids)
+        if key not in idx:
+            pos = {u.id: i for i, u in enumerate(f.order)}
+            idx[key] = np.array([pos[e] for e in eids], np.int32)
+        conv = idx[key]
+        cap = 48 * 3 * max(1, npairs) + 4 * len(eids) + 16
+        buf, offs = ck.get("json_buf"), ck.get("json_offs")
+        if buf is None or len(buf) < cap:
+            import ctypes
+
+            buf = ck["json_buf"] = ctypes.create_string_buffer(2 * cap)
+        if offs is None or len(offs) < len(eids) + 1:
+            offs = ck["json_offs"] = np.zeros(len(eids) + 1, np.int32)
+        fixed = ck.get("pon_args")
+        if fixed is None:  # pointers fixed for the build
+            fixed = ck["pon_args"] = (ck["uR"].ctypes.data, ck["ut"].ctypes.data, f.d.xipos.ctypes.data,
+                                      ck["p_body"].ctypes.data)
+        n = ck["lib"].parcels_on_json(pp.ctypes.data, uu.ctypes.data, npairs, conv.ctypes.data, len(eids), *fixed,
+                                      digits, buf, len(buf), offs.ctypes.data)
+        if n < 0:
+            return None
+        import ctypes
+
+        raw = ctypes.string_at(buf, n).decode()  # (buf.raw copies the whole buffer)
+        o = offs[:len(eids) + 1].tolist()
+        return [raw[o[k]:o[k + 1]] for k in range(len(eids))]
+
+    def _parcels_on_array(self, eid: str) -> np.ndarray:
+        """parcels_on as an array (n, 3): the IO bridge formats it without a Python float per value."""
         u = self._unit(eid)
-        return [u.local(self._f.d.xipos[self._f.parcels[k]["body"]]).tolist() for k in sorted(u.touch)]
+        ks = u.touch_array()
+        if not len(ks):
+            return np.zeros((0, 3))
+        return (self._f.d.xipos[self._f.p_body[ks]] - u.t) @ u.R  # each row: u.local
 
     def robots(self) -> list[str]:
         """The ids of the robots moved by robot programs (control: external)."""
@@ -550,6 +616,7 @@ class Flow:
         self.p_body = np.array([s_["body"] for s_ in self.parcels], np.int64)  # per parcel: its body, its velocity's
         self.p_v = np.array([s_["v"] for s_ in self.parcels], np.int64)        # first index in qvel, active or not
         self.p_active = np.zeros(len(self.parcels), bool)
+        self.p_qz = np.array([s_["q"] + 2 for s_ in self.parcels], np.int64)  # per parcel: its height in qpos
         self.geomgroup = np.zeros(6, np.uint8)
         self.geomgroup[PARCEL_GROUP] = 1
         self.arms: dict[str, ExternalArm] = {}  # robots moved by a robot program
@@ -560,7 +627,51 @@ class Flow:
                     self.arms[el["id"]] = ExternalArm(self, el)
                 except (ValueError, ImportError) as e:  # no fastmq, no such tool: said, the scene still runs
                     self.warnings.append(f"{el['id']}: {e}")
+        self._ck = self._kernel_setup()
         self.reset()
+
+    def _kernel_setup(self) -> dict | None:
+        """The traction in C (flowkern.c, studio/workers/ckernel.py): its tables and buffers, made once per build; the
+        pointers to MuJoCo's arrays are fixed for the model's life. None: the numpy code instead."""
+        import ctypes
+
+        from studio.workers import ckernel
+
+        lib = ckernel.load()
+        if lib is None or not self.parcels or not self.order or os.environ.get("STUDIO_NO_CKERNEL"):
+            return None
+        nu, n = len(self.order), len(self.parcels)
+        kind = np.full(nu, 2, np.int32)  # 0 straight, 1 curved, 2 per point (Python's)
+        udir, coef = np.zeros((nu, 2)), np.zeros(nu)
+        uR = np.ascontiguousarray([u.R.ravel() for u in self.order], np.float64)
+        ut = np.ascontiguousarray([u.t for u in self.order], np.float64)
+        for i, u in enumerate(self.order):
+            if "belt" not in u.motors or u.kind == "wheel_sorter":
+                continue
+            if u.kind in ("curved_belt", "curved_roller"):
+                kind[i], coef[i] = 1, u.sign / u.rc
+            else:
+                a = np.radians(u.p["travel_deg"]) if u.kind == "polygon_belt" else 0.0
+                kind[i], udir[i] = 0, (u.R @ np.array([np.cos(a), np.sin(a), 0.0]))[:2]
+        cap = n * ckernel.SLOTS
+        ck = {"lib": lib, "kind": kind, "udir": np.ascontiguousarray(udir), "coef": coef, "uR": uR, "ut": ut,
+              "speed": np.zeros(nu), "ukin": np.zeros(nu, np.uint8), "catch": np.zeros(nu),
+              "belts": [(i, u.motors["belt"]) for i, u in enumerate(self.order) if "belt" in u.motors],
+              "p_v": self.p_v.astype(np.int32), "p_body": self.p_body.astype(np.int32),
+              "machine": self.machine.astype(np.uint8), "work": np.zeros((n, 1 + 2 * ckernel.SLOTS), np.int32),
+              "touched": np.zeros(n, np.int32), "pushed": np.zeros(n, np.uint8), "cap": cap,
+              "pp": np.zeros(cap, np.int32), "uu": np.zeros(cap, np.int32), "cnt": np.zeros(cap, np.int32),
+              "fri": np.zeros(n, np.int32), "counts": np.zeros(3, np.int32)}
+        a = lambda k: ck[k].ctypes.data  # noqa: E731
+        c = ck["counts"].ctypes.data
+        # the arguments after the contacts and the step's numbers, fixed for this build (flowkern.c's traction)
+        ck["head"] = (a("p_v"), a("p_body"), self.d.qvel.ctypes.data, self.d.xmat.ctypes.data, self.d.xipos.ctypes.data)
+        ck["mid"] = (self.parcel_of.ctypes.data, self.surface_unit.ctypes.data, a("machine"), a("kind"), a("ukin"),
+                     a("speed"), a("udir"), a("coef"), a("catch"), a("uR"), a("ut"))
+        ck["tail"] = (a("work"), a("touched"), a("pushed"), cap, a("pp"), a("uu"), a("cnt"), c, a("fri"), c + 4, c + 8)
+        assert self.parcel_of.dtype == np.int32 and self.surface_unit.dtype == np.int32
+        ck["c_double"] = ctypes.c_double
+        return ck
 
     def close(self) -> None:
         """The scene is being replaced: let go of the robots' topics (their programs re-attach to the next), and the
@@ -750,9 +861,11 @@ class Flow:
         """Each parcel on conveyors: carried as the conveyor it touches most says (its traction, else the project's).
         Arrays over the contacts and the parcels: a long line has hundreds of parcels and a thousand contacts at every
         physics step (tools/bench_flow.py)."""
-        m, d = self.m, self.d
+        d = self.d
         if len(self.p_body):
             d.xfrc_applied[self.p_body[self.p_active]] = 0
+        if self._ck is not None and self._traction_c(dt):
+            return
         g_ = self._contact_groups()
         for i, unit in enumerate(self.order):  # read only (parcels_on, an elevator's deck): the cached sets
             unit.touch = g_["touch"].get(i, set()) if g_ else set()
@@ -765,8 +878,45 @@ class Flow:
         fri = main_p[~kin_rows].tolist()
         if len(kin):
             self._kinematic_many(kin, pp, uu, cnt, pushed, dt)
-        if not fri:
-            return
+        if fri:
+            self._friction(fri, pp, uu, cnt)
+
+    def _traction_c(self, dt: float) -> bool:
+        """_traction in C (flowkern.c): False when it cannot (a kinematic parcel on a wheel sorter, more pairs than
+        its buffer), nothing changed then and the numpy code runs."""
+        ck, d = self._ck, self.d
+        n = d.ncon
+        if not n:
+            for unit in self.order:
+                unit.touch = ()
+            ck["pairs"] = (ck["pp"][:0], ck["uu"][:0], 0)
+            return True
+        geom = d.contact.geom
+        sp = ck["speed"]
+        for i, mtr in ck["belts"]:
+            sp[i] = mtr.actual
+        ck["ukin"][:] = [(self.traction if u.mode == "project" else u.mode) == "kinematic" for u in self.order]
+        ck["catch"][:] = [u.catch_up for u in self.order]
+        ret = ck["lib"].traction(n, geom.ctypes.data, geom.strides[0] // 4, *ck["mid"], *ck["head"], dt, *ck["tail"])
+        npairs, nfri, npushed = ck["counts"].tolist()
+        if npushed:
+            ck["pushed"][:] = 0
+        if ret != 0:
+            ck["pairs"] = None
+            return False
+        pp32, uu, cnt = ck["pp"][:npairs].copy(), ck["uu"][:npairs].copy(), ck["cnt"][:npairs].copy()
+        pp = pp32.astype(np.int64)
+        ck["pairs"] = (pp32, uu, npairs)  # for parcels_on_json (the IO bridge, at the scan)
+        for i, unit in enumerate(self.order):  # built when read (parcels_on, an elevator's deck)
+            unit._touch, unit._touch_src = None, (pp, uu, i)
+        if nfri:
+            self._friction(ck["fri"][:nfri].tolist(), pp, uu, cnt)
+        return True
+
+    def _friction(self, fri: list[int], pp: np.ndarray, uu: np.ndarray, cnt: np.ndarray) -> None:
+        """The friction traction for the parcels whose main conveyor has it: pulled towards the surface's velocity by a
+        force of at most grip mu m g (its share), turned likewise, rocking damped."""
+        m, d = self.m, self.d
         g = float(np.linalg.norm(m.opt.gravity))
         friction: dict[int, dict[int, int]] = {}
         sel = np.isin(pp, fri)
@@ -936,9 +1086,11 @@ class Flow:
         self.io._due()  # commands the controller asked for earlier
         for c in self.ctrls:  # the controllers' scan, after the sensors
             self._call(c, "step")
-        for s in self.parcels:  # fell off the world
-            if s["active"] and d.qpos[s["q"] + 2] < -2.0:
-                self._park(s)
+        if len(self.p_qz):  # fell off the world (the parked ones are far below: not these)
+            z = d.qpos[self.p_qz]
+            for k in np.flatnonzero((z < -2.0) & (z > PARK_Z + 1.0)).tolist():
+                if self.parcels[k]["active"]:
+                    self._park(self.parcels[k])
         if self.arms:  # carried boxes where the tools are now; then each robot's state to its program
             self.settle()
             for arm in self.arms.values():

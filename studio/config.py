@@ -24,6 +24,10 @@ class ServerConfig(_Strict):
     host: str = "127.0.0.1"
     port: int = Field(8090, ge=1, le=65535)
     workspaces: list[str] = Field(default_factory=lambda: ["~/robot_projects"])
+    # host names the page may also be reached by (a reverse proxy, a Cloudflare tunnel): requests naming one of them
+    # must sign in with access_key (a cookie after /login); without one a random key is made at each start and printed
+    allowed_hosts: list[str] = Field(default_factory=list)
+    access_key: str | None = None  # or STUDIO_ACCESS_KEY
 
 
 class SimulatorConfig(_Strict):

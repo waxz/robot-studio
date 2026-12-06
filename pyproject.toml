@@ -27,7 +27,7 @@ include = ["studio*"]
 [tool.setuptools.package-data]
 "studio.doctor" = ["rules/*.yaml", "smoke/*.py"]
 "studio.workers" = ["*.py"]
-"studio" = ["web/*", "ik_solvers/*.py", "controllers/*.py"]
+"studio" = ["web/*", "ik_solvers/*.py", "controllers/*.py", "workers/*.c"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

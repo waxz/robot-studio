@@ -59,31 +59,55 @@ def _pallet(io, eid: str) -> list[dict]:
 
 
 def _parts(io) -> dict:
-    """The inputs, each part JSON-encoded; the pallets' lists only when their boxes changed (io.memory caches them)."""
+    """The inputs, each part JSON-encoded: a unit's state again only when it changed, a pallet's boxes only when they
+    moved (io.memory keeps the encoded parts), the parcels on the conveyors formatted from arrays (in C when the
+    flow's kernel is there, studio/workers/ckernel.py)."""
     import json
 
     import numpy as np
 
+    from studio.workers import ckernel
+
     dumps = lambda x: json.dumps(x, separators=(",", ":"))  # noqa: E731
-    conveyors = io.ids("belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
-                       "elevator")
-    units = {u: io.state(u) for u in io.ids()}
-    cache = io.memory.setdefault("pallet_json", {})
-    pallets = []
-    for u, st in units.items():
+    mem = io.memory
+    conveyors = mem.get("conveyors")
+    if conveyors is None:  # the line's equipment is fixed for a build (the bridge is loaded again with it)
+        conveyors = mem["conveyors"] = io.ids("belt", "roller", "curved_belt", "curved_roller", "polygon_belt",
+                                              "diverter", "wheel_sorter", "elevator")
+        mem["unit_ids"] = io.ids()
+    ucache = mem.setdefault("unit_json", {})
+    units, pallet_ids = [], []
+    for u in mem["unit_ids"]:
+        st = io.state(u)
+        hit = ucache.get(u)
+        if hit is None or hit[0] != st:
+            hit = ucache[u] = (st, dumps(u) + ":" + dumps(_round(st)))
+        units.append(hit[1])
         if st["kind"] == "pallet" or "stacked" in st:
-            key = io._pallet_key(u)
-            if cache.get(u, (None,))[0] != key:
-                cache[u] = (key, dumps(_pallet(io, u)))
-            pallets.append(f"{dumps(u)}:{cache[u][1]}")
+            pallet_ids.append(u)
+    pcache = mem.setdefault("pallet_json", {})
+    pallets = []
+    for u in pallet_ids:
+        key = io._pallet_key(u)
+        if pcache.get(u, (None,))[0] != key:
+            pcache[u] = (key, dumps(_pallet(io, u)))
+        pallets.append(f"{dumps(u)}:{pcache[u][1]}")
     robots = {}
     for rid in io.robots():
         r = io.robot(rid)
         robots[rid] = {"joints": r.joints, "tool": r.tool, "holding": r.holding, "connected": r.connected,
                        "status": r.status}
-    parcels_on = {c: np.round(io.parcels_on(c), 4).tolist() for c in conveyors}
-    return {"t": dumps(round(io.t, 6)), "units": dumps(_round(units)), "pallets": "{" + ",".join(pallets) + "}",
-            "parcels_on": dumps(parcels_on), "robots": dumps(_round(robots))}
+    texts = io._parcels_on_json(conveyors)  # all in one C call
+    if texts is None:
+        texts = []
+        for c in conveyors:
+            a = io._parcels_on_array(c)
+            txt = ckernel.json_rows(a, 4) if len(a) else "[]"
+            texts.append(txt if txt is not None else dumps(np.round(a, 4).tolist()))
+    names = mem.get("conveyor_keys") or mem.setdefault("conveyor_keys", [dumps(c) + ":" for c in conveyors])
+    on = [k + t for k, t in zip(names, texts)]
+    return {"t": dumps(round(io.t, 6)), "units": "{" + ",".join(units) + "}", "pallets": "{" + ",".join(pallets) + "}",
+            "parcels_on": "{" + ",".join(on) + "}", "robots": dumps(_round(robots))}
 
 
 def _encode(parts: dict) -> bytes:

@@ -891,6 +891,23 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   `publisher_alive` holds the verified writer by a pidfd (7 to 0.7 us; the bridge asks it every scan). A chute
   finds the parcels inside it with one array test instead of a loop over the pool: the long line (4 ms steps, so a
   scan every step) runs a frame in 12.6 ms (11.6 with a scan per frame, 15.5 before the chute's change).
+- The PLC test bed (tools/bench_plc.py): the long line filled (60 s, 182 parcels), then played in the real app with
+  the IO bridge and a PLC process that answers each edge of eye_lap with a note; the round trip is the simulated time
+  from the inputs showing the edge to the inputs showing the note. Profiled there (per 4 ms step, one scan each):
+  traction 408 us (the contacts change every step on a moving line, so the grouping cache rarely helps), the bridge
+  700 us (parcels_on one Python float at a time, 8 json.dumps of nested lists), the chute 44 us, MuJoCo 1030 us. Now:
+  - the traction in C (flowkern.c's traction(), ctypes; compiled with the system's cc on first use, cached by the
+    source's hash): the contacts grouped per parcel in fixed slots, the main conveyor, the pushed parcels, and the
+    kinematic update for straight and curved conveyors; a wheel sorter under a kinematic parcel hands the step back to
+    the numpy code, the friction traction stays in Python. 408 to 40 us a step; tests/test_flow.py checks it against
+    the numpy code state by state (velocities within 1e-12, the parcels per conveyor equal).
+  - unit.touch is built only when read (parcels_on, an elevator's deck), from the pairs the traction returns.
+  - the bridge: every conveyor's parcels_on formatted in one C call from those pairs (fixed point by integers: printf's
+    %f was 0.25 us a number), a unit's state JSON kept while the state is equal. 700 to about 130 us a scan.
+  - the fell-off-the-world check over the parcel pool as one array test.
+  Long line at 1x: 25.4 to 13.6 ms of worker time a frame (MuJoCo 9.5 of it); 2x now holds 2.0x (was 1.37x); 4x
+  reaches 2.84x, MuJoCo's contacts alone (0.93 ms a 4 ms step) allow about 3x. The round trip is 8.0 ms of simulated
+  time at every speed (two scans), 8.0 ms of wall time at 1x (p99 8.4).
 - Found on the way: the conveyor line's diverter pushed a fixed 1.9 s after its photo-eye. When the elevator stops
   belt_2 the parcels queue and the push lands on the wrong one; the outcome then hung on the last bits of floating
   point (1, 4 or 7 of 8 rejects from the same run). `DivertOnSensor(confirm=...)`: decisions queued at the first eye,

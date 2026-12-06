@@ -164,3 +164,51 @@ def test_cli_projects(ws):
     r = subprocess.run([sys.executable, "-m", "studio.cli", "projects", str(ws)], capture_output=True, text=True,
                        timeout=60)
     assert "group/beta" in r.stdout and "ERROR" in r.stdout
+
+
+def test_allowed_host_needs_the_access_key():
+    """Reached by a domain name (a tunnel, a reverse proxy): only the allowed names, and only after signing in with the
+    access key (a cookie); the page itself then carries the API token as usual."""
+    import http.client
+    import socket
+
+    from studio.web import StudioWeb
+
+    class App:  # the guard and the sign-in answer before any of the app is used
+        def state(self):
+            return {}
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    web = StudioWeb(App(), "127.0.0.1", port, allowed_hosts=["Studio.Example.com"], access_key="k" * 24)
+    web.start()
+    try:
+        def req(method, path, host="studio.example.com", body=None, headers=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            c.request(method, path, body=body, headers={"Host": host, **(headers or {})})
+            r = c.getresponse()
+            out = (r.status, dict(r.getheaders()), r.read())
+            c.close()
+            return out
+
+        assert req("GET", "/", host="other.example.com")[0] == 403  # not an allowed name
+        code, h, _ = req("GET", "/")
+        assert code == 303 and h["Location"] == "/login"
+        assert req("GET", "/api/state")[0] == 401 and req("GET", "/viser/")[0] == 401
+        assert req("GET", "/login")[0] == 200
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        assert req("POST", "/login", body="key=guess", headers=form)[0] == 401
+        assert req("POST", "/login", body="key=x", headers={**form, "Origin": "https://evil.example"})[0] == 403
+        code, h, _ = req("POST", "/login", body="key=" + "k" * 24, headers={**form, "Origin": "https://studio.example.com"})
+        assert code == 303 and h["Set-Cookie"].startswith("studio_key=" + "k" * 24) and "HttpOnly" in h["Set-Cookie"]
+        cookie = {"Cookie": "studio_key=" + "k" * 24}
+        code, _, page = req("GET", "/", headers=cookie)
+        assert code == 200 and web.token.encode() in page
+        assert req("GET", "/", headers={"Cookie": "studio_key=wrong"})[0] == 303
+        assert req("GET", "/api/state", host=f"127.0.0.1:{port}")[0] == 200  # this machine: no sign-in
+        other = StudioWeb(App(), "127.0.0.1", 0, allowed_hosts=["a.example"])
+        assert other.access_key and len(other.access_key) >= 24  # none given: one is made
+        other.httpd.server_close()
+    finally:
+        web.stop()

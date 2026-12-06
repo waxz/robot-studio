@@ -206,6 +206,12 @@ lines.
 `examples/long_line` is a 113 m loop at 2 m/s with up to 300 parcels from one source, to measure the flow's speed:
 `tools/bench_flow.py examples/long_line` runs it without a browser and reports the real-time factor and where each
 frame's time goes (the simulation alone: about 3x real time with 170 parcels on w1; the app plays it at 1x).
+`tools/bench_plc.py` is the test bed for a PLC beside it: it fills the long line, then plays it in the real app with
+the IO bridge and a PLC process and reports the PLC's scan timing and the round trip from a sensor edge to the PLC's
+command coming back (8 ms, two 4 ms scans, at 1x and 2x on w1; MuJoCo's own contacts limit it to about 2.8x).
+The traction and the bridge's per-scan formatting run in C (`studio/workers/flowkern.c`, compiled with the system's C
+compiler on first use into `~/.cache/robot_studio/kernels` and loaded with ctypes); without a compiler, or with
+`STUDIO_NO_CKERNEL=1`, the same numpy code runs (slower, the same results).
 
 Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
 of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an
@@ -245,6 +251,11 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
 
 The panel's API takes requests only from the studio's own page: a token per session, and checks of the Host and
 Origin headers, so another website open in your browser cannot drive the studio.
+Behind a reverse proxy or a tunnel (Cloudflare) that keeps its public host name, add the name to `[server]
+allowed_hosts` in studio.toml (or `studio serve --allow-host NAME`): requests by that name must sign in at `/login`
+with the access key (`STUDIO_ACCESS_KEY`, `[server] access_key`, or one made at each start and printed), which sets a
+cookie. The studio runs commands on its machine (external controllers), so also put the proxy's own access control in
+front of a public URL (Cloudflare Access).
 
 They all talk over fastmq shared memory (`studio/robot_link.py`: per robot `state`, `command`, `task`, `status`; the
 bridge's `inputs` and `outputs`; JSON messages). The fastmq Python binding goes into the studio's venv and the
