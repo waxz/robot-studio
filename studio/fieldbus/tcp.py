@@ -57,6 +57,7 @@ MAX_PAYLOAD = 65536
 IO, LAYOUT_CHECK, TEXT, LAYOUT_JSON, HOLD = 1, 7, 9, 12, 13
 RECV_TIMEOUT = 1.0
 MAX_CLIENTS = 32  # per port; a new one past it closes the one silent longest
+WATCHDOG = 0.5  # s: a channel's default (both wall clock and simulated time; a paused simulation never trips it)
 MAX_PENDING = 64  # request answers queued for a client that does not read
 
 
@@ -622,6 +623,7 @@ class ChannelSpec:
     host: str = "127.0.0.1"
     node: int = 1
     endian: str = "LE"
+    watchdog: float = WATCHDOG  # s: no outputs for this long (or the writer gone): its outputs to the safe state; 0 off
 
     def describe(self) -> dict:
         return {"name": self.name, "inputs": self.inputs.describe() if self.inputs else None,
@@ -696,6 +698,9 @@ def channels(config) -> list[ChannelSpec]:
     for name, c in (doc.get("channels") or {}).items():
         c = c or {}
         e = str(c.get("endian", endian))
+        wd = float(c.get("watchdog", doc.get("watchdog", WATCHDOG)))
+        if wd < 0:
+            raise ValueError(f"channel {name}: watchdog {wd} (seconds, 0: off)")
         if e not in ("LE", "BE"):
             raise ValueError(f"channel {name}: endian {e!r} (LE or BE)")
         if "port" not in c:
@@ -706,7 +711,7 @@ def channels(config) -> list[ChannelSpec]:
         ports[port] = name
         ins, src = _side(c.get("inputs"), e, f"{name}/inputs")
         outs, dst = _side(c.get("outputs"), e, f"{name}/outputs")
-        out.append(ChannelSpec(str(name), port, ins, outs, src, dst, str(c.get("host", host)), int(c.get("node", 1)), e))
+        out.append(ChannelSpec(str(name), port, ins, outs, src, dst, str(c.get("host", host)), int(c.get("node", 1)), e, wd))
     if not out:
         raise ValueError("no channels")
     return out

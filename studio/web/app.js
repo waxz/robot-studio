@@ -1573,7 +1573,7 @@ function fbAddChannel(changed = true) {
   const used = new Set(FBUS.model.channels.map((c) => c.name)), ports = FBUS.model.channels.map((c) => c.port);
   let n = FBUS.model.channels.length + 1, name = n === 1 ? "plc" : `plc_${n}`;
   while (used.has(name)) name = `plc_${++n}`;
-  FBUS.model.channels.push({ name, port: ports.length ? Math.max(...ports) + 1 : 5001, node: FBUS.model.channels.length + 1, program: "", inputs: [], outputs: [] });
+  FBUS.model.channels.push({ name, port: ports.length ? Math.max(...ports) + 1 : 5001, node: FBUS.model.channels.length + 1, watchdog: 0.5, program: "", inputs: [], outputs: [] });
   FBUS.ch = FBUS.model.channels.length - 1;
   if (changed) fbChanged();
 }
@@ -1632,6 +1632,8 @@ function renderFieldbusChannels() {
       h("label", {}, "name"), h("input", { class: "text", type: "text", value: ch.name, spellcheck: "false", onchange: (e) => { const v = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_"); if (v && !FBUS.model.channels.some((c) => c !== ch && c.name === v)) ch.name = v; fbChanged(); } }),
       h("label", { title: "the gateway listens on it; the client connects to it" }, "TCP port"), num("port", 1, 65535),
       h("label", { title: "the client's node id in its frames" }, "node"), num("node", 0, 255),
+      h("label", { title: "seconds without an output image (or the client gone) before the channel's outputs go to the safe state: conveyors and sources stopped, pushers home; 0: off" }, "watchdog s"),
+      h("input", { class: "text", type: "number", min: 0, max: 60, step: 0.1, value: ch.watchdog ?? 0.5, onchange: (e) => { ch.watchdog = Math.max(0, Math.min(60, parseFloat(e.target.value) || 0)); fbChanged(); } }),
       h("label", { title: "a PLC program (step(plc)) the studio runs on this channel with plc_mock; empty: a PLC or device of your own connects" }, "program"),
       h("span", { class: "xyz fb-prog" }, h("input", { class: "text", type: "text", value: ch.program || "", placeholder: "plc.py, or empty: your own PLC connects", spellcheck: "false", onchange: (e) => { ch.program = e.target.value.trim(); fbChanged(); } }),
         h("button", { class: "btn small danger", title: "remove this channel", onclick: () => { if (!confirm(`Remove the channel ${ch.name}?`)) return; FBUS.model.channels.splice(FBUS.ch, 1); FBUS.ch = Math.max(0, FBUS.ch - 1); fbChanged(); } }, "Remove"))));

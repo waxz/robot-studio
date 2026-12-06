@@ -17,6 +17,12 @@ line has them (the outputs that hold it as it is, from its feedback at the first
 the whole output image goes to the simulator (topic <ns>_fieldbus_outputs), applied at its next scan. LAYOUT_CHECK is
 answered with the channel's layouts (1: both match), LAYOUT_JSON with their description, HOLD with the channel's
 output image as the line is now.
+
+The watchdog (a channel's `watchdog:`, 0.5 s by default, 0 off): once a client has written a channel's outputs, they go
+to the safe state (devices.safe: conveyors, sorters and sources stopped, pushers home, no pulses; speeds, levels and
+angles kept) when that client disconnects, or when no output image came for `watchdog` seconds of both the wall clock
+and the simulation's time (a paused simulation never trips it). It is armed again by the next output image; a client
+that connects again asks HOLD and gets the stopped line.
 """
 
 from __future__ import annotations
@@ -115,6 +121,19 @@ class Router:
             self.out[j] = vals[i]
         return self.sim_out.pack_flat(self.out)
 
+    def safe(self, c: int) -> bytes | None:
+        """Channel c's outputs to the safe state (devices.safe): the simulation's whole output image (None: not yet)."""
+        from studio.fieldbus.devices import KINDS, safe
+
+        if self.out is None or not self._outs[c]:
+            return None
+        now = self.sim_out.unpack(self.sim_out.pack_flat(self.out))
+        vals = self.sim_out.flat(self.sim_out.pack(
+            {d: safe(KINDS[k], now.get(d, {})) if k in KINDS else now.get(d, {}) for d, k, _ in self.sim_out.devices}))
+        for _i, j in self._outs[c]:
+            self.out[j] = vals[j]
+        return self.sim_out.pack_flat(self.out)
+
     def hold(self, c: int) -> bytes:
         """Channel c's output image as the line is now (empty: not known yet)."""
         lay = self.layouts[c]
@@ -144,7 +163,10 @@ class Gateway:
         self.verbose = verbose
         self.router = Router(specs, speeds)
         self._lock = threading.Lock()
-        self.stats = {"images_in": 0, "images_out": 0, "rejected": 0}
+        self.stats = {"images_in": 0, "images_out": 0, "rejected": 0, "watchdog": 0}
+        n = len(specs)
+        self._armed, self._writer = [False] * n, [None] * n  # a client wrote the channel's outputs; which one
+        self._io_at: list[tuple[float, int | None]] = [(0.0, None)] * n  # its last image: wall clock, simulated ns
         self._sim_r = rl.Reader(rl.topic("fieldbus", "inputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY, raw=True)
         self._sim_w = rl.Writer(rl.topic("fieldbus", "outputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
         self.servers: list[tcp.TcpServer] = []
@@ -152,7 +174,7 @@ class Gateway:
             for c, s in enumerate(specs):
                 srv = tcp.TcpServer(s.host, s.port, on_frame=lambda f, c=c: self._from_client(c, f),
                                     on_connect=lambda conn, c=c: self._conn(c, conn),
-                                    on_disconnect=lambda conn, c=c: self._say(f"{specs[c].name}: client {conn} disconnected"))
+                                    on_disconnect=lambda conn, c=c: self._gone(c, conn))
                 srv.endian = s.endian
                 self.servers.append(srv)
         except OSError:
@@ -173,6 +195,41 @@ class Gateway:
         p = self.servers[c].peer(conn)
         self._say(f"{self.router.specs[c].name}: client {conn} connected from {p.address if p else '?'}")
 
+    def _gone(self, c: int, conn: int) -> None:
+        self._say(f"{self.router.specs[c].name}: client {conn} disconnected")
+        if self._armed[c] and self._writer[c] == conn:
+            self._trip(c, f"its client {conn} disconnected")
+
+    # ---- the watchdog ----------------------------------------------------------------------------------------------
+    def _watch(self) -> None:
+        now, t = time.monotonic(), self.router._t
+        for c, spec in enumerate(self.router.specs):
+            if not self._armed[c] or spec.watchdog <= 0:
+                continue
+            at, t_at = self._io_at[c]
+            if t is not None and t_at is not None and t < t_at:  # the simulation started over
+                self._io_at[c] = (now, t)
+                continue
+            wall = now - at
+            sim = wall if t is None or t_at is None else (t - t_at) * 1e-9
+            if wall > spec.watchdog and sim > spec.watchdog:
+                self._trip(c, f"no output image for {wall:.2f} s ({sim:.2f} s simulated)")
+
+    def _trip(self, c: int, why: str) -> None:
+        spec = self.router.specs[c]
+        with self._lock:
+            if not self._armed[c]:
+                return
+            self._armed[c] = False
+            img = self.router.safe(c)
+            if img is not None:
+                self._sim_w.send_json(img)
+        self.stats["watchdog"] += 1
+        msg = f"watchdog: {why}: the channel's outputs to the safe state (stopped, pushers home, sources off)"
+        self._say(f"WARNING {spec.name}: {msg}")
+        if self.servers[c].clients:
+            self.servers[c].send(msg.encode(), tcp.TEXT, 0)
+
     # ---- TCP -> simulator ------------------------------------------------------------------------------------------
     def _from_client(self, c: int, f: tcp.Frame) -> None:
         srv, spec = self.servers[c], self.router.specs[c]
@@ -180,6 +237,10 @@ class Gateway:
             with self._lock:
                 img = self.router.outputs(c, f.payload)
                 lay, ready = self.router.layouts[c], self.router.out is not None
+                if img is not None:  # sent under the lock: two clients' images reach the simulation in order
+                    self._sim_w.send_json(img)
+                    self._armed[c], self._writer[c] = True, f.conn
+                    self._io_at[c] = (time.monotonic(), self.router._t)
             if img is None:
                 self.stats["rejected"] += 1
                 if self.stats["rejected"] in (1, 10, 100) or self.stats["rejected"] % 1000 == 0:
@@ -188,7 +249,6 @@ class Gateway:
                     self._say(f"{spec.name}: client {f.conn} (node {f.node}): {msg}")
                     srv.send_to(f.conn, msg.encode(), tcp.TEXT, latest=False)
                 return
-            self._sim_w.send_json(img)
             self.stats["images_out"] += 1
         elif f.type == tcp.LAYOUT_CHECK:
             (fi, si, fo, so), _ = tcp.read_check(f.payload, spec.endian)
@@ -243,6 +303,7 @@ class Gateway:
                 if img is not None and srv.clients:
                     srv.send(img, tcp.IO, 0)
             self.stats["images_in"] += 1
+        self._watch()
         return len(msgs)
 
     def run(self) -> None:
@@ -258,7 +319,8 @@ class Gateway:
                 last = time.monotonic()
                 n = ", ".join(f"{s.name} {len(srv.clients)}" for s, srv in zip(self.router.specs, self.servers))
                 self._say(f"clients: {n}; images to them {self.stats['images_in']}, "
-                          f"from them {self.stats['images_out']}, rejected {self.stats['rejected']}")
+                          f"from them {self.stats['images_out']}, rejected {self.stats['rejected']}, "
+                          f"watchdog trips {self.stats['watchdog']}")
 
     def close(self) -> None:
         self._stop = True

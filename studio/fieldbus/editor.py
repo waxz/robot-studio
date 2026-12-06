@@ -64,6 +64,7 @@ def model_of_doc(doc: dict) -> dict:
     for name, c in (doc.get("channels") or {}).items():
         c = c or {}
         chans.append({"name": str(name), "port": int(c["port"]), "node": int(c.get("node", 1)), "program": "",
+                      "watchdog": float(c.get("watchdog", doc.get("watchdog", tcp.WATCHDOG))),
                       "inputs": _side_model(c.get("inputs")), "outputs": _side_model(c.get("outputs"))})
     return {"host": str(doc.get("host", "127.0.0.1")), "endian": str(doc.get("endian", "LE")), "channels": chans}
 
@@ -92,6 +93,7 @@ def _side_doc(side: list[dict]) -> dict:
 def doc_of_model(model: dict) -> dict:
     return {"host": model.get("host", "127.0.0.1"), "endian": model.get("endian", "LE"),
             "channels": {c["name"]: {"port": int(c["port"]), "node": int(c.get("node", 1)),
+                                     "watchdog": float(c.get("watchdog", tcp.WATCHDOG)),
                                      "inputs": _side_doc(c.get("inputs") or []),
                                      "outputs": _side_doc(c.get("outputs") or [])} for c in model.get("channels") or []}}
 
@@ -107,6 +109,8 @@ def text_of_model(model: dict) -> str:
     for name, c in doc["channels"].items():
         lines += [f"  {name}:" + (f"   # plc_mock runs {progs[name]}" if progs.get(name) else ""), f"    port: {c['port']}",
                   f"    node: {c['node']}"]
+        if c["watchdog"] != tcp.WATCHDOG:
+            lines.append(f"    watchdog: {c['watchdog']:g}   # s: no outputs this long: the safe state (0: off)")
         for side in ("inputs", "outputs"):
             if not c[side]:
                 lines.append(f"    {side}: {{}}")

@@ -275,7 +275,9 @@ this machine itself (a loopback peer, with no proxy's `X-Forwarded-For` / `Forwa
 sign-in: served on another address (`--host 0.0.0.0`) or behind a proxy, every other request signs in with the access
 key (a proxy must pass the browser's Host or a forwarding header; nginx's default sends neither, so add
 `proxy_set_header X-Forwarded-For $remote_addr`). The fieldbus gateway (127.0.0.1 unless `host:` says otherwise) has no
-sign-in of its own, like a real fieldbus: keep it off networks you do not trust.
+sign-in of its own, like a real fieldbus: keep it off networks you do not trust. Its watchdog puts a channel's outputs
+to a safe state (conveyors and sources stopped, pushers home) when its PLC disconnects or goes quiet for `watchdog:`
+seconds (0.5 by default; docs/fieldbus.md).
 Behind a reverse proxy or a tunnel (Cloudflare) that keeps its public host name, add the name to `[server]
 allowed_hosts` in studio.toml (or `studio serve --allow-host NAME`): requests by that name must sign in at `/login`
 with the access key (`STUDIO_ACCESS_KEY`, `[server] access_key`, or one made at each start and printed), which sets a

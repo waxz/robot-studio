@@ -290,6 +290,19 @@ def hold(kind: Kind, fb: dict, speed: float | None = None) -> dict:
     return out
 
 
+SAFE_OFF = ("run", "push", "on", "refill", "empty", "start")  # de-energized when the PLC is lost
+
+
+def safe(kind: Kind, cmd: dict) -> dict:
+    """The command block a device falls to when its PLC is lost (the watchdog): stopped and de-energized (a conveyor or
+    sorter stopped, a pusher home, a source off, no pulse), and otherwise where it is: its set speed, an elevator's
+    level and a sorter's wheel angles stay (nothing moves to a new place), a robot holds and keeps its grip."""
+    out = {k: (False if k in SAFE_OFF else v) for k, v in cmd.items()}
+    if kind.name == "Robot":
+        out["hold"] = True
+    return out
+
+
 def project_speeds(project) -> dict[str, float]:
     """Each conveyor's (diverter's, lift's, wheel sorter's) speed in the project: what hold() starts a stopped one at."""
     return {e.id: float(e.resolved().get("speed", 0.5)) for e in project.elements

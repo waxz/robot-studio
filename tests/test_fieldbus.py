@@ -719,3 +719,116 @@ def test_endian_is_le_or_be():
     with pytest.raises(ValueError, match="endian"):
         tcp.channels({"endian": "<script>", "channels": {"a": {"port": 5001}}})
 
+
+
+def test_the_safe_state_stops_and_de_energizes_only_the_channels_outputs():
+    """devices.safe: run, push, on and pulses off; set points, levels and angles kept (nothing moves somewhere new).
+    Router.safe: only the channel's own outputs change; another channel's and the held ones stay."""
+    from studio.fieldbus.devices import KINDS, project_speeds, safe
+    from studio.fieldbus.gateway import Router
+
+    assert safe(KINDS["Diverter"], {"run": True, "speed": 0.8, "push": True}) == {"run": False, "speed": 0.8, "push": False}
+    assert safe(KINDS["Elevator"], {"run": True, "speed": 0.5, "level": 2}) == {"run": False, "speed": 0.5, "level": 2}
+    assert safe(KINDS["Robot"], {"start": True, "hold": False, "grip": True})["hold"] is True
+    assert safe(KINDS["Robot"], {"start": True, "hold": False, "grip": True})["grip"] is True  # it keeps what it holds
+
+    _, project, ch, desc = _fieldbus_line()
+    specs = tcp.channels({"channels": {
+        "a": {"port": 1, "outputs": {"lift_1": ["BIT run", "WORD level"], "sorter_1": ["BIT run", "REAL steer[6]"]}},
+        "b": {"port": 2, "outputs": {"C": {"from": "chute_out", "fields": ["BIT empty"]}, "src": {"from": "source_1", "fields": ["BIT on"]}}}}})
+    assert specs[0].watchdog == tcp.WATCHDOG
+    r = Router(specs, project_speeds(project))
+    r.set_layout(desc)
+    assert r.safe(0) is None  # nothing from the simulation yet
+    r.inputs(ch.inputs.pack({"clock": {"t_ns": 1}}))
+    a, b = specs
+    r.outputs(0, a.outputs.pack({"lift_1": {"run": True, "level": 2}, "sorter_1": {"run": True, "steer": [10.0] * 6}}))
+    r.outputs(1, b.outputs.pack({"C": {"empty": True}, "src": {"on": True}}))
+    out = ch.outputs.unpack(r.safe(0))
+    assert not out["lift_1"]["run"] and out["lift_1"]["level"] == 2
+    assert not out["sorter_1"]["run"] and out["sorter_1"]["steer"] == [pytest.approx(10.0)] * 6
+    assert out["chute_out"]["empty"] and out["source_1"]["on"]  # channel b's: untouched
+    out = ch.outputs.unpack(r.safe(1))
+    assert not out["chute_out"]["empty"] and not out["source_1"]["on"]
+
+
+def test_the_watchdog_trips_when_the_plc_goes_quiet_or_away(monkeypatch):
+    """Armed by a client's output image; tripped when that client disconnects, or when no image came for `watchdog`
+    seconds of both the wall clock and the simulation's time (paused: never); then armed again by the next image."""
+    from studio import robot_link as rl
+    from studio.fieldbus.gateway import Gateway
+
+    monkeypatch.setenv("STUDIO_LINK_NS", f"fbwd{os.getpid()}")
+    _, _, ch, desc = _fieldbus_line()
+    specs = tcp.channels({"channels": {"a": {"port": 0, "watchdog": 0.2, "outputs": {"belt_2": ["BIT run", "REAL speed"]}}}})
+    g = Gateway(specs, verbose=False)
+    sim = rl.Reader(rl.topic("fieldbus", "outputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY, raw=True)
+    try:
+        g.router.set_layout(desc)
+        g.router.inputs(ch.inputs.pack({"clock": {"t_ns": 1_000_000_000}}))
+        out = specs[0].outputs
+
+        def last():
+            got = sim.drain()
+            return ch.outputs.unpack(got[-1])["belt_2"] if got else None
+
+        def plc_writes(cli, run=True):
+            cli.send(out.pack({"belt_2": {"run": run, "speed": 0.7}}), tcp.IO, 1)
+            deadline = time.time() + 5
+            while not g._armed[0] and time.time() < deadline:
+                time.sleep(0.01)
+            assert g._armed[0]
+            assert last()["run"] is run
+
+        cli = tcp.TcpClient("127.0.0.1", g.port)
+        assert cli.wait_connected(5)
+        plc_writes(cli)
+        # quiet, but the simulation paused (its time stands still): no trip
+        g._io_at[0] = (time.monotonic() - 5.0, g.router._t)
+        g._watch()
+        assert g._armed[0] and last() is None
+        # quiet while it runs: tripped
+        g.router.inputs(ch.inputs.pack({"clock": {"t_ns": 2_000_000_000}}))
+        g._watch()
+        assert not g._armed[0] and last() == {"run": False, "speed": pytest.approx(0.7)}
+        assert g.stats["watchdog"] == 1
+        # armed again; the client gone: tripped at once
+        plc_writes(cli)
+        cli.close()
+        deadline = time.time() + 5
+        while g._armed[0] and time.time() < deadline:
+            time.sleep(0.01)
+        assert not g._armed[0] and g.stats["watchdog"] == 2 and last()["run"] is False
+        assert ch.outputs.unpack(g.router.sim_out.pack_flat(g.router.out))["belt_2"]["run"] is False  # HOLD: stopped
+    finally:
+        sim.close()
+        g.close()
+
+
+def test_the_gateway_gone_puts_the_plcs_outputs_to_the_safe_state():
+    """The inner controller: the gateway's process ended after a PLC's outputs came: those devices stop."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fb_inner", ROOT / "studio" / "controllers" / "fieldbus.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class IO:
+        def __init__(self):
+            self.memory, self.sent, self.warned = {}, [], []
+
+        def command(self, d, **c):
+            self.sent.append((d, c))
+
+        def warn(self, msg):
+            self.warned.append(msg)
+
+        error = warn
+
+    io = IO()
+    io.memory.update(kinds=[("belt_2", "Conveyor"), ("diverter_1", "Diverter"), ("clock", "Clock")], plc=True,
+                     last={"belt_2": {"run": True, "speed": 0.6}, "diverter_1": {"run": True, "speed": 0.5, "push": True},
+                           "clock": {"ack_ns": 5}})
+    mod._safe(io)
+    assert ("belt_2", {"run": False}) in io.sent and ("diverter_1", {"push": False}) in io.sent
+    assert io.memory["last"]["belt_2"] == {"run": False, "speed": 0.6} and io.warned

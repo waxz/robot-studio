@@ -10,7 +10,9 @@ file. Over fastmq (studio/robot_link.py: topic("fieldbus", "inputs" | "outputs")
   from the gateway  an output image (raw), the PLC's; the newest one each scan; a command acts when it changes
 
 The PLC copies the inputs' clock (t_ns) into its outputs (ack_ns): the round trip, simulated time from the inputs to
-the answer applied, is logged every 10 s of simulated time. Nothing is built while no gateway is there.
+the answer applied, is logged every 10 s of simulated time. Nothing is built while no gateway is there. The gateway
+gone after a PLC's outputs came (its process ended): every device to the safe state (devices.safe), as the gateway's
+watchdog does for a channel whose PLC is lost.
 
 params: big_endian 1 (the channel's byte order; little-endian by default).
 """
@@ -50,6 +52,24 @@ def _channel(io, states):
             f"({chan.inputs.fingerprint:08X}), outputs {chan.outputs.size} B ({chan.outputs.fingerprint:08X})")
 
 
+def _safe(io):
+    """The gateway is gone: what the PLC last commanded, to the safe state."""
+    from studio.fieldbus.devices import KINDS, commands, safe
+
+    m = io.memory
+    last, kinds = m["last"], dict(m["kinds"])
+    new = {d: safe(KINDS[kinds[d]], b) if kinds.get(d) in KINDS else b for d, b in last.items()}
+    for d, b in new.items():
+        if d in kinds and kinds[d] in KINDS:
+            for c in commands(KINDS[kinds[d]], b, last[d]):
+                try:
+                    io.command(d, **c)
+                except (KeyError, ValueError) as e:
+                    io.error(f"fieldbus command {d} {c}: {e}")
+    m["last"], m["plc"] = new, False
+    io.warn("fieldbus: the gateway is gone: the PLC's outputs to the safe state (stopped, pushers home, sources off)")
+
+
 def step(io):
     import time
 
@@ -62,6 +82,8 @@ def step(io):
     if up != m["gateway"]:
         m["gateway"] = up
         (io.info if up else io.warn)("fieldbus gateway " + ("connected" if up else "not connected"))
+        if not up and m["last"]:
+            _safe(io)
     if not up:
         return
     ids = m.get("ids")

@@ -68,6 +68,15 @@ Cyclic I/O keeps only the newest: the gateway's writer for a slow client drops a
 comes, so a client that falls behind gets the latest state, never a queue. A client should do the same (use the
 newest input frame of a burst).
 
+**Watchdog** (the channel's `watchdog:` in seconds, 0.5 by default, 0 off): once your client has written the
+channel's outputs, they go to the **safe state** when it disconnects, or when no output image came for `watchdog`
+seconds of both the wall clock and the simulation's time (a paused simulation never trips it). The safe state, as a
+real device's substitute values: conveyors, sorters and sources stopped (`run`, `on` 0), pushers home (`push` 0), no
+pulses (`refill`, `empty` 0), a robot on `hold`; set speeds, an elevator's level, a sorter's wheel angles and a robot's
+grip stay, so nothing moves somewhere new. The gateway says so in a `TEXT` frame and its log. Your next output image
+arms it again; after a reconnect HOLD gives the stopped line, so your program starts it again on purpose. If the
+gateway itself ends, the simulator does the same for every device a PLC commanded. Send every cycle (4, below).
+
 **Reconnect**: after a reconnect do 2 and 3 again. **The simulation restarted** (`clock/t_ns` went back, when the
 channel has it): drop your memory and ask HOLD again. **Outputs no channel writes** stay where the line has them (the
 gateway holds them); an output belongs to one channel at most.
