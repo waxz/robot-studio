@@ -953,7 +953,9 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   that step on its leading edge, and MuJoCo 4's native CCD (one point against a wheel's cylinder) leaves some on
   the edge, caught by the end frames. Native CCD off gives merge_demo 3.11's counts but changes conveyor_line's
   sorter (5 to 1 parcels down its chute), and flush wheels change merge_demo's split on 3.11 too (44:22 in place
-  of 24:39): the entry needs its own look. Speed in the app, fieldbus_line full (150 s at 1x, gateway and PLC): a
+  of 24:39). Not the simulator's to fix: merge_demo's two side inductions are not gated against each other, so
+  parcels meet at the sorter's entry and any change in contact handling moves where they jam; the induction
+  control (the PLC's) should keep them apart. Speed in the app, fieldbus_line full (150 s at 1x, gateway and PLC): a
   step 1.5-1.8 ms, 37-45 % of the budget, peaks 55-60 % (3.11: 1.8-2.0, peaks 75-81 %).
 - Fewer contacts, evaluated (fieldbus_line full, MuJoCo 4.1): 989 contacts, 913 of them parcel on belt, box face
   on box face: 4 corners per pair (a box needs 3 to stand), already condim 1 (one constraint row each: the

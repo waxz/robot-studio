@@ -337,6 +337,8 @@ Robot models live in the workspace's robot library, `robots/`, and projects shar
 tools/setup.sh                    # all: cuda, studio, mujoco, isaac
 tools/setup.sh studio mujoco      # or only some parts
 tools/setup.sh --dry-run          # print the commands, change nothing
+tools/setup.sh driver             # what is wrong with the NVIDIA driver, if anything; --fix fixes it
+tools/setup.sh mujoco --mujoco 4 --mujoco-venv ~/.venv-mujoco4   # MuJoCo 4 (the default) in a venv of its own
 ~/.venv-studio/bin/studio doctor --smoke   # then check: starts each simulator once
 ```
 
@@ -348,7 +350,13 @@ tools/setup.sh --dry-run          # print the commands, change nothing
 | `isaac` | Isaac Sim 6.2 with urdf-usd-converter and PyTorch 2.11 (`--isaacsim`, `--isaac-torch`); asks you to accept the NVIDIA Omniverse EULA (`--accept-eula`). Needs an RTX GPU with 8 GB or more and Ubuntu 22.04 or newer; about 25 GB | `~/.venv-isaac-sim` |
 
 It is safe to re-run: existing venvs (`--mujoco-venv`, `--isaac-venv`, `--studio-venv`) are reused and nothing installed
-is upgraded. Keep venvs on a Linux filesystem (ext4), not NTFS. PyTorch and Isaac Sim bring their own CUDA runtime;
+is upgraded; a venv with another MuJoCo major version is left alone (`--upgrade-mujoco` changes it). Every run first
+checks the NVIDIA driver: the loaded kernel module, the module on disk for the running kernel and the user-space
+libraries must agree. The usual break is an unattended upgrade of the driver while it runs (`nvidia-smi`: "Driver/library
+version mismatch"): the fix is a reboot, and `driver --fix` also keeps unattended-upgrades off the driver
+(`/etc/apt/apt.conf.d/51robot-studio-nvidia`); a module not built for a new kernel (`dkms autoinstall`), one not
+loaded (Secure Boot, nouveau) and a missing driver are told apart too. With a broken driver the GPU parts stop rather
+than install CPU-only builds. fastmq (`--fastmq SRC`) goes into the studio and MuJoCo venvs. Keep venvs on a Linux filesystem (ext4), not NTFS. PyTorch and Isaac Sim bring their own CUDA runtime;
 the toolkit is only for building CUDA code. `tools/setup.sh --help` lists every option.
 
 By hand, the studio alone (no physics):

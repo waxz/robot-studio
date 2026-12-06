@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # Install what Robot Studio can use, each part in its own environment, and point studio.toml at it:
 #
+#   driver   check the NVIDIA driver and say what is wrong (with --fix: fix it); also run before the other parts
 #   cuda     the NVIDIA driver (only with --driver) and the CUDA toolkit (nvcc) from NVIDIA's apt repository
 #   studio   the studio's venv (~/.venv-studio): the app, Pinocchio, python-fcl, EAIK; no simulator
-#   mujoco   a MuJoCo venv (~/.venv-mujoco): mujoco, mujoco-warp, mesh loaders, PyTorch for the driver's CUDA
+#   mujoco   a MuJoCo venv (~/.venv-mujoco): mujoco (4 by default), mujoco-warp, mesh loaders, fastmq, PyTorch
+#            for the driver's CUDA
 #   isaac    an Isaac Sim venv (~/.venv-isaac-sim): Isaac Sim (with urdf-usd-converter), its PyTorch; needs an RTX
 #            GPU (8 GB or more) and glibc 2.35+ (Ubuntu 22.04 or newer)
 #
 # Usage: tools/setup.sh [PART ...] [options]        no PART = all of them, in the order above
 #   --mujoco-venv PATH     MuJoCo venv (default ~/.venv-mujoco); an existing one is reused, nothing is upgraded
+#   --mujoco VER           MuJoCo: 4 (default: >=4.1, about 30 % faster on conveyor lines than 3.11), 3 (3.x), or an
+#                          exact version (4.1.0). A venv with another major version is not changed: give a new
+#                          --mujoco-venv (other projects may share the old one), or --upgrade-mujoco to change it
+#   --upgrade-mujoco       allow changing the MuJoCo major version in an existing venv
+#   --fastmq SRC           where fastmq comes from (default git+https://github.com/waxz/fastmq; or a local clone's
+#                          path); installed into the studio and MuJoCo venvs when missing
 #   --isaac-venv PATH      Isaac venv (default ~/.venv-isaac-sim); the same
 #   --studio-venv PATH     studio venv (default ~/.venv-studio)
 #   --python VER           Python of new venvs (default 3.12; Isaac Sim 5 needs 3.11, 6 needs 3.12)
@@ -17,6 +25,7 @@
 #   --torch VER            PyTorch for MuJoCo (default: the newest for the driver's CUDA)
 #   --no-torch             MuJoCo without PyTorch
 #   --driver [PKG]         install the recommended NVIDIA driver (or PKG) if none works; then reboot and re-run
+#   --fix                  with the driver part: fix what it found (asks first; never reboots by itself)
 #   --accept-eula          accept the NVIDIA Omniverse EULA in studio.toml (otherwise you are asked)
 #   --no-config            do not change studio.toml
 #   --dry-run              print the commands, change nothing
@@ -30,13 +39,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STUDIO_VENV="$HOME/.venv-studio" MUJOCO_VENV="$HOME/.venv-mujoco" ISAAC_VENV="$HOME/.venv-isaac-sim"
 PY_VER=3.12 ISAACSIM_VER=6.2.0.0 ISAAC_TORCH=2.11.0 TORCH_VER=""
-WITH_TORCH=1 DRIVER=0 DRIVER_PKG="" EULA=ask CONFIG=1 DRY=0 YES=0
+WITH_TORCH=1 DRIVER=0 DRIVER_PKG="" EULA=ask CONFIG=1 DRY=0 YES=0 FIX=0
+MUJOCO_VER=4 UPGRADE_MUJOCO=0 FASTMQ_SRC="git+https://github.com/waxz/fastmq"
 PARTS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    cuda|studio|mujoco|isaac) PARTS+=("$1") ;;
+    driver|cuda|studio|mujoco|isaac) PARTS+=("$1") ;;
     all) PARTS+=(cuda studio mujoco isaac) ;;
+    --mujoco) MUJOCO_VER="$2"; shift ;;
+    --upgrade-mujoco) UPGRADE_MUJOCO=1 ;;
+    --fastmq) FASTMQ_SRC="$2"; shift ;;
+    --fix) FIX=1 ;;
     --mujoco-venv) MUJOCO_VENV="$2"; shift ;;
     --isaac-venv) ISAAC_VENV="$2"; shift ;;
     --studio-venv) STUDIO_VENV="$2"; shift ;;
@@ -45,12 +59,12 @@ while [ $# -gt 0 ]; do
     --isaac-torch) ISAAC_TORCH="$2"; shift ;;
     --torch) TORCH_VER="$2"; shift ;;
     --no-torch) WITH_TORCH=0 ;;
-    --driver) DRIVER=1; if [ $# -gt 1 ] && [[ "$2" != -* ]] && [[ ! " cuda studio mujoco isaac all " =~ " $2 " ]]; then DRIVER_PKG="$2"; shift; fi ;;
+    --driver) DRIVER=1; if [ $# -gt 1 ] && [[ "$2" != -* ]] && [[ ! " driver cuda studio mujoco isaac all " =~ " $2 " ]]; then DRIVER_PKG="$2"; shift; fi ;;
     --accept-eula) EULA=yes ;;
     --no-config) CONFIG=0 ;;
     --dry-run) DRY=1 ;;
     -y|--yes) YES=1 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -77,19 +91,125 @@ if ! command -v uv >/dev/null; then
 fi
 UV=(uv pip install)
 
-# ---- the GPU and the CUDA version its driver supports ---------------------------------------------------------------
+# ---- the GPU, the driver's state and the CUDA version it supports ---------------------------------------------------
 driver_ok() { command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; }
 NVIDIA=0
 lspci 2>/dev/null | grep -Ei 'vga|3d|display' | grep -qi nvidia && NVIDIA=1
+
+# What is wrong with the driver, from three versions that must agree: the kernel module loaded now, the module on disk
+# for the running kernel (what a reboot loads), and the user-space libraries (NVML: nvidia-smi; libcuda).
+# DIAG: ok | no-gpu | no-driver | upgraded (packages updated since boot: reboot) | no-module (no module built for this
+# kernel) | not-loaded | mismatch (other) | unknown
+nvidia_versions() {
+  LOADED="$(grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' /proc/driver/nvidia/version 2>/dev/null | head -1 || true)"
+  ONDISK="$(modinfo -F version nvidia 2>/dev/null || true)"
+  local lib; lib="$(ldconfig -p 2>/dev/null | awk '/libnvidia-ml\.so\.1 / {print $NF; exit}' || true)"
+  USERSPACE=""; [ -n "$lib" ] && USERSPACE="$(readlink -f "$lib" | sed -n 's/.*libnvidia-ml\.so\.//p')"
+  DRIVER_PKGS="$(dpkg-query -W -f='${Status} ${Package} ${Version}\n' 'nvidia-driver-*' 2>/dev/null | awk '/^install ok installed/ {print $4"="$5}' | tr '\n' ' ' || true)"
+}
+nvidia_diagnose() {
+  nvidia_versions
+  DIAG=unknown DIAG_WHY="" DIAG_FIX=""
+  if [ "$NVIDIA" = 0 ]; then DIAG=no-gpu; return; fi
+  if driver_ok; then DIAG=ok; return; fi
+  if [ -z "$DRIVER_PKGS" ] && [ -z "$LOADED" ]; then
+    DIAG=no-driver DIAG_WHY="no NVIDIA driver package is installed" DIAG_FIX="tools/setup.sh cuda --driver"; return
+  fi
+  if lsmod 2>/dev/null | grep -q '^nouveau '; then
+    DIAG=not-loaded DIAG_WHY="the open-source nouveau driver has the GPU" DIAG_FIX="blacklist nouveau, rebuild the initramfs, reboot"; return
+  fi
+  if [ -n "$LOADED" ] && [ -n "$USERSPACE" ] && [ "$LOADED" != "$USERSPACE" ]; then
+    if [ "$ONDISK" = "$USERSPACE" ]; then
+      local when; when="$(zgrep -h -B4 'nvidia-driver-[0-9]*.*'"${USERSPACE//./\\.}" /var/log/apt/history.log* 2>/dev/null | sed -n 's/^Start-Date: //p' | tail -1 || true)"
+      local by; by="$(zgrep -h -B4 'nvidia-driver-[0-9]*.*'"${USERSPACE//./\\.}" /var/log/apt/history.log* 2>/dev/null | sed -n 's/^Commandline: //p' | tail -1 || true)"
+      DIAG=upgraded
+      DIAG_WHY="the driver was upgraded to $USERSPACE${when:+ on $when}${by:+ (by ${by##*/})} while $LOADED is still loaded (booted $(uptime -s 2>/dev/null))"
+      DIAG_FIX="reboot (or reload the modules when no display uses the GPU); then keep unattended-upgrades off the driver"
+    else
+      DIAG=no-module DIAG_WHY="loaded $LOADED, libraries $USERSPACE, but the module on disk for $(uname -r) is ${ONDISK:-missing}"
+      DIAG_FIX="rebuild the module for this kernel (dkms autoinstall), then reboot"
+    fi
+    return
+  fi
+  if [ -z "$LOADED" ]; then
+    if [ -z "$ONDISK" ]; then
+      DIAG=no-module DIAG_WHY="no nvidia module for the running kernel $(uname -r) (a new kernel the driver was not built for?)"
+      DIAG_FIX="rebuild the module for this kernel (dkms autoinstall), then load it"
+    else
+      DIAG=not-loaded DIAG_WHY="the nvidia module $ONDISK is on disk but not loaded"
+      if mokutil --sb-state 2>/dev/null | grep -q enabled; then
+        DIAG_WHY="$DIAG_WHY; Secure Boot is on: an unsigned or unenrolled module is refused (enroll the MOK at boot)"
+      fi
+      DIAG_FIX="load it (modprobe nvidia); if refused, see the kernel log"
+    fi
+    return
+  fi
+  DIAG=mismatch DIAG_WHY="nvidia-smi fails: $(nvidia-smi 2>&1 | head -1 || true)"
+  DIAG_FIX="reboot; if it stays, reinstall the driver package"
+}
+nvidia_report() {
+  case "$DIAG" in
+    ok) info "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1); driver CUDA $DRIVER_CUDA" ;;
+    no-gpu) warn "no NVIDIA GPU: PyTorch will be CPU only; Isaac Sim needs an NVIDIA RTX GPU" ;;
+    *) warn "NVIDIA driver: $DIAG_WHY"
+       printf '   loaded module %s, module on disk %s, libraries %s, packages %s\n' "${LOADED:--}" "${ONDISK:--}" "${USERSPACE:--}" "${DRIVER_PKGS:--}"
+       printf '   fix: %s  (tools/setup.sh driver --fix)\n' "$DIAG_FIX" ;;
+  esac
+}
 DRIVER_CUDA=""
 driver_cuda() { driver_ok && nvidia-smi | sed -n 's/.*CUDA Version: *\([0-9]*\.[0-9]*\).*/\1/p' | head -1 || true; }
 DRIVER_CUDA="$(driver_cuda)"
-if driver_ok; then
-  info "GPU: $(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | head -1); driver CUDA $DRIVER_CUDA"
-elif [ "$NVIDIA" = 1 ]; then
-  warn "NVIDIA GPU without a working driver: PyTorch will be CPU only, Isaac Sim will not run (--driver installs one)"
-else
-  warn "no NVIDIA GPU: PyTorch will be CPU only; Isaac Sim needs an NVIDIA RTX GPU"
+nvidia_diagnose
+nvidia_report
+# a driver that is there but broken (not missing): the GPU parts would quietly install CPU-only builds
+if [[ " upgraded no-module not-loaded mismatch " == *" $DIAG "* ]] && ! want driver && [ "$DRY" = 0 ]; then
+  for part in cuda mujoco isaac; do
+    want "$part" && die "fix the driver first (tools/setup.sh driver --fix), or install only parts without the GPU (studio)"
+  done
+fi
+
+# ---- driver: diagnose; --fix fixes ------------------------------------------------------------------------------------
+UA_HOLD=/etc/apt/apt.conf.d/51robot-studio-nvidia
+hold_driver() {  # unattended-upgrades leaves the driver alone (an upgrade replaces the libraries under a running module)
+  [ -f "$UA_HOLD" ] && { info "unattended-upgrades already leaves the driver alone ($UA_HOLD)"; return; }
+  ask "keep unattended-upgrades off the NVIDIA driver (you upgrade it yourself, then reboot)?" || return 0
+  local conf=$'// robot_studio tools/setup.sh: a driver upgrade replaces the libraries under the running kernel module, and\n// nvidia-smi and CUDA fail until a reboot. Upgrade the driver by hand (apt upgrade), then reboot.\nUnattended-Upgrade::Package-Blacklist {\n    "nvidia-";\n    "libnvidia-";\n    "xserver-xorg-video-nvidia";\n};'
+  if [ "$DRY" = 1 ]; then run "sudo tee $UA_HOLD  # Unattended-Upgrade::Package-Blacklist: nvidia-, libnvidia-"
+  else echo "$conf" | sudo tee "$UA_HOLD" >/dev/null; info "wrote $UA_HOLD"; fi
+}
+reload_modules() {  # only when nothing uses them (a display on the GPU holds nvidia_drm)
+  local users; users="$(lsmod | awk '$1 == "nvidia_drm" || $1 == "nvidia_modeset" || $1 == "nvidia_uvm" {s += $3} END {print s + 0}')"
+  if [ "$users" -gt 0 ]; then
+    warn "the modules are in use ($users users: the display runs on the GPU), so they cannot be reloaded: reboot (sudo reboot)"
+    return 1
+  fi
+  ask "reload the nvidia kernel modules now?" || return 1
+  run sudo modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia && run sudo modprobe nvidia && run sudo modprobe nvidia_uvm
+}
+if want driver; then
+  info "[driver] $DIAG"
+  if [ "$FIX" = 1 ]; then
+    case "$DIAG" in
+      ok) info "nothing to fix"; hold_driver ;;
+      no-gpu) ;;
+      no-driver) warn "no driver to fix: install one with tools/setup.sh cuda --driver" ;;
+      upgraded) reload_modules || info "after the reboot the new driver $USERSPACE is loaded"; hold_driver ;;
+      no-module)
+        ask "rebuild the nvidia module for $(uname -r) (sudo dkms autoinstall)?" && run sudo dkms autoinstall
+        info "then: sudo modprobe nvidia, or reboot" ;;
+      not-loaded)
+        if lsmod | grep -q '^nouveau '; then
+          ask "blacklist nouveau and rebuild the initramfs?" && {
+            if [ "$DRY" = 1 ]; then run "sudo tee /etc/modprobe.d/blacklist-nouveau.conf"
+            else printf 'blacklist nouveau\noptions nouveau modeset=0\n' | sudo tee /etc/modprobe.d/blacklist-nouveau.conf >/dev/null; fi
+            run sudo update-initramfs -u; info "now reboot (sudo reboot)"; }
+        else
+          ask "load the nvidia module (sudo modprobe nvidia)?" && { run sudo modprobe nvidia || warn "refused: sudo dmesg | grep -i nvidia (Secure Boot: enroll the MOK)"; }
+        fi ;;
+      *) warn "no automatic fix for this: $DIAG_FIX" ;;
+    esac
+    [ "$DRY" = 1 ] || { nvidia_diagnose; info "now: $DIAG"; }
+  fi
 fi
 
 # PyTorch wheel index for the driver: the newest CUDA build the driver can run (minor-version compatibility).
@@ -173,6 +293,7 @@ if want studio; then
   info "[studio] $STUDIO_VENV"
   venv "$STUDIO_VENV"
   run "${UV[@]}" --python "$STUDIO_VENV/bin/python" -e "$ROOT[dev,visual]"
+  has "$STUDIO_VENV" fastmq || run "${UV[@]}" --python "$STUDIO_VENV/bin/python" "$FASTMQ_SRC"  # external controllers
   if [ "$DRY" = 1 ] || ! ls "$HOME"/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then
     run "$STUDIO_VENV/bin/python" -m playwright install chromium || warn "playwright's chromium (screenshots only) not installed"
   fi
@@ -193,9 +314,20 @@ if want mujoco; then
   info "[mujoco] $MUJOCO_VENV"
   venv "$MUJOCO_VENV"
   [ "$WITH_TORCH" = 0 ] || torch_into "$MUJOCO_VENV" "$TORCH_VER"
-  PKGS=("mujoco>=4.1" numpy trimesh pillow pycollada mjviser)  # the worker runs studio's URDF and mesh code
-  [ -n "$DRIVER_CUDA" ] && PKGS+=(mujoco-warp)  # GPU MuJoCo (Warp)
+  case "$MUJOCO_VER" in
+    4) MJ="mujoco>=4.1,<5" MJ_MAJOR=4 ;;
+    3) MJ="mujoco>=3.2,<4" MJ_MAJOR=3 ;;
+    [0-9]*.[0-9]*) MJ="mujoco==$MUJOCO_VER" MJ_MAJOR="${MUJOCO_VER%%.*}" ;;
+    *) die "--mujoco: 4, 3 or a version such as 4.1.0 (got $MUJOCO_VER)" ;;
+  esac
+  cur="$(installed "$MUJOCO_VENV" mujoco)"
+  if [ "$cur" != "-" ] && [ "${cur%%.*}" != "$MJ_MAJOR" ] && [ "$UPGRADE_MUJOCO" = 0 ]; then
+    die "$MUJOCO_VENV has mujoco $cur; MuJoCo $MJ_MAJOR goes in a venv of its own (--mujoco-venv ~/.venv-mujoco$MJ_MAJOR: other projects may use this one), or pass --upgrade-mujoco to change it"
+  fi
+  PKGS=("$MJ" numpy trimesh pillow pycollada mjviser)  # the worker runs studio's URDF and mesh code
+  [ -n "$DRIVER_CUDA" ] && PKGS+=("mujoco-warp>=$MJ_MAJOR,<$((MJ_MAJOR + 1))")  # GPU MuJoCo (Warp), the same major version
   run "${UV[@]}" --python "$MUJOCO_VENV/bin/python" "${PKGS[@]}"
+  has "$MUJOCO_VENV" fastmq || run "${UV[@]}" --python "$MUJOCO_VENV/bin/python" "$FASTMQ_SRC"  # robots' links, the line's I/O
 fi
 
 # ---- isaac ----------------------------------------------------------------------------------------------------------
@@ -226,6 +358,8 @@ if want isaac; then
     fi
   fi
 fi
+
+[ "${PARTS[*]}" = driver ] && exit 0
 
 # ---- studio.toml ----------------------------------------------------------------------------------------------------
 if [ "$CONFIG" = 1 ] && { want mujoco || want isaac; }; then
