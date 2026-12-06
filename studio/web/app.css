@@ -545,6 +545,7 @@ textarea.notes { width: 100%; font-size: 12px; resize: vertical; min-height: var
 .fb-cats { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
 .fb-dev-row .fb-locate { min-height: 22px; padding: 0 7px; margin-left: 4px; }
 .fb-genchan { font-weight: 600; font-size: 12px; }
+.fb-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
 pre.fb-code { max-height: 420px; overflow: auto; white-space: pre; font-size: 11px; }
 .fb-doc { margin: 2px 0 4px; }
 .fb-sig .fb-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

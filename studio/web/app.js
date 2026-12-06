@@ -1762,7 +1762,23 @@ function fbCodeView() {
   const c = FBUS.code;
   if (!c) return [h("div", { class: "hint" }, "…")];
   if (c.error) return [h("div", { class: "alert error" }, c.error)];
-  return [h("div", { class: "hint" }, `${c.filename} · ${c.text.split("\n").length} lines`), h("pre", { class: "fb-file fb-code mono" }, c.text)];
+  const copy = h("button", { class: "btn small", title: "copy the code to the clipboard", onclick: async () => {
+    const ok = await copyText(FBUS.code && FBUS.code.text || "");
+    copy.textContent = ok ? "✓ Copied" : "Copy failed";
+    copy.classList.toggle("on", ok);
+    clearTimeout(copy._t); copy._t = setTimeout(() => { copy.textContent = "⧉ Copy"; copy.classList.remove("on"); }, 1500);
+  } }, "⧉ Copy");
+  return [h("div", { class: "fb-code-head" }, h("span", { class: "hint" }, `${c.filename} · ${c.text.split("\n").length} lines`), copy),
+    h("pre", { class: "fb-file fb-code mono" }, c.text)];
+}
+async function copyText(text) {   // the clipboard API needs a secure page (localhost, https); else the old way
+  try { if (window.isSecureContext && navigator.clipboard) { await navigator.clipboard.writeText(text); return true; } } catch { /* the fallback */ }
+  const ta = h("textarea", { style: "position:fixed;left:-9999px;top:0;opacity:0", readonly: "" });
+  ta.value = text; document.body.append(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
 }
 function renderFieldbusOut() {
   const box = $("#fb-out");
