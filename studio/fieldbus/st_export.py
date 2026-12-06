@@ -12,7 +12,9 @@ In NAMESPACE Fieldbus.<channel> (or --namespace):
   ConveyorOut; without one the device's name, Eye2In: its fields, arrays as ARRAY[0..n-1] OF ..., each with its byte
   and bit as a comment), and the images Inputs (simulation -> PLC) and Outputs (PLC -> simulation): a member per
   device. Devices of one type with the same fields share its STRUCT, each one's byte and bit then on its line in the
-  image; another set of fields of that type is numbered (PhotoEyeIn2). A direction without fields has no STRUCT (and no function).
+  image. A type with several sets of fields names each by what differs: its extra fields (PhotoEyeCountIn beside
+  PhotoEyeIn), its array sizes (LaserBanner16In, LaserBanner24In; WheelSorter6Out); a number only when that is not
+  enough. A direction without fields has no STRUCT (and no function).
   DeserializeFromBytes(startOffset, source, value: Inputs): the inputs from an IO frame's payload;
   SerializeToBytes(startOffset, value: Outputs, dest): the outputs into an IO frame's payload;
   DeserializeFromBytes(startOffset, source, value: Outputs): the outputs from the gateway's HOLD answer (what the
@@ -87,24 +89,54 @@ def pascal(text: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in st_name(text).split("_")) or "X"
 
 
+def _signal(n: str) -> str:
+    """A member's signal name (onx is the signal on: a keyword renamed)."""
+    return n[:-1] if n.endswith("x") and n[:-1].upper() in _RESERVED else n
+
+
+def _variant_names(base: str, sigs: list[tuple]) -> list[str]:
+    """The names of one device type's sets of members: the type's own name when it has one set; else each set named by
+    what sets it apart: its fields the others do not all have (PhotoEyeCount: blocked and count, beside blocked
+    alone), then its array sizes where they differ (LaserBanner16, LaserBanner24; WheelSorter6)."""
+    if len(sigs) == 1:
+        return [base]
+    common = set.intersection(*({n for n, _t, _c in s} for s in sigs))
+    sizes: dict[str, set] = {}
+    for s in sigs:
+        for n, _t, c in s:
+            if c is not None:
+                sizes.setdefault(n, set()).add(c)
+    varying = {n for n, cs in sizes.items() if len(cs) > 1}
+    out = []
+    for s in sigs:
+        extra = "".join(pascal(_signal(n)) for n, _t, _c in s if n not in common)
+        dims = "x".join(str(c) for n, _t, c in s if n in varying)
+        out.append(base + extra + dims)
+    return out
+
+
 def _share_types(devices: list, kinds: list[str], suffix: str) -> tuple[list, set]:
     """Each device's STRUCT type: <Type>In / <Type>Out, Type the config's type of the device (PhotoEye, Conveyor ...),
     else its own name in PascalCase (eye_2: Eye2In). Devices of one type with the same members (names, types, array
-    sizes) share it; another set of members of that type is numbered (PhotoEyeIn2). From the config alone: a file saved
-    from the studio and one made on the command line are the same. Returns the devices with their types, and the
-    types that several devices share."""
+    sizes) share it; a type with several sets of members names each by what differs (_variant_names: PhotoEyeCountIn,
+    LaserBanner24In), numbered only when that is not enough. From the config alone: a file saved from the studio and
+    one made on the command line are the same. Returns the devices with their types, and the types several devices
+    share."""
     groups: dict[tuple, list[int]] = {}
     for i, ((_m, _s, members), kind) in enumerate(zip(devices, kinds)):
         base = pascal(kind) if kind else pascal(devices[i][0])
         groups.setdefault((base, tuple((n, t, c) for n, t, c, _w in members)), []).append(i)
+    by_base: dict[str, list[tuple]] = {}
+    for base, sig in groups:
+        by_base.setdefault(base, []).append(sig)
+    names = {(base, sig): name for base, sigs in by_base.items() for sig, name in zip(sigs, _variant_names(base, sigs))}
     used = {m.upper() for m, _s, _f in devices} | {"INPUTS", "OUTPUTS", "FIELDBUSCONTRACT"}
-    out, shared, seen = list(devices), set(), {}
-    for (base, _sig), idx in groups.items():
-        k = seen[base] = seen.get(base, 0) + 1
-        name = f"{base}{suffix}" + ("" if k == 1 else str(k))
-        while name.upper() in used:
+    out, shared = list(devices), set()
+    for key, idx in groups.items():
+        name, k = f"{names[key]}{suffix}", 1
+        while name.upper() in used:  # two sets that differ only in a field's data type, or a name taken
             k += 1
-            name = f"{base}{suffix}{k}"
+            name = f"{names[key]}{suffix}{k}"
         used.add(name.upper())
         if len(idx) > 1:
             shared.add(name)

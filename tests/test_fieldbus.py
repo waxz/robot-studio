@@ -570,7 +570,22 @@ def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
         "e1": {"type": "PhotoEye", "fields": ["BIT blocked"]}, "e2": {"type": "PhotoEye", "fields": ["BIT blocked"]},
         "e3": {"type": "PhotoEye", "fields": ["BIT blocked", "DWORD count"]}, "chute_out": ["BIT full"]}}}})[0]
     t2 = st.generate(two)
-    assert "e1 : PhotoEyeIn;" in t2 and "e2 : PhotoEyeIn;" in t2 and "e3 : PhotoEyeIn2;" in t2 and "chute_out : ChuteOutIn;" in t2
+    assert "e1 : PhotoEyeIn;" in t2 and "e2 : PhotoEyeIn;" in t2 and "e3 : PhotoEyeCountIn;" in t2 and "chute_out : ChuteOutIn;" in t2
+    # one device type, several sets of fields (banners of 16 and 24 beams, sorters of 6 and 4 rows): each named by what
+    # differs, its extra fields and its array sizes; a number only when that is not enough (a field's data type)
+    var = tcp.channels({"channels": {"a": {"port": 1, "inputs": {
+        "scan_a": {"type": "LaserBanner", "fields": ["BIT blocked", "BIT beam[16]"]},
+        "scan_b": {"type": "LaserBanner", "fields": ["BIT blocked", "BIT beam[24]"]},
+        "scan_c": {"type": "LaserBanner", "fields": ["BIT blocked", "BIT beam[24]"]},
+        "w1": {"type": "Odd", "fields": ["WORD v"]}, "w2": {"type": "Odd", "fields": ["DWORD v"]}},
+        "outputs": {"s1": {"type": "WheelSorter", "fields": ["BIT run", "REAL steer[6]"]},
+                    "s2": {"type": "WheelSorter", "fields": ["BIT run", "REAL steer[4]"]},
+                    "s3": {"type": "WheelSorter", "fields": ["REAL steer[4]"]}}}}})[0]
+    tv = st.generate(var)
+    assert re.search(r"LaserBanner24In : STRUCT\s+// scan_b, scan_c", tv) and "scan_a : LaserBanner16In;" in tv
+    assert "s1 : WheelSorterRun6Out;" in tv and "s2 : WheelSorterRun4Out;" in tv and "s3 : WheelSorter4Out;" in tv
+    assert "w1 : OddIn;" in tv and "w2 : OddIn2;" in tv
+    assert re.search(r"SourceOut : STRUCT", plc) and "SourceOut2" not in plc  # one set: the plain name
     assert st.pascal("eye_2") == "Eye2" and st.pascal("PhotoEye") == "PhotoEye"
     with pytest.raises(ValueError, match="a type is a name"):
         tcp.channels({"channels": {"a": {"port": 1, "inputs": {"e": {"type": "Photo Eye", "fields": ["BIT b"]}}}}})

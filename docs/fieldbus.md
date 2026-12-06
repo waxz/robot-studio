@@ -163,7 +163,7 @@ It is in `NAMESPACE Fieldbus.<channel>` (`--namespace` for another) and needs `S
 
 | | what | use |
 |---|---|---|
-| `TYPE <Type>In`, `<Type>Out` | a STRUCT per device type and direction (`PhotoEyeIn`, `ConveyorOut`: the config's `type:`; without one the device's name, `Eye2In`), each member's byte and bit as a comment; devices of one type with the same fields share it, their bytes and bits then on their lines in the image; another set of fields of that type is numbered (`PhotoEyeIn2`) | members of the images |
+| `TYPE <Type>In`, `<Type>Out` | a STRUCT per device type and direction (`PhotoEyeIn`, `ConveyorOut`: the config's `type:`; without one the device's name, `Eye2In`), each member's byte and bit as a comment; devices of one type with the same fields share it, their bytes and bits then on their lines in the image; a type with several sets of fields names each by what differs, its extra fields (`PhotoEyeCountIn` beside `PhotoEyeIn`) and its array sizes (`LaserBanner16In`, `LaserBanner24In`; `WheelSorter6Out`), numbered only when that is not enough | members of the images |
 | `TYPE Inputs`, `Outputs` | the images: a member per device | `inputs.CHUTE.parcels`, `outputs.CHUTE.empty` |
 | `DeserializeFromBytes(startOffset, source, value : Inputs)` | the inputs from an IO frame's payload | every input frame |
 | `SerializeToBytes(startOffset, value : Outputs, dest)` | the outputs into an IO frame's payload | every cycle |
