@@ -253,3 +253,39 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
     assert "layout check: ok" in outs[0], outs[0]
     assert "belt_in stops" in outs[0], outs[0]
     assert "layout check ok" in outs[1], outs[1]
+
+
+def test_the_fieldbus_example_runs_its_plc_program_on_images():
+    """examples/fieldbus_line: the three controllers, a channel with the lift's eye, and plc.py running on images
+    (a parcel at the lift's deck end lifts it; full chute_out stops the source and is emptied 5 s later)."""
+    from studio.fieldbus.plc_mock import Plc, load_program
+    from studio.project import load_project
+
+    path = ROOT / "examples" / "fieldbus_line" / "project.yaml"
+    project = load_project(path)
+    assert [c.use for c in project.controllers] == ["studio:fieldbus.py", "studio:fieldbus_gateway", "studio:plc_mock"]
+    ch = channel_of_project(project)
+    assert "eye_lift/blocked" in {f.path for f in ch.inputs.fields}
+    speeds = {e.id: float(e.resolved().get("speed", 0.5)) for e in project.elements if hasattr(e, "resolved")}
+    plc = Plc(ch, speeds)
+    mod = load_program(path.parent / "plc.py")
+
+    def cycle(t, **fb):
+        img = ch.inputs.unpack(ch.inputs.pack({**{k: dict(v) for k, v in fb.items()},
+                                                "clock": {"t_ns": int(t * 1e9)}}))
+        plc.inputs, plc.t = img, t
+        if plc.outputs is None:
+            plc.outputs = plc.hold()
+            mod.reset(plc)
+        mod.step(plc)
+        return ch.outputs.unpack(ch.outputs.pack(plc.outputs))
+
+    out = cycle(0.0, lift_1={"level": 0.0}, chute_out={})
+    assert out["lift_1"]["level"] == 0 and out["belt_2"]["run"] and out["source_1"]["on"]
+    assert out["sorter_1"]["wheel_speed"] == pytest.approx(0.6)  # the project's speed, not the starting feedback
+    out = cycle(0.1, lift_1={"level": 0.0, "on_deck": 1}, eye_lift={"blocked": True})
+    assert out["lift_1"]["level"] == 1 and not out["lift_1"]["run"] and not out["belt_2"]["run"]
+    out = cycle(1.0, chute_out={"full": True, "count": 8})
+    assert not out["source_1"]["on"] and not out["chute_out"]["empty"]
+    out = cycle(6.1, chute_out={"full": True, "count": 8})
+    assert out["chute_out"]["empty"]

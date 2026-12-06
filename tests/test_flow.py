@@ -539,6 +539,8 @@ def test_external_controllers_run_as_processes(tmp_path, monkeypatch):
     assert command_of("plc.py", "", proj_file)[:4] == [py, "-m", "studio.external_controller", str(tmp_path / "plc.py")]
     assert command_of("tool.py", "-v", proj_file) == [py, str(tmp_path / "tool.py"), "-v"]
     assert command_of("./drv --fast", "-x", proj_file) == ["./drv", "--fast", "-x"]
+    assert command_of("studio:fieldbus_gateway", "--port 5001", proj_file) == [py, "-m", "studio.fieldbus.gateway", str(proj_file), "--port", "5001"]
+    assert command_of("studio:plc_mock", "", proj_file) == [py, "-m", "studio.fieldbus.plc_mock", str(proj_file)]
 
     def project(entries):
         return Project.model_validate({"name": "x", "controllers": entries})

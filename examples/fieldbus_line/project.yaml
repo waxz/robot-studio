@@ -1,0 +1,56 @@
+# The conveyor line run by a PLC over TCP (the fieldbus, studio/fieldbus): the same line as conveyor_line, its logic
+# moved out of the simulator into plc.py, a PLC program that sees only the raw I/O images.
+#   studio:fieldbus.py        inner controller: every scan (4 ms) the line's feedback as a raw image over fastmq,
+#                             the PLC's output image applied as commands
+#   studio:fieldbus_gateway   external process: fastmq <-> TCP server on port 5001 (any PLC or tool can connect)
+#   studio:plc_mock           external process: a PLC as a TCP client running plc.py on each input image
+# The PLC computes the channel from this file and checks it against the simulation's (LAYOUT_CHECK). The signal
+# table (offsets, PLC types) for a real PLC:
+#   ~/.venv-studio/bin/python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout
+# Run it (Controllers shows the three; the PLC's log is its process log; a PLC of your own connects to port 5001):
+#   ~/.venv-studio/bin/studio serve examples --project fieldbus_line        then Play
+schema_version: 1
+name: Fieldbus line (a PLC over TCP)
+simulator: mujoco
+controllers:
+  - {use: "studio:fieldbus.py"}
+  - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}
+  - {use: "studio:plc_mock", type: external, args: "--port 5001 --program plc.py"}
+elements:
+  - {id: ground, type: ground}
+  - {id: source_1, type: generator, kind: source, pose: {pos: [0.1, 0, 0]},
+     params: {length: 0.8, width: 0.5, interval: 4.0, jitter: 0.5, max_length: 0.45, max_width: 0.4, max_height: 0.3, pool: 24}}
+  - {id: belt_in, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 3.9, speed: 0.6}}
+  - {id: eye_1, type: generator, kind: ir_sensor, pose: {pos: [3.5, 0, 0]}}
+  - {id: scan_1, type: generator, kind: laser_banner, pose: {pos: [3.95, 0, 0]},
+     params: {mount: top, span: 0.6, beams: 25, beam_bottom: 0.6, beam_top: 1.35}}
+  - {id: curve_1, type: generator, kind: curved_belt, pose: {pos: [4, 1, 0]},
+     params: {radius: 1.0, start_deg: -90, end_deg: 0, speed: 0.6}}
+  - {id: roller_1, type: generator, kind: roller, pose: {pos: [5, 1, 0], rpy_deg: [0, 0, 90]}, params: {length: 3.0, speed: 0.6}}
+  - {id: eye_2, type: generator, kind: ir_sensor, pose: {pos: [5, 3.2, 0], rpy_deg: [0, 0, 90]}}
+  # at the diverter: the controller pushes when this eye sees the parcel eye_2 chose (they may queue in between)
+  - {id: eye_div, type: generator, kind: ir_sensor, pose: {pos: [5, 4.3, 0], rpy_deg: [0, 0, 90]}}
+  - {id: diverter_1, type: generator, kind: diverter, pose: {pos: [5, 4, 0], rpy_deg: [0, 0, 90]},
+     params: {length: 1.0, speed: 0.6, push_speed: 0.7}}
+  # the slide starts at the diverter's open side (x 4.67) and runs down into the bin (yaw 180: towards -x)
+  - {id: chute_reject, type: generator, kind: chute, pose: {pos: [4.07, 4.5, 0], rpy_deg: [0, 0, 180]},
+     params: {length: 0.9, width: 0.95, wall: 0.4, mode: delete, slide: 0.6, entry_height: 0.75}}
+  - {id: belt_2, type: generator, kind: belt, pose: {pos: [5, 5, 0], rpy_deg: [0, 0, 90]}, params: {length: 2.0, speed: 0.6}}
+  - {id: banner_1, type: generator, kind: laser_banner, pose: {pos: [5, 6, 0], rpy_deg: [0, 0, 90]}}
+  # at the end of the elevator's deck (its bottom level): the PLC lifts when this eye sees the parcel there
+  - {id: eye_lift, type: generator, kind: ir_sensor, pose: {pos: [5, 7.8, 0], rpy_deg: [0, 0, 90]}, params: {span: 1.1}}
+  - {id: lift_1, type: generator, kind: elevator, pose: {pos: [5, 7, 0], rpy_deg: [0, 0, 90]}, color: [0.03, 0.57, 0.70],
+     params: {length: 1.4, width: 0.8, speed: 0.6, lift_speed: 0.5}}
+  - {id: belt_up, type: generator, kind: belt, pose: {pos: [5, 8.4, 0], rpy_deg: [0, 0, 90]},
+     params: {length: 2.5, height: 1.75, speed: 0.6}}
+  - {id: curve_2, type: generator, kind: curved_roller, pose: {pos: [6, 10.9, 0]},
+     params: {radius: 1.0, start_deg: 180, end_deg: 90, height: 1.75, speed: 0.6}}
+  - {id: eye_3, type: generator, kind: ir_sensor, pose: {pos: [5.97, 11.9, 0]}, params: {beam_height: 1.85}}
+  - {id: sorter_1, type: generator, kind: wheel_sorter, pose: {pos: [6, 11.9, 0]},
+     params: {length: 1.0, height: 1.75, speed: 0.6, open_side: right}}
+  # below the sorter's open right side: a slide from the upper level down into a raised bin (yaw -90: towards -y)
+  - {id: chute_side, type: generator, kind: chute, pose: {pos: [6.5, 10.57, 0], rpy_deg: [0, 0, -90]},
+     params: {length: 0.9, width: 0.9, height: 0.8, wall: 0.4, mode: delete, slide: 1.0, entry_height: 1.75}}
+  - {id: belt_out, type: generator, kind: belt, pose: {pos: [7, 11.9, 0]}, params: {length: 2.0, height: 1.75, speed: 0.6}}
+  - {id: chute_out, type: generator, kind: chute, pose: {pos: [9.05, 11.9, 0]},
+     params: {length: 1.4, width: 1.2, height: 0.3, wall: 0.6, capacity: 8, mode: keep}}

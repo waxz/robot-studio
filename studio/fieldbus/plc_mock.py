@@ -51,8 +51,8 @@ class Plc:
             elif n == "Elevator":
                 out[d]["level"] = int(round(fb.get("level_set", 0)))
             elif n == "WheelSorter":
-                out[d] = {"run": fb.get("running", True), "wheel_speed": fb.get("wheel_speed", 0.0),
-                          "steer": list(fb.get("steer_set", []))}
+                out[d] = {"run": fb.get("running", True), "wheel_speed": self._speeds.get(d, 0.5),  # (the feedback is
+                          "steer": list(fb.get("steer_set", []))}                                # 0 while it starts)
             elif n in ("Source", "Pallet"):
                 out[d] = {"on": fb.get("on", True)}
             elif n == "Chute":
@@ -78,7 +78,7 @@ def run(project_path: Path, host: str, port: int, node: int, program: Path | Non
     project = load_project(project_path)
     chan = channel_of_project(project, endian)
     speeds = {e.id: float(e.resolved().get("speed", 0.5)) for e in project.elements
-              if getattr(e, "kind", "") in (*CONVEYOR_KINDS, "diverter", "elevator")}
+              if getattr(e, "kind", "") in (*CONVEYOR_KINDS, "diverter", "elevator", "wheel_sorter")}
     plc = Plc(chan, speeds)
     mod = load_program(program)
     say = (lambda *a: None) if quiet else (lambda *a: print("[plc]", *a, flush=True))

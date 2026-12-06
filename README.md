@@ -299,7 +299,9 @@ layout from the project file and both check its CRC-32 fingerprint when it conne
       - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}            # fastmq <-> TCP server
       - {use: "studio:plc_mock", type: external, args: "--port 5001 --program my_plc.py"}  # or your PLC
 
-`python -m studio.fieldbus.plc_mock examples/conveyor_line --print-layout` prints every signal's offset and PLC type
+`examples/fieldbus_line` runs these three (`~/.venv-studio/bin/studio serve examples --project fieldbus_line`, then
+Play; a PLC of your own can connect to port 5001 beside the mock).
+`python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout` prints every signal's offset and PLC type
 for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
 = False`. The PLC copies the inputs' clock into its outputs: at 1x its answer is applied at the next scan (4.0 ms of
 simulated time, every scan, measured through fastmq, TCP and a Python PLC). The same frames and layouts connect two
@@ -399,6 +401,9 @@ above.
 - `examples/pallet_line`: a robot arm unloads a pallet onto a belt; a chute at its end stacks the boxes on a pallet.
   The cell's PLC program and the arm's robot program are external controllers (their own processes); the IO bridge
   is the inner one.
+- `examples/fieldbus_line`: conveyor_line run by a PLC over TCP: the fieldbus inner controller, the gateway (a TCP
+  server on port 5001) and `plc.py`, the line's logic as a PLC program on raw I/O images (edge counters, timers, a
+  photo eye at the lift's deck end), run by plc_mock. Measured at 1x: every answer applied at the next 4 ms scan.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation

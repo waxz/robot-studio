@@ -43,7 +43,8 @@ STUDIO_ROOT = Path(__file__).resolve().parents[1]
 LINE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s+(DEBUG|INFO|WARN|ERROR)\s+(.*)$")
 
 
-BUILTIN_PROGRAMS = ("studio:robot_program", "studio:robot_program.py", "studio:fieldbus_gateway", "studio:plc_mock")  # the studio's own: no approval needed
+FIELDBUS = {"studio:fieldbus_gateway": "studio.fieldbus.gateway", "studio:plc_mock": "studio.fieldbus.plc_mock"}
+BUILTIN_PROGRAMS = ("studio:robot_program", "studio:robot_program.py", *FIELDBUS)  # the studio's own: no approval needed
 
 
 def _trust_file() -> Path:
@@ -114,8 +115,8 @@ def command_of(use: str, args: str, project: Path) -> list[str]:
     py = sys.executable
     if use in ("studio:robot_program", "studio:robot_program.py"):
         return [py, "-m", "studio.robot_program", str(project), *extra]
-    if use in ("studio:fieldbus_gateway", "studio:plc_mock"):  # the fieldbus on TCP (studio/fieldbus)
-        return [py, "-m", "studio.fieldbus." + use.split(":")[1], str(project), *extra]
+    if use in FIELDBUS:  # the fieldbus on TCP (studio/fieldbus)
+        return [py, "-m", FIELDBUS[use], str(project), *extra]
     if use.endswith(".py"):
         path = resolve_controller(use, project.parent)
         if _has_step(path):
