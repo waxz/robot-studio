@@ -13,15 +13,15 @@ channels:
     port: 5001
     node: 1
     inputs:
-      eye_2: [BIT blocked, DWORD count]
-      eye_div: [BIT blocked, DWORD count]
-      eye_lift: [BIT blocked, DWORD count]
-      eye_3: [BIT blocked, DWORD count]
-      eye_loop: [BIT blocked, DWORD count]
+      eye_2: [BIT blocked]                # plc.py counts parcels on the beam's rising edge: no DWORD count
+      eye_div: [BIT blocked]
+      eye_lift: [BIT blocked]
+      eye_3: [BIT blocked]
+      eye_loop: [BIT blocked]
       lift_1: [REAL level, WORD on_deck]
       scan_1: [DWORD measured, REAL length, REAL width]
       loop_src: [WORD active]
-      chute_out: [BIT full, DWORD count]
+      chute_out: [BIT full]
       clock: [LWORD t_ns, DWORD scan]
     outputs:
       belt_2: [BIT run]

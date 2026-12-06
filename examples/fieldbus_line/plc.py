@@ -1,7 +1,9 @@
 """The fieldbus line's PLC program, run by studio:plc_mock (a TCP client of the simulation's fieldbus gateway, the
-channel "plc" of fieldbus.yaml: port 5001, the signals it lists) on each input image. It sees only what a PLC would: plc.inputs[device][field] (the feedback image: bits, counts, speeds) and
+channel "plc" of fieldbus.yaml: port 5001, the signals it lists) on each input image. It sees only what a PLC would: plc.inputs[device][field] (the feedback image: bits, levels, sizes) and
 writes plc.outputs[device][field] (the command image, kept from cycle to cycle). No parcel positions, no notes: the
 same line logic as examples/conveyor_line/controller.py, written as a PLC writes it, with edge counters and timers.
+The channel carries only what this program reads (fieldbus.yaml): a photo eye's beam bit, not its parcel count; a
+parcel is a rising edge of the beam (an R_TRIG), as in the PLC's own code.
 
 - the photo eye eye_2 picks every second parcel; diverter_1 pushes it into the reject chute when eye_div sees it
   arrive (a queue of decisions between the two eyes, as parcels may queue there)
@@ -19,11 +21,12 @@ LOOP_FILL = 200     # parcels kept on the loop
 
 
 def rising(plc, eye: str) -> int:
-    """Parcels a sensor saw since the last cycle (its count: each blocking counts one)."""
-    e = plc.inputs[eye]["count"]
-    last = plc.memory.setdefault("counts", {}).get(eye, e)
-    plc.memory["counts"][eye] = e
-    return max(0, e - last)
+    """1 when a parcel reaches a photo eye in this cycle: its beam's rising edge (an R_TRIG on blocked; a beam already
+    blocked at the first cycle is not an edge)."""
+    b = bool(plc.inputs[eye]["blocked"])
+    was = plc.memory.setdefault("beams", {}).get(eye, b)
+    plc.memory["beams"][eye] = b
+    return int(b and not was)
 
 
 def timer(plc, name: str, seconds: float, start: bool) -> bool:
