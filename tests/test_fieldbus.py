@@ -614,6 +614,15 @@ def test_the_fieldbus_tab_saves_wires_and_generates(tmp_path):
     try:
         got = app.fieldbus({"op": "load"})
         assert got["saved"] and [g["id"] for g in got["generators"]][:1] == ["ax"]
+        # an edit, not saved: the tab's device list follows it (op catalog)
+        from studio.project import Project
+
+        doc = app.project.model_dump(mode="json")
+        doc["elements"].append({"id": "eye_new", "type": "generator", "kind": "ir_sensor", "pose": {"pos": [0, 0, 0]}})
+        saved_project, app.project = app.project, Project.model_validate(doc)
+        ids = [d["id"] for d in app.fieldbus({"op": "catalog"})["devices"]]
+        assert "eye_new" in ids and "eye_new" not in [d["id"] for d in got["devices"]]
+        app.project = saved_project
         model = got["model"]
         pv = app.fieldbus({"op": "preview", "model": model, "file": "bus.yaml", "report": True})
         assert [c["name"] for c in pv["channels"]] == ["plc", "unloader"] and 'class="grid alist"' in pv["html"]

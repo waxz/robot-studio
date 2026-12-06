@@ -1563,7 +1563,8 @@ const FBUS = { data: null, model: null, file: "fieldbus.yaml", ch: 0, open: new 
 async function fbLoad() {
   const r = await api("/api/fieldbus", { op: "load" });
   if (!r.ok) return;
-  Object.assign(FBUS, { data: r, model: r.model, file: r.file, ch: 0, dirty: false, preview: null, path: st().project.path });
+  Object.assign(FBUS, { data: r, model: r.model, file: r.file, ch: 0, dirty: false, preview: null, path: st().project.path,
+    catalogSig: JSON.stringify((doc() || {}).elements || []) });
   if (!FBUS.model.channels.length) fbAddChannel(false);
   renderFieldbus();
   fbPreview();
@@ -3117,6 +3118,22 @@ async function loadState() {
   if (K.drag && !S.state.ik_target) K.drag = false;   // a rebuild removes the 3D target
   renderAll();
   if (S.tab === "kin") kinRefresh();
+  fbCatalogRefresh();
+}
+// the Fieldbus tab's devices follow the project's edits (a sensor added, a conveyor removed, a banner's beams),
+// saved or not; its channels as edited there stay
+async function fbCatalogRefresh() {
+  if (!FBUS.data || FBUS.path !== (st().project || {}).path) return;
+  const sig = JSON.stringify((doc() || {}).elements || []);
+  if (sig === FBUS.catalogSig) return;
+  const first = FBUS.catalogSig === undefined;
+  FBUS.catalogSig = sig;
+  if (first) return;   // just loaded with them
+  const r = await api("/api/fieldbus", { op: "catalog" });
+  if (!r.ok || !FBUS.data) return;
+  FBUS.data.devices = r.devices;
+  if (S.tab === "fieldbus") renderFieldbus();
+  fbPreview();
 }
 
 function onEvent(ev) {

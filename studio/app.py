@@ -489,6 +489,8 @@ class StudioApp:
         if op == "load":
             return {**editor.load(self.project, self._project_dir()), "generators": codegen.listing(),
                     "saved": self.project_path is not None}
+        if op == "catalog":  # the line's devices and signals as the project is now (an edit, saved or not)
+            return editor.catalog(self.project)
         model = data["model"]
         file = str(data.get("file") or "fieldbus.yaml")
         try:
