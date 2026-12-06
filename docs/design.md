@@ -1179,22 +1179,33 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
 - The fieldbus (studio/fieldbus), after plc_simulator (tcp_framed_transport.py, io_layout.py, device_kinds.py):
   - Wire: magic 12 34 56 78, node id, frame type, payload length (the channel's byte order, LE by default), payload,
     the magic again; frame types IO 1, LAYOUT_CHECK 7, TEXT 9 (plc_simulator's numbers), LAYOUT_JSON 12 (ours: the
-    layouts as JSON). The parser drops a byte at a time to the next magic on anything that is not a frame. The
+    layouts as JSON), HOLD 13 (ours: the client's output image as the line is now, its first one). The parser drops a byte at a time to the next magic on anything that is not a frame. The
     server keeps per client a writer thread with the newest frame per (type, node): a slow client is skipped ahead,
     never queued behind, and never holds up the simulation. The client reconnects by itself.
-  - Image (layout.py): a device's BITs first (bit 0 first, the last byte padded), then its values unaligned: BYTE,
+  - Image (tcp.py: Layout): a device's BITs first (bit 0 first, the last byte padded), then its values unaligned: BYTE,
     WORD, DWORD, LWORD, INT, DINT, REAL, LREAL. One struct.Struct packs a whole image. The fingerprint is a CRC-32
     of every field's offset, bit, type and path; LAYOUT_CHECK carries both directions' fingerprint and size, the
-    answer the server's and a verdict (1 match, 0 not, 2 no layout yet); plc_mock writes no outputs on 0.
+    answer the server's and a verdict (1 match, 0 not, 2 no layout yet); plc_mock writes outputs only on 1.
+  - Channel configs (tcp.py: channels): the gateway and each client read one file; a channel is a port (and node,
+    host, byte order) and its two images, each a list of devices with typed fields ("TYPE name", "TYPE name[n]",
+    "= field" or "= device/field" for the simulation's, {from: device} for a device named otherwise). tcp.py is the
+    standard library only (PyYAML for YAML), so a client needs no other file of the studio; plc_mock imports only it.
   - Channels (devices.py): a Kind per device family with feedback and command fields (arrays sized per instance:
     beams, rows). The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
     scan in; ack_ns, scan out), computed both from the project (the PLC) and from the unit states (the simulator).
     Commands act when they change (a PLC writes its whole image every cycle), pulses on a rising edge. A Robot kind
     is a robot cell's own channel for a cell program serving TCP to a PLC (tested; not yet in robot_program.py).
-  - Processes: the inner controller studio:fieldbus.py sends b"L" + the layouts (at start, once a second) and b"I" +
-    the input image on fastmq every scan, and applies the newest output image; studio:fieldbus_gateway (no project
-    needed: the simulator tells it the layout) is the TCP server; studio:plc_mock computes the channel from the
-    project, checks it, runs step(plc) on each image (or every --scan s) and answers with ack_ns. Measured
+  - Processes: the inner controller studio:fieldbus.py sends b"L" + the whole line's layouts (at start, once a
+    second) and b"I" + the input image on fastmq every scan, and applies the newest output image; it knows nothing
+    of channels. studio:fieldbus_gateway opens a TCP server per channel and maps fields by path (gateway.py: Router,
+    flat value lists, no I/O, tested alone): each input image is unpacked once and packed per channel; a channel's
+    output image sets the simulation's fields it owns in one kept list of output values, which starts as the hold
+    (devices.py hold(): each device as its feedback says, a stopped conveyor at the project's speed; again when the
+    simulation's clock goes back) and goes whole to the simulator. An output owned by two channels, two channels on
+    one port: config errors; a field the simulation lacks: a warning, left 0. Without a config: one channel, the
+    whole line. studio:plc_mock takes its channel from the config (or LAYOUT_JSON), checks it, asks HOLD for its
+    first outputs, runs step(plc) on each image (or every --scan s) and answers with ack_ns when its channel has it.
+    Two clients of one program in a project are two processes (external.py keys "use", "use#2", ...). Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 
 ## 4. Configuration

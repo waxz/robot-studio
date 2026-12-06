@@ -1416,6 +1416,7 @@ function renderController() {
 // ---------- external controllers: the project's standalone processes (studio/external.py) ----------
 // A robot program (the robot's IK and motion), a PLC program (a step(io) file run beside the simulation, through the
 // IO bridge), any command. The studio starts them while the project is open (saved, MuJoCo) and keeps their output.
+const extKeyOf = (c, ext) => { const n = ext.slice(0, ext.indexOf(c)).filter((x) => x.use === c.use).length; return n ? `${c.use}#${n + 1}` : c.use; };   // studio/external.py keyed()
 const extInfo = (use) => (((st() || {}).external || {}).procs || {})[use];
 const extPending = (use) => (((st() || {}).external || {}).pending || {})[use];   // waits for the user's approval
 async function extAct(use, action) { const r = await api("/api/external", { use, action }); if (r.ok) { st().external = r.external; S.extKey = null; externalChanged(); } }
@@ -1438,10 +1439,10 @@ function extName(c) {
   if (c.use.startsWith("studio:robot_program")) { const m = /--robot\s+(\S+)/.exec(c.args || ""); return `Robot program${m ? " · " + m[1] : ""}`; }
   return c.use.endsWith(".py") ? `PLC program · ${c.use.replace(/^studio:/, "")}` : c.use;
 }
-function extStatus(c) {   // [label, pill class, detail]
-  const p = extInfo(c.use), note = ((st() || {}).external || {}).note;
+function extStatus(c, key) {   // [label, pill class, detail]
+  const p = extInfo(key), note = ((st() || {}).external || {}).note;
   if (!c.enabled) return ["off", "neutral", "switched off: not started"];
-  if (extPending(c.use)) return ["needs approval", "mid", "it runs a command on this machine: check it, then Allow"];
+  if (extPending(key)) return ["needs approval", "mid", "it runs a command on this machine: check it, then Allow"];
   if (!p) return ["not started", "mid", note || "starts with the simulation"];
   if (p.state === "running") return ["running", "good", `pid ${p.pid}`];
   if (p.state === "stopped") return ["stopped", "neutral", "stopped by hand: Start"];
@@ -1453,11 +1454,11 @@ function renderExternal() {
   if (!box || !doc()) return;
   const all = doc().controllers || [], ext = all.filter((c) => c.type === "external"), inner = all.filter((c) => c.type !== "external");
   const setExt = (list) => edit({ action: "project", changes: { controllers: [...inner, ...list] } });
-  if (S.extSel && !ext.some((c) => c.use === S.extSel)) S.extSel = null;
+  if (S.extSel && !ext.some((c) => extKeyOf(c, ext) === S.extSel)) S.extSel = null;
   const note = ((st() || {}).external || {}).note;
   const rows = ext.map((c, k) => {
-    const [label, cls, why] = extStatus(c);
-    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") + (S.extSel === c.use ? " selected" : ""), onclick: () => { S.extSel = c.use; S.extKey = null; externalChanged(); } },
+    const key = extKeyOf(c, ext), [label, cls, why] = extStatus(c, key);
+    return h("div", { class: "ctrl-row" + (c.enabled ? "" : " off") + (S.extSel === key ? " selected" : ""), onclick: () => { S.extSel = key; S.extKey = null; externalChanged(); } },
       h("span", { class: "ctrl-n" }, "⧉"),
       h("label", { class: "switch mini", title: c.enabled ? "on: the studio runs it (click: off, it stops)" : "off (click: on, it starts)", onclick: (ev) => ev.stopPropagation() },
         h("input", { type: "checkbox", checked: c.enabled, onchange: (ev) => setExt(ext.map((x, j) => (j === k ? { ...x, enabled: ev.target.checked } : x))) }), h("span")),
@@ -1465,7 +1466,7 @@ function renderExternal() {
       h("span", { class: `pill ${cls}`, title: why }, label));
   });
   const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "standalone processes beside the simulation: the robot programs, a PLC program, any command" }, "External controllers"),
-    h("span", { class: "count-chip" }, ext.length ? `${ext.filter((c) => extInfo(c.use) && extInfo(c.use).state === "running").length} / ${ext.length} running` : "none"),
+    h("span", { class: "count-chip" }, ext.length ? `${ext.filter((c) => extInfo(extKeyOf(c, ext)) && extInfo(extKeyOf(c, ext)).state === "running").length} / ${ext.length} running` : "none"),
     h("span", { style: "flex:1" }),
     externalRunning().length ? h("button", { class: "btn small danger", id: "ext-stop-all", title: "stop every running external program (each stays stopped until you start it: Start or Restart)", onclick: extStopAll }, "■ Stop all") : null,
     h("button", { class: "btn small " + (S.extAdding ? "" : "primary"), onclick: () => { S.extAdding = !S.extAdding; if (S.extAdding && !S.ctrlAvail) loadControllers(); renderExternal(); } }, S.extAdding ? "Done" : "+ Add external"));
@@ -1473,13 +1474,13 @@ function renderExternal() {
   box.replaceChildren(head, sub, note && ext.length ? h("div", { class: "alert warning" }, note) : null,
     rows.length ? h("div", { class: "ctrl-list" }, ...rows) : h("div", { class: "empty-note" }, "None. A robot with control: external needs its robot program; a PLC program runs a cell's logic outside the simulation."),
     S.extAdding ? externalMenu(ext, setExt) : null);
-  const sel = ext.find((c) => c.use === S.extSel);
+  const sel = ext.find((c) => extKeyOf(c, ext) === S.extSel);
   det.classList.toggle("hidden", !sel);
   if (sel) det.replaceChildren(...externalDetails(sel, ext, setExt));
 }
 function externalMenu(ext, setExt) {
   const used = new Set(ext.map((c) => c.use + " " + (c.args || "")));
-  const add = (use, args) => { S.extSel = use; S.extAdding = false; setExt([...ext, { use, type: "external", args, enabled: true }]); };
+  const add = (use, args) => { S.extSel = ext.some((c) => c.use === use) ? null : use; S.extAdding = false; setExt([...ext, { use, type: "external", args, enabled: true }]); };
   const robots = doc().elements.filter((e) => e.type === "robot");
   const items = [];
   for (const r of robots) {
@@ -1503,19 +1504,19 @@ function externalMenu(ext, setExt) {
     h("div", { class: "form-actions" }, cmd, h("button", { class: "btn small", title: "any program (it reads STUDIO_PROJECT and STUDIO_LINK_NS)", onclick: () => { const v = cmd.value.trim(); if (v) add(v, ""); } }, "Add command")));
 }
 function externalDetails(c, ext, setExt) {
-  const k = ext.indexOf(c), p = extInfo(c.use), [label, cls, why] = extStatus(c);
-  const act = (action) => extAct(c.use, action);
+  const k = ext.indexOf(c), key = extKeyOf(c, ext), p = extInfo(key), [label, cls, why] = extStatus(c, key);
+  const act = (action) => extAct(key, action);
   const args = h("input", { class: "text", type: "text", value: c.args || "", spellcheck: "false", placeholder: "command-line arguments",
     onchange: (ev) => setExt(ext.map((x, j) => (j === k ? { ...x, args: ev.target.value.trim() } : x))) });
   const out = [h("div", { class: "d-head" }, h("span", { class: "d-kind" }, "external"), h("span", { class: "d-title" }, extName(c))),
     kv([["status", h("span", {}, h("span", { class: `pill ${cls}` }, label), " ", h("span", { class: "hint" }, why))],
-      ["command", h("span", { class: "mono", style: "white-space:normal;word-break:break-all" }, p ? p.cmd : (extPending(c.use) || {}).cmd || "–")]]),
-    extPending(c.use) ? h("div", { class: "alert warning" },
+      ["command", h("span", { class: "mono", style: "white-space:normal;word-break:break-all" }, p ? p.cmd : (extPending(key) || {}).cmd || "–")]]),
+    extPending(key) ? h("div", { class: "alert warning" },
       h("div", {}, "This project wants to run the command above on this machine. Allow it only if you trust the project; you are asked once for it."),
       h("div", { class: "form-actions" }, h("button", { class: "btn small primary", onclick: () => act("approve") }, "Allow and start"))) : null,
     h("div", { class: "form" }, h("label", { title: "changing them restarts it" }, "arguments"), args),
     h("div", { class: "hint" }, "It reads the project file: save the project for it to see an edit (Restart)."),
-    h("div", { id: "ext-log" }, extLog(c.use)),
+    h("div", { id: "ext-log" }, extLog(key)),
     h("div", { class: "form-actions" },
       h("button", { class: "btn small primary", disabled: !p || p.state === "running", onclick: () => act("start") }, "▶ Start"),
       h("button", { class: "btn small", disabled: !p || p.state !== "running", onclick: () => act("stop") }, "■ Stop"),

@@ -1,5 +1,5 @@
 """Each kind of device on the fieldbus: its feedback (simulator -> PLC) and its commands (PLC -> simulator), as
-fields of a raw image (studio/fieldbus/layout.py), and how they map to the simulation (a unit's state, io.command).
+fields of a raw image (studio/fieldbus/tcp.py: Layout), and how they map to the simulation (a unit's state, io.command).
 plc_simulator's device_kinds.py, for robot_studio's equipment.
 
 A channel is a set of devices and its two images:
@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from studio.fieldbus.layout import Layout, Spec
+from studio.fieldbus.tcp import Layout, Spec
 
 CONVEYOR_KINDS = ("belt", "roller", "curved_belt", "curved_roller", "polygon_belt")
 
@@ -237,3 +237,56 @@ def commands(kind: Kind, new: dict, old: dict | None) -> list[dict]:
     elif n == "Chute" and rose("empty"):
         out.append({"empty": True})
     return out
+
+
+def hold(kind: Kind, fb: dict, speed: float | None = None) -> dict:
+    """The command block that keeps a device as it is (its feedback fb); speed: the one a stopped conveyor gets when
+    it is told to run (its set speed is 0 while it is stopped)."""
+    n, out = kind.name, {}
+    if n in ("Conveyor", "Diverter", "Elevator"):
+        run = bool(fb.get("running", True))
+        out = {"run": run, "speed": float(fb.get("speed_set", 0.0)) if run or speed is None else speed}
+    if n == "Diverter":
+        out["push"] = bool(fb.get("pushed", False))
+    elif n == "Elevator":
+        out["level"] = int(round(fb.get("level_set", 0)))
+    elif n == "WheelSorter":  # (its wheel feedback is 0 while it starts)
+        out = {"run": bool(fb.get("running", True)), "wheel_speed": speed if speed is not None else float(fb.get("wheel_speed", 0.0)),
+               "steer": list(fb.get("steer_set", []))}
+    elif n in ("Source", "Pallet"):
+        out = {"on": bool(fb.get("on", True))}
+    elif n == "Chute":
+        out = {"empty": False}
+    return out
+
+
+def project_speeds(project) -> dict[str, float]:
+    """Each conveyor's (diverter's, lift's, wheel sorter's) speed in the project: what hold() starts a stopped one at."""
+    return {e.id: float(e.resolved().get("speed", 0.5)) for e in project.elements
+            if getattr(e, "kind", "") in (*CONVEYOR_KINDS, "diverter", "elevator", "wheel_sorter")}
+
+
+def config_text(chan: Channel, port: int = 5001, name: str = "plc", host: str = "127.0.0.1") -> str:
+    """A config file (studio/fieldbus/tcp.py: channels) with one channel of the whole line: a start to cut down."""
+    def side(layout: Layout) -> list[str]:
+        out = []
+        for dev, _kind, specs in layout.devices:
+            fields = ", ".join(f'"{s.type} {s.name}{"" if s.count is None else f"[{s.count}]"}"' for s in specs)
+            out.append(f"      {dev}: [{fields}]")
+        return out
+
+    return "\n".join([
+        "# The fieldbus gateway's channels (studio/fieldbus/tcp.py: the format): one TCP port each, the fields its client",
+        "# sees in its input image and writes in its output image. Cut a channel down to what its client uses; give a",
+        "# device a name of its own with {from: <the simulation's device>, fields: [...]}, a field with \"TYPE name = field\".",
+        f"host: {host}",
+        f"endian: {chan.endian}",
+        "channels:",
+        f"  {name}:",
+        f"    port: {port}",
+        "    node: 1",
+        "    inputs:",
+        *side(chan.inputs),
+        "    outputs:",
+        *side(chan.outputs),
+        ""])

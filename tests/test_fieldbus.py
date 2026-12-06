@@ -9,7 +9,7 @@ import pytest
 
 from studio.fieldbus import tcp
 from studio.fieldbus.devices import KINDS, Channel, channel_of_project, channel_of_states, commands, feedback
-from studio.fieldbus.layout import Layout, Spec
+from studio.fieldbus.tcp import Layout, Spec
 
 ROOT = Path(__file__).parents[1]
 
@@ -186,11 +186,13 @@ from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studi
 
 
 @pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
-def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
+@pytest.mark.parametrize("config", [False, True], ids=["whole_line", "config"])
+def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch, config):
     """examples/conveyor_line with the inner controller studio:fieldbus.py, the gateway and plc_mock as processes
-    (as the studio starts them). The PLC computes the channel from the project and passes the layout check; when
-    eye_1 sees a parcel it stops belt_in through its output image; the simulator applies it and logs the round trip
-    (simulated time, played at 1x: two 4 ms scans)."""
+    (as the studio starts them). whole_line: no config, the PLC takes the gateway's layout (LAYOUT_JSON); config: a
+    channel "plc" of the PLC's few signals and a channel "panel" on a port of its own, its own names, read here. The
+    PLC passes the layout check; when eye_1 sees a parcel it stops belt_in through its output image; the simulator
+    applies it and logs the round trip (simulated time, played at 1x: two 4 ms scans)."""
     import socket
     import subprocess
     import sys
@@ -201,11 +203,14 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
     from studio.project import ControllerRef, load_project, worker_payload
     from studio.worker_client import WorkerClient
 
-    ns = f"fbtest{os.getpid()}"
+    ns = f"fbtest{os.getpid()}{int(config)}"
     monkeypatch.setenv("STUDIO_LINK_NS", ns)
-    with socket.socket() as s:
+    socks = [socket.socket() for _ in range(2)]
+    for s in socks:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port, port2 = (s.getsockname()[1] for s in socks)
+    for s in socks:
+        s.close()
     path = ROOT / "examples" / "conveyor_line" / "project.yaml"
     project = load_project(path).model_copy(update={"controllers": [ControllerRef(use="studio:fieldbus.py")]})
     prog = tmp_path / "plc.py"
@@ -215,12 +220,34 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
         "        plc.memory['stop'] = plc.t\n"
         "        plc.outputs['belt_in']['run'] = False\n"
         "        plc.log('eye_1 saw a parcel: belt_in stops')\n")
+    cfg = tmp_path / "fieldbus.yaml"
+    cfg.write_text(f"""channels:
+  plc:
+    port: {port}
+    inputs:
+      eye_1: [BIT blocked, DWORD edges]
+      clock: [LWORD t_ns, DWORD scan]
+    outputs:
+      belt_in: [BIT run]
+      clock: [LWORD ack_ns, DWORD scan]
+  panel:
+    port: {port2}
+    node: 7
+    inputs:
+      EYE: {{from: eye_1, fields: ["DWORD parcels = edges"]}}
+      BELT: {{from: belt_in, fields: [BIT running]}}
+""")
+    gw_args = ["--config", str(cfg)] if config else ["--port", str(port)]
+    plc_args = ["--config", str(cfg), "--channel", "plc"] if config else ["--port", str(port)]
     env = {**os.environ, "STUDIO_LINK_NS": ns}
-    gw = subprocess.Popen([sys.executable, "-m", "studio.fieldbus.gateway", "--port", str(port)], env=env, cwd=ROOT,
+    gw = subprocess.Popen([sys.executable, "-m", "studio.fieldbus.gateway", str(path), *gw_args], env=env, cwd=ROOT,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    plc = subprocess.Popen([sys.executable, "-m", "studio.fieldbus.plc_mock", str(path), "--port", str(port),
+    plc = subprocess.Popen([sys.executable, "-m", "studio.fieldbus.plc_mock", str(path), *plc_args,
                             "--program", str(prog)], env=env, cwd=ROOT, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
+    panel = tcp.channel(cfg, "panel") if config else None
+    cli = tcp.TcpClient("127.0.0.1", port2) if config else None
+    seen = []
     try:
         from studio import library as lib
 
@@ -228,6 +255,9 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
             w.request({"op": "build", "project": worker_payload(project, path.parent,
                                                                 library=lib.library_dirs(project_dir=path.parent))},
                       timeout=120)
+            if cli is not None:
+                assert cli.wait_connected(10)
+                cli.send(tcp.check_payload(panel), tcp.LAYOUT_CHECK, 7, latest=False)
             stopped_at, log = None, []
             for _ in range(int(16 / 0.1)):  # 16 s of simulated time at 1x, 0.1 s a call
                 r = w.request({"op": "step", "n": 50, "pace": {"wall": time.monotonic(), "speed": 1.0}})
@@ -235,6 +265,8 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
                 u = r["flow"]["units"]["belt_in"]
                 if stopped_at is None and not u["run"]:
                     stopped_at = r["flow"]["time"]
+                while cli is not None and (f := cli.recv(0.0)) is not None:
+                    seen.append((f.type, panel.inputs.unpack(f.payload) if f.type == tcp.IO else tcp.read_check(f.payload)[1]))
                 if stopped_at is not None and any("round trip" in x for x in log):
                     break
             assert stopped_at is not None, (log, u)
@@ -245,6 +277,8 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
             p50 = float(rt.split("p50 ")[1].split(" ms")[0])
             assert p50 <= 12.0, rt  # two scans of 4 ms (and a little for the wall clock)
     finally:
+        if cli is not None:
+            cli.close()
         for p in (plc, gw):
             p.terminate()
         outs = [p.communicate(timeout=10)[0] for p in (plc, gw)]
@@ -253,39 +287,135 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch):
     assert "layout check: ok" in outs[0], outs[0]
     assert "belt_in stops" in outs[0], outs[0]
     assert "layout check ok" in outs[1], outs[1]
+    assert "WARNING" not in outs[1], outs[1]
+    if config:
+        assert (tcp.LAYOUT_CHECK, 1) in seen, seen
+        imgs = [v for t, v in seen if t == tcp.IO]
+        assert imgs and imgs[-1]["EYE"]["parcels"] >= 1 and not imgs[-1]["BELT"]["running"], imgs[-1:]
+        assert any(v["BELT"]["running"] for v in imgs)  # it ran before the PLC stopped it
+        assert "panel: client" in outs[1] and "layout check ok" in outs[1]
 
 
-def test_the_fieldbus_example_runs_its_plc_program_on_images():
-    """examples/fieldbus_line: the three controllers, a channel with the lift's eye, and plc.py running on images
-    (a parcel at the lift's deck end lifts it; full chute_out stops the source and is emptied 5 s later)."""
-    from studio.fieldbus.plc_mock import Plc, load_program
+def _fieldbus_line():
     from studio.project import load_project
 
     path = ROOT / "examples" / "fieldbus_line" / "project.yaml"
     project = load_project(path)
-    assert [c.use for c in project.controllers] == ["studio:fieldbus.py", "studio:fieldbus_gateway", "studio:plc_mock"]
     ch = channel_of_project(project)
-    assert "eye_lift/blocked" in {f.path for f in ch.inputs.fields}
-    speeds = {e.id: float(e.resolved().get("speed", 0.5)) for e in project.elements if hasattr(e, "resolved")}
-    plc = Plc(ch, speeds)
-    mod = load_program(path.parent / "plc.py")
+    desc = {"inputs": ch.inputs.describe(), "outputs": ch.outputs.describe()}
+    return path, project, ch, desc
+
+
+def test_a_channel_config_gives_each_client_its_own_images():
+    """tcp.channels: a channel's fields in its order, under names of its own ({from: ...}, "= field"); the gateway's
+    Router maps them onto the simulation's whole images both ways and keeps the outputs no channel has."""
+    from studio.fieldbus.devices import project_speeds
+    from studio.fieldbus.gateway import Router
+
+    _, project, ch, desc = _fieldbus_line()
+    specs = tcp.channels({"channels": {
+        "a": {"port": 1, "inputs": {"lift_1": ["REAL level", "WORD n = on_deck"], "clock": ["LWORD t_ns"]},
+              "outputs": {"lift_1": ["BIT run", "BYTE level"], "clock": ["LWORD ack_ns"]}},
+        "b": {"port": 2, "inputs": {"S": {"from": "sorter_1", "fields": ["REAL steer[6]", "BIT on = running"]},
+                                    "X": ["BIT gone = nowhere/at_all"]},
+              "outputs": {"C": {"from": "chute_out", "fields": ["BIT empty"]}}}}})
+    a, b = specs
+    assert [f.path for f in a.inputs.fields] == ["lift_1/level", "lift_1/n", "clock/t_ns"] and a.inputs.size == 14
+    assert b.sources["S/steer[5]"] == "sorter_1/steer[5]" and b.sources["S/on"] == "sorter_1/running"
+    assert b.targets == {"C/empty": "chute_out/empty"}
+    r = Router(specs, project_speeds(project))
+    notes = r.set_layout(desc)
+    assert len(notes) == 1 and "X/gone" in notes[0]  # a signal the simulation does not have: said, left 0
+    assert r.outputs(0, a.outputs.pack({})) is None and r.hold(0) == b""  # no image from the simulation yet
+
+    fb = {"lift_1": {"level": 0.98, "level_set": 1, "on_deck": 2, "running": False},
+          "sorter_1": {"running": True, "steer": [0, 0, 0, 0, 0, -35.0], "steer_set": [0.0] * 6},
+          "belt_2": {"running": False, "speed_set": 0.0}, "clock": {"t_ns": 5_000_000}}
+    ia, ib = r.inputs(ch.inputs.pack(fb))
+    assert a.inputs.unpack(ia) == {"lift_1": {"level": pytest.approx(0.98), "n": 2}, "clock": {"t_ns": 5_000_000}}
+    assert b.inputs.unpack(ib) == {"S": {"steer": [0, 0, 0, 0, 0, -35.0], "on": True}, "X": {"gone": False}}
+
+    # the outputs no channel has hold the line as it is: a stopped belt stays stopped, at the project's speed
+    held = ch.outputs.unpack(r.outputs(1, b.outputs.pack({"C": {"empty": True}})))
+    assert held["chute_out"]["empty"] and not held["belt_2"]["run"] and held["belt_2"]["speed"] == pytest.approx(0.6)
+    assert held["sorter_1"]["run"] and held["sorter_1"]["wheel_speed"] == pytest.approx(0.6)
+    assert held["lift_1"]["level"] == 1  # (its level set point)
+    assert a.outputs.unpack(r.hold(0))["lift_1"] == {"run": False, "level": 1}  # HOLD: channel a's outputs as they are
+    full = ch.outputs.unpack(r.outputs(0, a.outputs.pack({"lift_1": {"run": True, "level": 0}, "clock": {"ack_ns": 5_000_000}})))
+    assert full["lift_1"]["run"] and full["lift_1"]["level"] == 0 and full["clock"]["ack_ns"] == 5_000_000
+    assert full["chute_out"]["empty"]  # channel b's, kept
+    assert r.outputs(0, b"\0") is None  # not its size
+
+    with pytest.raises(ValueError, match="output of channels a and b"):
+        Router(tcp.channels({"channels": {"a": {"port": 1, "outputs": {"x": ["BIT empty = chute_out/empty"]}},
+                                          "b": {"port": 2, "outputs": {"chute_out": ["BIT empty"]}}}}))
+    with pytest.raises(ValueError, match="the same port"):
+        tcp.channels({"channels": {"a": {"port": 1}, "b": {"port": 1}}})
+    with pytest.raises(ValueError, match="unknown type"):
+        tcp.channels({"channels": {"a": {"port": 1, "inputs": {"x": ["FLOAT y"]}}}})
+
+
+def test_a_config_of_the_whole_line_is_the_simulations_own_layout():
+    from studio.fieldbus.devices import config_text
+
+    yaml = pytest.importorskip("yaml")
+    _, _, ch, _ = _fieldbus_line()
+    (spec,) = tcp.channels(yaml.safe_load(config_text(ch, 5009)))
+    assert spec.port == 5009 and tcp.check_payload(spec) == tcp.check_payload(ch)
+
+
+def test_plc_mock_needs_only_tcp():
+    import ast
+
+    src = (ROOT / "studio" / "fieldbus" / "plc_mock.py").read_text()
+    mods = {a.name if isinstance(n, ast.Import) else n.module for n in ast.walk(ast.parse(src))
+            if isinstance(n, (ast.Import, ast.ImportFrom)) for a in (n.names if isinstance(n, ast.Import) else [n])}
+    assert {m for m in mods if m and m.startswith("studio")} == {"studio.fieldbus"}
+    assert "from studio.fieldbus import tcp" in src
+    tsrc = (ROOT / "studio" / "fieldbus" / "tcp.py").read_text()
+    assert "import studio" not in tsrc and "from studio" not in tsrc  # tcp.py: the standard library (and yaml)
+
+
+def test_the_fieldbus_example_runs_its_programs_on_their_channels():
+    """examples/fieldbus_line: the gateway and two clients of fieldbus.yaml; plc.py on the channel "plc" (a parcel at
+    the lift's deck end lifts it; a full chute_out stops the source), unloader.py on "unloader" (its own names: it
+    empties the chute 5 s after it is full)."""
+    from studio.fieldbus.devices import project_speeds
+    from studio.fieldbus.gateway import Router
+    from studio.fieldbus.plc_mock import Plc, load_program
+
+    path, project, ch, desc = _fieldbus_line()
+    ext = [(c.use, c.args) for c in project.controllers if c.type == "external"]
+    assert ext == [("studio:fieldbus_gateway", "--config fieldbus.yaml"),
+                   ("studio:plc_mock", "--config fieldbus.yaml --channel plc --program plc.py"),
+                   ("studio:plc_mock", "--config fieldbus.yaml --channel unloader --program unloader.py")]
+    specs = tcp.channels(path.parent / "fieldbus.yaml")
+    assert [(s.name, s.port) for s in specs] == [("plc", 5001), ("unloader", 5002)]
+    r = Router(specs, project_speeds(project))
+    assert r.set_layout(desc) == []  # every signal is the simulation's
+    plcs = [(Plc(s.inputs, s.outputs), load_program(path.parent / p)) for s, p in zip(specs, ("plc.py", "unloader.py"))]
 
     def cycle(t, **fb):
-        img = ch.inputs.unpack(ch.inputs.pack({**{k: dict(v) for k, v in fb.items()},
-                                                "clock": {"t_ns": int(t * 1e9)}}))
-        plc.inputs, plc.t = img, t
-        if plc.outputs is None:
-            plc.outputs = plc.hold()
-            mod.reset(plc)
-        mod.step(plc)
-        return ch.outputs.unpack(ch.outputs.pack(plc.outputs))
+        imgs = r.inputs(ch.inputs.pack({**{k: dict(v) for k, v in fb.items()}, "clock": {"t_ns": int(t * 1e9)}}))
+        full = None
+        for c, ((plc, mod), spec, img) in enumerate(zip(plcs, specs, imgs)):
+            plc.inputs, plc.t = spec.inputs.unpack(img), t
+            if plc.outputs is None:
+                plc.outputs = spec.outputs.unpack(r.hold(c))
+                mod.reset(plc)
+            mod.step(plc)
+            full = r.outputs(c, spec.outputs.pack(plc.outputs))
+        return ch.outputs.unpack(full)
 
-    out = cycle(0.0, lift_1={"level": 0.0}, chute_out={})
+    run = {"running": True, "speed_set": 0.6}
+    out = cycle(0.0, lift_1={"level": 0.0}, chute_out={}, belt_2=run, source_1={"on": True}, sorter_1=run)
     assert out["lift_1"]["level"] == 0 and out["belt_2"]["run"] and out["source_1"]["on"]
-    assert out["sorter_1"]["wheel_speed"] == pytest.approx(0.6)  # the project's speed, not the starting feedback
+    assert out["sorter_1"]["run"] and out["sorter_1"]["wheel_speed"] == pytest.approx(0.6)  # not on a channel: held
     out = cycle(0.1, lift_1={"level": 0.0, "on_deck": 1}, eye_lift={"blocked": True})
     assert out["lift_1"]["level"] == 1 and not out["lift_1"]["run"] and not out["belt_2"]["run"]
     out = cycle(1.0, chute_out={"full": True, "count": 8})
     assert not out["source_1"]["on"] and not out["chute_out"]["empty"]
     out = cycle(6.1, chute_out={"full": True, "count": 8})
-    assert out["chute_out"]["empty"]
+    assert out["chute_out"]["empty"] and not out["source_1"]["on"]
+    out = cycle(6.2, chute_out={"count": 0})
+    assert not out["chute_out"]["empty"] and out["source_1"]["on"]

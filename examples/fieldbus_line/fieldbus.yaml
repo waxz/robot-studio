@@ -1,0 +1,41 @@
+# The fieldbus gateway's channels (studio/fieldbus/tcp.py: the format): one TCP port each, the fields its client sees
+# in its input image and writes in its output image, in that order. A field is "TYPE name" (the simulation's field of
+# that name), "TYPE name = field" or "= device/field" for another; {from: device, fields: [...]} names a device on
+# the channel. Each of the simulation's outputs belongs to one channel at most; the gateway keeps the others where the
+# line has them. A config with every signal, to cut down:
+#   ~/.venv-studio/bin/python -m studio.fieldbus.gateway examples/fieldbus_line --write-config all.yaml
+# A channel's offset table (for a PLC project):
+#   ~/.venv-studio/bin/python -m studio.fieldbus.plc_mock examples/fieldbus_line --config fieldbus.yaml --channel plc --print-layout
+host: 127.0.0.1
+endian: LE
+channels:
+  plc:                                  # the line's PLC: plc.py
+    port: 5001
+    node: 1
+    inputs:
+      eye_2: [BIT blocked, DWORD edges]
+      eye_div: [BIT blocked, DWORD edges]
+      eye_lift: [BIT blocked, DWORD edges]
+      eye_3: [BIT blocked, DWORD edges]
+      eye_loop: [BIT blocked, DWORD edges]
+      lift_1: [REAL level, WORD on_deck]
+      scan_1: [DWORD measured, REAL length, REAL width]
+      loop_src: [WORD active]
+      chute_out: [BIT full, DWORD count]
+      clock: [LWORD t_ns, DWORD scan]
+    outputs:
+      belt_2: [BIT run]
+      diverter_1: [BIT push]
+      lift_1: [BIT run, WORD level]
+      sorter_1: ["REAL steer[6]"]
+      loop_src: [BIT on]
+      source_1: [BIT on]
+      clock: [LWORD ack_ns, DWORD scan]   # the inputs' clock copied back: the simulator logs the round trip
+  unloader:                             # whoever empties chute_out (an operator's panel, a robot cell): unloader.py
+    port: 5002
+    node: 2
+    inputs:
+      CHUTE: {from: chute_out, fields: [BIT full, "WORD parcels = count"]}
+      clock: [LWORD t_ns]
+    outputs:
+      CHUTE: {from: chute_out, fields: [BIT empty]}

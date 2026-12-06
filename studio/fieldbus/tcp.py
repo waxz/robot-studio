@@ -1,5 +1,7 @@
-"""Framed TCP between the simulation and a PLC (or any two programs: a PLC and a robot cell), as plc_simulator's
-tcp_framed_transport.py puts it on the wire:
+"""The fieldbus on the wire, in one file with no dependencies (the standard library; PyYAML for a YAML config): what a
+TCP client of the simulation (a PLC, a robot cell, studio/fieldbus/plc_mock.py) needs, and the gateway's side of it.
+
+Frames, as plc_simulator's tcp_framed_transport.py puts them on the wire:
 
     magic 12 34 56 78 | node id (1 byte) | frame type (1 byte) | payload length (4 bytes) | payload | magic again
 
@@ -7,16 +9,33 @@ The length in the channel's byte order ("LE" by default). The trailing magic con
 said; the parser skips anything else a byte at a time until the next magic (garbage, a torn frame), so frames behind
 it are never lost. Frame types:
 
-    IO            1   a raw I/O image (studio/fieldbus/layout.py): inputs from the server, outputs from the client
+    IO            1   a raw I/O image (Layout, below): inputs from the server, outputs from the client
     LAYOUT_CHECK  7   u32 inputs fingerprint, u32 inputs size, u32 outputs fingerprint, u32 outputs size; the answer
                       adds a byte: 1 when both match the server's (its own four values), 0 not, 2 no layout yet
     TEXT          9   UTF-8 (a log line, a message)
     LAYOUT_JSON  12   empty asks for the server's layouts; the answer is their description (JSON)
+    HOLD         13   empty asks for the outputs that keep the line as it is now; the answer is an output image (empty:
+                      not known yet), a client's first output image so that connecting changes nothing
 
 TcpServer takes any number of clients; each has a writer thread that keeps only the newest frame of each (type, node)
 not yet sent, so a slow client never holds up the simulation or another client (cyclic I/O: the newest image is the
 one that matters). TcpClient connects, and reconnects, in the background; both hand received frames to a callback or
 keep them for recv().
+
+An image's layout (Layout; plc_simulator's io_layout.py, the same packing) is its devices one after another, each one
+a block: its BITs first, eight to a byte, bit 0 first (the last byte padded with unused bits), then its values in
+order, unaligned, in the channel's byte order: BYTE 1, WORD 2, DWORD 4, LWORD 8 (unsigned), INT 2, DINT 4 (signed),
+REAL 4, LREAL 8 (IEEE 754). So each device's block is a PLC STRUCT with its BOOLs first. A field's path is
+"device/field" ("eye_1/blocked", "ws/steer[2]"). The fingerprint is a CRC-32 of every field's offset, bit, type and
+path: both ends compute it and compare it when they connect (LAYOUT_CHECK).
+
+    layout.pack({"belt_1": {"run": True, "speed": 0.5}, ...}) -> bytes        (missing values: 0)
+    layout.unpack(buf) -> {"belt_1": {"run": True, "speed": 0.5}, ...}        (arrays as lists)
+    layout.read(buf, "belt_1/speed")                                           (one value, struct.unpack_from)
+    print(layout.table())                                                      (offset, type, path: for the PLC side)
+
+A channel (ChannelSpec, from a config file: channels(), channel(), at the end) is one TCP port of the gateway and its
+own two layouts: each client sees the fields it is given, under its own names.
 """
 
 from __future__ import annotations
@@ -26,13 +45,15 @@ import socket
 import struct
 import threading
 import time
+import zlib
+from dataclasses import dataclass, field as _dc_field
 from typing import Callable, NamedTuple
 
 MAGIC = b"\x12\x34\x56\x78"
 HEADER = 10
 TRAILER = 4
 MAX_PAYLOAD = 65536
-IO, LAYOUT_CHECK, TEXT, LAYOUT_JSON = 1, 7, 9, 12
+IO, LAYOUT_CHECK, TEXT, LAYOUT_JSON, HOLD = 1, 7, 9, 12, 13
 RECV_TIMEOUT = 1.0
 
 
@@ -356,8 +377,187 @@ class TcpClient:
             self._peer.close()
 
 
+# ---- the image: what each byte of a raw buffer is ------------------------------------------------------------------
+# type -> (struct code, bytes, PLC type)
+TYPES = {"BIT": ("", 0, "BOOL"), "BYTE": ("B", 1, "BYTE"), "WORD": ("H", 2, "WORD"), "DWORD": ("I", 4, "DWORD"),
+         "LWORD": ("Q", 8, "LWORD"), "INT": ("h", 2, "INT"), "DINT": ("i", 4, "DINT"), "REAL": ("f", 4, "REAL"),
+         "LREAL": ("d", 8, "LREAL")}
+_INTS = {"BYTE", "WORD", "DWORD", "LWORD", "INT", "DINT"}
+
+
+@dataclass(frozen=True)
+class Spec:
+    """A device kind's field: its type, name, and for an array its length (name[0] .. name[n-1], even n = 1)."""
+    type: str
+    name: str
+    count: int | None = None
+
+
+@dataclass(frozen=True)
+class Field:
+    device: str
+    name: str            # "speed", or "steer[2]" in an array
+    type: str
+    byte: int            # offset in the image
+    bit: int | None      # 0..7 for a BIT
+
+    @property
+    def path(self) -> str:
+        return f"{self.device}/{self.name}"
+
+
+def _clip(t: str, v) -> int:
+    code = TYPES[t][0]
+    lo, hi = {"B": (0, 255), "H": (0, 65535), "I": (0, 2**32 - 1), "Q": (0, 2**64 - 1), "h": (-2**15, 2**15 - 1),
+              "i": (-2**31, 2**31 - 1)}[code]
+    return min(hi, max(lo, int(round(v))))
+
+
+class Layout:
+    """A channel's image in one direction: devices [(id, kind, [Spec])], in order."""
+
+    def __init__(self, devices: list[tuple[str, str, list[Spec]]], endian: str = "LE"):
+        self.endian = "LE" if str(endian).upper() == "LE" else "BE"
+        self.devices = [(d, k, list(specs)) for d, k, specs in devices]
+        for _, _, specs in self.devices:
+            for s in specs:
+                if s.type not in TYPES:
+                    raise ValueError(f"unknown type {s.type!r} ({', '.join(TYPES)})")
+        fields: list[Field] = []
+        fmt = ["<" if self.endian == "LE" else ">"]
+        plan = []  # per device: (id, [(bit name, is array, index)] per bit byte, [(value name, type, is array, index)])
+        off = 0
+        for dev, _kind, specs in self.devices:
+            bits = [(s.name, s.count is not None, i) for s in specs if s.type == "BIT" for i in range(s.count or 1)]
+            vals = [(s.name, s.type, s.count is not None, i) for s in specs if s.type != "BIT" for i in range(s.count or 1)]
+            for j, (n, arr, i) in enumerate(bits):
+                fields.append(Field(dev, f"{n}[{i}]" if arr else n, "BIT", off + j // 8, j % 8))
+            nbytes = (len(bits) + 7) // 8
+            fmt.append("B" * nbytes)
+            off += nbytes
+            for n, t, arr, i in vals:
+                fields.append(Field(dev, f"{n}[{i}]" if arr else n, t, off, None))
+                fmt.append(TYPES[t][0])
+                off += TYPES[t][1]
+            plan.append((dev, bits, vals))
+        self.fields = fields
+        self.size = off
+        self._struct = struct.Struct("".join(fmt))
+        assert self._struct.size == self.size
+        self._plan = plan
+        slots, k = [], 0  # per field: (index in the struct's values, bit or None)
+        for _dev, bits, vals in plan:
+            slots += [(k + j // 8, j % 8) for j in range(len(bits))]
+            k += (len(bits) + 7) // 8
+            slots += [(k + j, None) for j in range(len(vals))]
+            k += len(vals)
+        self._slots, self._nraw = slots, k
+        self._by_path = {f.path: f for f in fields}
+        self.fingerprint = zlib.crc32(";".join(f"{f.byte}.{-1 if f.bit is None else f.bit}:{f.type}:{f.path}"
+                                               for f in fields).encode())
+
+    # ---- the simulator's side and the PLC's: a whole image ----------------------------------------------------------
+    def pack(self, values: dict[str, dict]) -> bytes:
+        """{device: {field: value}} -> the image; arrays as lists; what is missing is 0 (False)."""
+        args = []
+        for dev, bits, vals in self._plan:
+            d = values.get(dev) or {}
+            acc = 0
+            for j, (n, arr, i) in enumerate(bits):
+                v = d.get(n)
+                if arr:
+                    v = v[i] if v is not None and i < len(v) else False
+                if v:
+                    acc |= 1 << (j % 8)
+                if j % 8 == 7:
+                    args.append(acc)
+                    acc = 0
+            if len(bits) % 8:
+                args.append(acc)
+            for n, t, arr, i in vals:
+                v = d.get(n)
+                if arr:
+                    v = v[i] if v is not None and i < len(v) else 0
+                v = 0 if v is None else v
+                args.append(_clip(t, v) if t in _INTS else float(v))
+        return self._struct.pack(*args)
+
+    def unpack(self, buf) -> dict[str, dict]:
+        """The image -> {device: {field: value}}; arrays as lists."""
+        if len(buf) != self.size:
+            raise ValueError(f"an image of {len(buf)} bytes, the layout has {self.size}")
+        raw = self._struct.unpack(buf)
+        out, k = {}, 0
+        for dev, bits, vals in self._plan:
+            d: dict = {}
+            nb = (len(bits) + 7) // 8
+            for j, (n, arr, i) in enumerate(bits):
+                b = bool(raw[k + j // 8] >> (j % 8) & 1)
+                if arr:
+                    d.setdefault(n, []).append(b)
+                else:
+                    d[n] = b
+            k += nb
+            for n, _t, arr, i in vals:
+                if arr:
+                    d.setdefault(n, []).append(raw[k])
+                else:
+                    d[n] = raw[k]
+                k += 1
+            out[dev] = d
+        return out
+
+    # ---- flat: one value per field, in self.fields' order (the gateway maps fields between layouts) ---------------
+    def flat(self, buf) -> list:
+        raw = self._struct.unpack(buf)
+        return [raw[i] if b is None else bool(raw[i] >> b & 1) for i, b in self._slots]
+
+    def pack_flat(self, values) -> bytes:
+        args = [0] * self._nraw
+        for (i, b), f, v in zip(self._slots, self.fields, values):
+            if b is not None:
+                if v:
+                    args[i] |= 1 << b
+            elif f.type in _INTS:
+                args[i] = _clip(f.type, v or 0)
+            else:
+                args[i] = float(v or 0.0)
+        return self._struct.pack(*args)
+
+    # ---- one value, as a PLC reads it ---------------------------------------------------------------------------------
+    def field(self, path: str) -> Field:
+        return self._by_path[path]
+
+    def read(self, buf, path: str):
+        f = self._by_path[path]
+        if f.bit is not None:
+            return bool(buf[f.byte] >> f.bit & 1)
+        return struct.unpack_from(self._struct.format[0] + TYPES[f.type][0], buf, f.byte)[0]
+
+    # ---- for the other side ------------------------------------------------------------------------------------------
+    def describe(self) -> dict:
+        """The layout as data (JSON): what LAYOUT_JSON answers."""
+        return {"endian": self.endian, "size": self.size, "fingerprint": self.fingerprint,
+                "devices": [{"id": d, "kind": k, "fields": [[s.type, s.name, s.count] for s in specs]}
+                            for d, k, specs in self.devices]}
+
+    @classmethod
+    def from_description(cls, doc: dict) -> "Layout":
+        return cls([(d["id"], d["kind"], [Spec(*f) for f in d["fields"]]) for d in doc["devices"]], doc.get("endian", "LE"))
+
+    def table(self, title: str = "") -> str:
+        """Offset table: byte.bit, PLC type, path."""
+        lines = [f"{title}{' ' if title else ''}{self.size} bytes, {self.endian}, layout {self.fingerprint:08X}",
+                 f"{'offset':>8}  {'type':6}  path"]
+        for f in self.fields:
+            at = f"{f.byte}.{f.bit}" if f.bit is not None else f"{f.byte}"
+            lines.append(f"{at:>8}  {TYPES[f.type][2]:6}  {f.path}")
+        return "\n".join(lines)
+
+
 def check_payload(channel, endian: str = "LE", verdict: int | None = None) -> bytes:
-    """A LAYOUT_CHECK payload for a channel (studio/fieldbus/devices.py), with the server's verdict when answering."""
+    """A LAYOUT_CHECK payload for a channel (anything with .inputs and .outputs layouts), with the server's verdict
+    when answering."""
     return check_layouts(channel.inputs, channel.outputs, endian, verdict)
 
 
@@ -371,3 +571,140 @@ def read_check(payload: bytes, endian: str = "LE") -> tuple[tuple[int, int, int,
     s = struct.Struct(("<" if endian == "LE" else ">") + "IIII")
     vals = s.unpack_from(payload)
     return vals, (payload[16] if len(payload) > 16 else None)
+
+
+# ---- a channel's definition: its port and its own two images (a config file the gateway and the client share) ---------
+#
+#   host: 127.0.0.1                 # the gateway listens here (0.0.0.0: every interface); clients connect here
+#   endian: LE                      # every channel's, unless it says otherwise
+#   channels:
+#     plc:                          # a TCP client: a PLC, a robot cell, a test tool
+#       port: 5001
+#       node: 1                     # the client's node id in its frames
+#       inputs:                     # simulation -> this client: its devices and fields, in this order
+#         eye_2: [BIT blocked, DWORD edges]                  # the simulation's eye_2/blocked, eye_2/edges
+#         sorter_1: ["REAL steer[6]"]                        # an array (quoted: [ ] in a YAML list)
+#         clock: [LWORD t_ns, DWORD scan]
+#       outputs:                    # this client -> simulation
+#         lift_1: [BIT run, WORD level]
+#     unloader:
+#       port: 5002
+#       inputs:
+#         CHUTE: {from: chute_out, fields: [BIT full, "DWORD parcels = count"]}   # names of its own
+#       outputs:
+#         CHUTE: {from: chute_out, fields: [BIT empty]}
+#
+# A field is "TYPE name", "TYPE name[n]" or either with "= source": the simulation's field it is (in the device's
+# `from`, or "device/field"); without one, the field of the same name. The types are the image's (BIT .. LREAL); a
+# value is converted to the channel's type (a REAL level as a WORD: rounded). An output of the simulation belongs to
+# one channel at most; the gateway keeps the others where the line has them.
+@dataclass
+class ChannelSpec:
+    name: str
+    port: int
+    inputs: Layout | None              # None: the simulation's whole layout (the gateway without a config)
+    outputs: Layout | None
+    sources: dict[str, str] = _dc_field(default_factory=dict)   # input field path -> the simulation's field path
+    targets: dict[str, str] = _dc_field(default_factory=dict)   # output field path -> the simulation's field path
+    host: str = "127.0.0.1"
+    node: int = 1
+    endian: str = "LE"
+
+    def describe(self) -> dict:
+        return {"name": self.name, "inputs": self.inputs.describe() if self.inputs else None,
+                "outputs": self.outputs.describe() if self.outputs else None}
+
+
+def parse_field(text: str) -> tuple[Spec, str | None]:
+    """ "REAL steer[6] = sorter_1/steer" -> (Spec("REAL", "steer", 6), "sorter_1/steer")."""
+    head, _, src = str(text).partition("=")
+    parts = head.split()
+    if len(parts) != 2:
+        raise ValueError(f"a field is 'TYPE name' or 'TYPE name[n]' (and '= source'), not {text!r}")
+    t, name = parts[0].upper(), parts[1]
+    if t not in TYPES:
+        raise ValueError(f"{text!r}: unknown type {t} ({', '.join(TYPES)})")
+    count = None
+    if name.endswith("]"):
+        name, _, n = name[:-1].partition("[")
+        count = int(n)
+        if count < 1:
+            raise ValueError(f"{text!r}: an array of {count}")
+    if not name.replace("_", "a").isalnum():
+        raise ValueError(f"{text!r}: a name is letters, digits and _")
+    return Spec(t, name, count), (src.strip() or None)
+
+
+def _side(doc: dict | None, endian: str, where: str) -> tuple[Layout, dict[str, str]]:
+    devices, sources = [], {}
+    for dev, d in (doc or {}).items():
+        dev = str(dev)
+        if isinstance(d, dict):
+            sim_dev, items = str(d.get("from", dev)), d.get("fields") or []
+        else:
+            sim_dev, items = dev, d or []
+        specs = []
+        for item in items:
+            try:
+                s, src = parse_field(item)
+            except ValueError as e:
+                raise ValueError(f"{where}/{dev}: {e}") from None
+            specs.append(s)
+            src = src or s.name
+            src = src if "/" in src else f"{sim_dev}/{src}"
+            if s.count is None:
+                sources[f"{dev}/{s.name}"] = src
+            elif src.endswith("]"):
+                raise ValueError(f"{where}/{dev}/{s.name}: an array's source is an array (no index)")
+            else:
+                sources.update({f"{dev}/{s.name}[{i}]": f"{src}[{i}]" for i in range(s.count)})
+        devices.append((dev, sim_dev, specs))
+    return Layout(devices, endian), sources
+
+
+def load_config(path) -> dict:
+    """A config file: YAML (needs PyYAML) or JSON."""
+    import json
+    from pathlib import Path
+
+    text = Path(path).expanduser().read_text()
+    if str(path).endswith(".json"):
+        return json.loads(text)
+    import yaml
+
+    return yaml.safe_load(text) or {}
+
+
+def channels(config) -> list[ChannelSpec]:
+    """Every channel of a config (a file's path, or what load_config read)."""
+    doc = load_config(config) if not isinstance(config, dict) else config
+    host, endian = str(doc.get("host", "127.0.0.1")), str(doc.get("endian", "LE"))
+    out, ports = [], {}
+    for name, c in (doc.get("channels") or {}).items():
+        c = c or {}
+        e = str(c.get("endian", endian))
+        if "port" not in c:
+            raise ValueError(f"channel {name}: no port")
+        port = int(c["port"])
+        if port in ports:
+            raise ValueError(f"channels {ports[port]} and {name}: the same port {port}")
+        ports[port] = name
+        ins, src = _side(c.get("inputs"), e, f"{name}/inputs")
+        outs, dst = _side(c.get("outputs"), e, f"{name}/outputs")
+        out.append(ChannelSpec(str(name), port, ins, outs, src, dst, str(c.get("host", host)), int(c.get("node", 1)), e))
+    if not out:
+        raise ValueError("no channels")
+    return out
+
+
+def channel(config, name: str | None = None) -> ChannelSpec:
+    """One channel of a config: by name, or the only one."""
+    chans = channels(config)
+    if name is None:
+        if len(chans) > 1:
+            raise ValueError(f"which channel? {', '.join(c.name for c in chans)}")
+        return chans[0]
+    for c in chans:
+        if c.name == name:
+            return c
+    raise ValueError(f"no channel {name!r} (the config has {', '.join(c.name for c in chans)})")

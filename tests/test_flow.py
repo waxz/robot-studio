@@ -607,6 +607,33 @@ def test_external_controllers_stop_all_and_close(tmp_path):
         ext.close()
 
 
+def test_two_external_controllers_of_one_program_are_two_processes(tmp_path):
+    """Two clients of the fieldbus (studio:plc_mock twice, each its channel): keys "use" and "use#2", each its own
+    process; switching the first off leaves the second running under its key."""
+    from studio.external import ExternalControllers
+
+    proj_file = tmp_path / "project.yaml"
+    proj_file.write_text("schema_version: 1\nname: x\n")
+    (tmp_path / "a.py").write_text("import time\nwhile True:\n    time.sleep(1)\n")
+    ctrls = [{"use": "a.py", "type": "external", "args": "--channel one"}, {"use": "a.py", "type": "external", "args": "--channel two"}]
+    proj = Project.model_validate({"name": "x", "controllers": ctrls})
+    ext = ExternalControllers(ask=False)
+    try:
+        assert [k for k, _ in ext.keyed(proj)] == ["a.py", "a.py#2"]
+        ext.sync(proj, proj_file)
+        procs = ext.state()["procs"]
+        assert set(procs) == {"a.py", "a.py#2"} and procs["a.py"]["pid"] != procs["a.py#2"]["pid"]
+        assert procs["a.py#2"]["args"] == "--channel two"
+        pid2 = procs["a.py#2"]["pid"]
+        ext.sync(Project.model_validate({"name": "x", "controllers": [{**ctrls[0], "enabled": False}, ctrls[1]]}), proj_file)
+        procs = ext.state()["procs"]
+        assert set(procs) == {"a.py#2"} and procs["a.py#2"]["pid"] == pid2 and procs["a.py#2"]["state"] == "running"
+        ext.action("a.py#2", "stop")
+        assert ext.state()["procs"]["a.py#2"]["state"] == "stopped"
+    finally:
+        ext.close()
+
+
 @pytest.mark.skipif(not MUJOCO_PY.exists(), reason="no MuJoCo venv")
 def test_opening_another_project_stops_the_external_controllers(tmp_path):
     """Opening another project stops the last one's external controllers before it builds, and a project that does

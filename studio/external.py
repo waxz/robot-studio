@@ -3,8 +3,8 @@ any command), started and stopped by the studio, their output kept as a log (the
 
 An entry `{use, type: external, args, enabled}` runs as
   studio:robot_program      python -m studio.robot_program PROJECT ARGS          (args: --robot ID ...)
-  studio:fieldbus_gateway   python -m studio.fieldbus.gateway PROJECT ARGS       (args: --port 5001 --host ...)
-  studio:plc_mock           python -m studio.fieldbus.plc_mock PROJECT ARGS      (args: --port 5001 --program F)
+  studio:fieldbus_gateway   python -m studio.fieldbus.gateway PROJECT ARGS       (args: --config fieldbus.yaml)
+  studio:plc_mock           python -m studio.fieldbus.plc_mock PROJECT ARGS      (args: --config F --channel C --program F)
   a .py file with step(io)  python -m studio.external_controller FILE --project PROJECT ARGS   (a PLC: via the IO bridge)
   another .py file          python FILE ARGS
   anything else             the command itself, ARGS after it (a C++ program speaking fastmq ...)
@@ -244,6 +244,18 @@ class ExternalControllers:
     def key(use: str) -> str:
         return use
 
+    @staticmethod
+    def keyed(project) -> list[tuple[str, object]]:
+        """The project's external controllers (on or off) with their keys: the use, and for a second entry of the
+        same use "use#2" (two clients of the fieldbus, each its own process); the web UI numbers them the same."""
+        out, seen = [], {}
+        for c in project.controllers:
+            if c.type != "external":
+                continue
+            seen[c.use] = seen.get(c.use, 0) + 1
+            out.append((c.use if seen[c.use] == 1 else f"{c.use}#{seen[c.use]}", c))
+        return out
+
     # ---- approval: a project's commands run only once allowed --------------------------------------------------
     @staticmethod
     def _entry_id(project_path: Path, use: str, args: str) -> str:
@@ -271,7 +283,7 @@ class ExternalControllers:
     def sync(self, project, project_path: Path | None, simulator_ok: bool = True) -> None:
         with self._lock:
             self._last = (project, project_path, simulator_ok)
-            want = {self.key(c.use): c for c in project.external_controllers()} if project_path and simulator_ok else {}
+            want = {k: c for k, c in self.keyed(project) if c.enabled} if project_path and simulator_ok else {}
             self.note = "" if project_path else "save the project: an external controller reads its file"
             if project_path and not simulator_ok:
                 self.note = "external controllers run beside MuJoCo: switch the simulator to MuJoCo"
@@ -300,10 +312,10 @@ class ExternalControllers:
                 if p is not None and p.args == c.args and p.cwd == Path(project_path).parent:
                     if p.state == "running" or p.state in ("exited", "failed", "stopped") and p.proc is not None:
                         continue  # running, or ended / stopped by hand: left as it is
-                self.procs[key] = self._new(c.use, c.args, Path(project_path))
+                self.procs[key] = self._new(key, c.use, c.args, Path(project_path))
                 self.procs[key].start()
 
-    def _new(self, use: str, args: str, project_path: Path) -> Process:
+    def _new(self, key: str, use: str, args: str, project_path: Path) -> Process:
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join([str(STUDIO_ROOT), *[x for x in [env.get("PYTHONPATH")] if x]])
         env["PYTHONUNBUFFERED"] = "1"
@@ -311,7 +323,7 @@ class ExternalControllers:
         from studio.robot_link import namespace
 
         env["STUDIO_LINK_NS"] = namespace()
-        return Process(self.key(use), use, args, command_of(use, args, project_path), project_path.parent, env,
+        return Process(key, use, args, command_of(use, args, project_path), project_path.parent, env,
                        self._on_change)
 
     def action(self, use: str, what: str) -> None:

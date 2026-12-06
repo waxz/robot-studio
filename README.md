@@ -298,21 +298,41 @@ byte offset with no parser. Each kind of device has its feedback (to the PLC) an
 conveyors (running, speed; run, speed set point), diverters (push), elevators (level), wheel sorters (a steer angle
 per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, each beam, edges; a top
 curtain's measurement). A device is its BOOLs packed first, then its values unaligned (REAL, WORD, DWORD, ...),
-little-endian by default; the line's channel is its devices kind by kind, then the clock. The PLC computes the same
-layout from the project file and both check its CRC-32 fingerprint when it connects. Three pieces, any order:
+little-endian by default; the line's channel is its devices kind by kind, then the clock. The inner controller
+sends the whole line to the gateway (fastmq); the gateway gives each TCP client a channel of its own: a config file
+(`fieldbus.yaml`) lists each channel's port and the fields of its input and output images, in its order and under
+its names, and the client reads the same file (`studio/fieldbus/tcp.py`: the format; it is all a client needs).
+Both ends check the channel's CRC-32 fingerprint when a client connects. The pieces, any order:
 
     controllers:
       - {use: "studio:fieldbus.py"}                                   # inner: the images, every scan (4 ms)
-      - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}            # fastmq <-> TCP server
-      - {use: "studio:plc_mock", type: external, args: "--port 5001 --program my_plc.py"}  # or your PLC
+      - {use: "studio:fieldbus_gateway", type: external, args: "--config fieldbus.yaml"}   # a TCP port per channel
+      - {use: "studio:plc_mock", type: external, args: "--config fieldbus.yaml --channel plc --program my_plc.py"}
 
-`examples/fieldbus_line` runs these three (`~/.venv-studio/bin/studio serve examples --project fieldbus_line`, then
-Play; a PLC of your own can connect to port 5001 beside the mock). Beside the line it has a 120 m loop the PLC keeps
+    # fieldbus.yaml
+    channels:
+      plc:
+        port: 5001
+        inputs:  {eye_1: [BIT blocked, DWORD edges], clock: [LWORD t_ns, DWORD scan]}
+        outputs: {belt_in: [BIT run], clock: [LWORD ack_ns, DWORD scan]}
+      panel:                                                          # names of its own
+        port: 5002
+        inputs:  {EYE: {from: eye_1, fields: ["DWORD parcels = edges"]}}
+
+An output belongs to one channel at most; the gateway keeps the others where the line has them (and answers a
+client's HOLD with its outputs as they are, its first image: connecting changes nothing). Without `--config` the
+gateway serves the whole line on `--port`, and plc_mock without one takes the gateway's layout (LAYOUT_JSON).
+`python -m studio.fieldbus.gateway examples/fieldbus_line --write-config all.yaml` writes a config of every signal
+to cut down.
+
+`examples/fieldbus_line` runs these with two clients (`~/.venv-studio/bin/studio serve examples --project
+fieldbus_line`, then Play): `plc.py` on the channel "plc" (port 5001) and `unloader.py` on "unloader" (port 5002, the
+chute it empties under names of its own); a PLC of your own can connect to a port beside them. Beside the line it has a 120 m loop the PLC keeps
 at 200 parcels (4 ms Euler steps, as long_line): at 1x with the gateway and the PLC the cycle uses 45-50 % of its
 budget on w1 when the loop is full (peaks near 80 %). A sensor is read only while a parcel is near it and a motor's parts move only when it moves, so idle
 equipment costs almost nothing; the rest is MuJoCo's contacts.
-`python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout` prints every signal's offset and PLC type
-for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
+`python -m studio.fieldbus.plc_mock examples/fieldbus_line --config fieldbus.yaml --channel plc --print-layout`
+prints the channel's offset and PLC type of each signal for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
 = False`. The PLC copies the inputs' clock into its outputs: at 1x its answer is applied at the next scan (4.0 ms of
 simulated time, every scan, measured through fastmq, TCP and a Python PLC). The same frames and layouts connect two
 programs without the simulator: a robot cell as a TCP server with its `Robot` channel (start, program, target in;
@@ -421,8 +441,9 @@ above.
   The cell's PLC program and the arm's robot program are external controllers (their own processes); the IO bridge
   is the inner one.
 - `examples/fieldbus_line`: conveyor_line run by a PLC over TCP: the fieldbus inner controller, the gateway (a TCP
-  server on port 5001) and `plc.py`, the line's logic as a PLC program on raw I/O images (edge counters, timers, a
-  photo eye at the lift's deck end), run by plc_mock, and a 120 m loop of 200 parcels. Measured at 1x: every answer
+  port per channel of `fieldbus.yaml`) and two clients run by plc_mock: `plc.py`, the line's logic as a PLC program
+  on raw I/O images (edge counters, timers, a photo eye at the lift's deck end), and `unloader.py`, which empties a
+  chute on its own channel; and a 120 m loop of 200 parcels. Measured at 1x: every answer
   applied at the next 4 ms scan, 45-50 % of the cycle budget used.
 - `examples/robots`: the shared robot library they use.
 

@@ -2,12 +2,13 @@
 # moved out of the simulator into plc.py, a PLC program that sees only the raw I/O images.
 #   studio:fieldbus.py        inner controller: every scan (4 ms) the line's feedback as a raw image over fastmq,
 #                             the PLC's output image applied as commands
-#   studio:fieldbus_gateway   external process: fastmq <-> TCP server on port 5001 (any PLC or tool can connect)
-#   studio:plc_mock           external process: a PLC as a TCP client running plc.py on each input image
-# The PLC computes the channel from this file and checks it against the simulation's (LAYOUT_CHECK). The signal
-# table (offsets, PLC types) for a real PLC:
-#   ~/.venv-studio/bin/python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout
-# Run it (Controllers shows the three; the PLC's log is its process log; a PLC of your own connects to port 5001):
+#   studio:fieldbus_gateway   external process: fastmq <-> TCP, a port per channel of fieldbus.yaml, each with its
+#                             own input and output images: "plc" on 5001, "unloader" on 5002
+#   studio:plc_mock (twice)   external processes: TCP clients, plc.py on the channel "plc", unloader.py on "unloader"
+# Each client takes its channel from fieldbus.yaml and checks it against the gateway's (LAYOUT_CHECK). A channel's
+# signal table (offsets, PLC types) for a real PLC:
+#   ~/.venv-studio/bin/python -m studio.fieldbus.plc_mock examples/fieldbus_line --config fieldbus.yaml --channel plc --print-layout
+# Run it (Controllers shows them; each client's log is its process log; a PLC of your own connects to its port):
 #   ~/.venv-studio/bin/studio serve examples --project fieldbus_line        then Play
 schema_version: 1
 name: Fieldbus line (a PLC over TCP)
@@ -18,8 +19,9 @@ physics:
   mujoco: {timestep: 0.004, integrator: Euler}
 controllers:
   - {use: "studio:fieldbus.py"}
-  - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}
-  - {use: "studio:plc_mock", type: external, args: "--port 5001 --program plc.py"}
+  - {use: "studio:fieldbus_gateway", type: external, args: "--config fieldbus.yaml"}
+  - {use: "studio:plc_mock", type: external, args: "--config fieldbus.yaml --channel plc --program plc.py"}
+  - {use: "studio:plc_mock", type: external, args: "--config fieldbus.yaml --channel unloader --program unloader.py"}
 elements:
   - {id: ground, type: ground}
   - {id: source_1, type: generator, kind: source, pose: {pos: [0.1, 0, 0]},

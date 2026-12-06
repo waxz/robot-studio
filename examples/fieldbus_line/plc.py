@@ -1,5 +1,5 @@
-"""The fieldbus line's PLC program, run by studio:plc_mock (a TCP client of the simulation's fieldbus gateway) on each
-input image. It sees only what a PLC would: plc.inputs[device][field] (the feedback image: bits, counts, speeds) and
+"""The fieldbus line's PLC program, run by studio:plc_mock (a TCP client of the simulation's fieldbus gateway, the
+channel "plc" of fieldbus.yaml: port 5001, the signals it lists) on each input image. It sees only what a PLC would: plc.inputs[device][field] (the feedback image: bits, counts, speeds) and
 writes plc.outputs[device][field] (the command image, kept from cycle to cycle). No parcel positions, no notes: the
 same line logic as examples/conveyor_line/controller.py, written as a PLC writes it, with edge counters and timers.
 
@@ -9,7 +9,7 @@ same line logic as examples/conveyor_line/controller.py, written as a PLC writes
   unloads, and comes back down when its deck has been empty for a while
 - eye_3 at the end of the upper curve makes the wheel sorter send every second parcel down the side chute
 - the light curtain scan_1 measures each parcel: its size goes to the log
-- chute_out keeps parcels: when it is full, source_1 stops; it is emptied after 5 s and the source goes on
+- chute_out keeps parcels: while it is full, source_1 stops (unloader.py, on its own channel, empties it)
 - the loop (a long_line beside it): loop_src on while fewer than LOOP_FILL of its parcels are out; eye_loop's count
 """
 
@@ -53,7 +53,7 @@ def pulses_active(plc, name: str) -> bool:
 
 def reset(plc):
     plc.memory.update(trace=False, seen2=0, queue=[], pushes=0, seen3=0, phase="load", measured=None)
-    plc.log("PLC program started: diverter, lift, sorter, measuring, chute_out")
+    plc.log("PLC program started: diverter, lift, sorter, measuring, source")
 
 
 def step(plc):
@@ -117,10 +117,5 @@ def step(plc):
         plc.log(f"loop: {i['loop_src']['active']} parcels out, {m['laps']} passed eye_loop in the last minute")
         m["lap_t"], m["laps"] = plc.t, 0
 
-    # chute_out full: stop the source; empty it after 5 s, then the source goes on
-    full = i["chute_out"]["full"]
-    o["source_1"]["on"] = not full
-    o["chute_out"]["empty"] = timer(plc, "full", 5.0, full)
-    if o["chute_out"]["empty"] and not m.get("emptied"):
-        plc.log(f"chute_out full ({i['chute_out']['count']} parcels): emptied")
-    m["emptied"] = o["chute_out"]["empty"]
+    # chute_out full: the source stops until it is emptied (by the unloader, on its own channel)
+    o["source_1"]["on"] = not i["chute_out"]["full"]
