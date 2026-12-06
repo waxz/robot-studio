@@ -1,6 +1,6 @@
 """M1: project model, MuJoCo worker (through the real protocol), and the viser app.
 
-Worker and app tests need a MuJoCo venv; they use ~/.venv-robot when it exists (or STUDIO_TEST_MUJOCO_PYTHON).
+Worker and app tests need a MuJoCo venv; the one studio.toml names, or STUDIO_TEST_MUJOCO_PYTHON.
 """
 
 import os
@@ -16,7 +16,7 @@ from studio.worker_client import WorkerClient, WorkerError
 
 ASSETS = Path(__file__).parent / "assets"
 ARM = ASSETS / "arm.urdf"
-MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studio.toml's)
 ANYMAL = Path(__file__).parents[1] / "examples" / "robots" / "anymal_d" / "urdf" / "anymal_d_grandtour.urdf"
 needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
 

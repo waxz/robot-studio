@@ -71,10 +71,10 @@ def test_smoke_skipped_without_eula_or_packages(fake_smoke, monkeypatch):
     assert [c.status for c in out] == ["ok", "info"]
 
 
-ROBOT_PY = Path("~/.venv-robot/bin/python").expanduser()
+from _env import MUJOCO_PY as ROBOT_PY  # noqa: E402
 
 
-@pytest.mark.skipif(not ROBOT_PY.exists(), reason="no MuJoCo venv at ~/.venv-robot")
+@pytest.mark.skipif(not ROBOT_PY.exists(), reason="no MuJoCo venv")
 def test_real_mujoco_smoke(tmp_path, monkeypatch):
     monkeypatch.setattr(checks, "LOG_DIR", tmp_path)
     out = run_smoke("mujoco", str(ROBOT_PY), "mujoco_smoke.py", timeout=300, gif=True)

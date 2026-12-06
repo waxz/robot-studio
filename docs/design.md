@@ -944,6 +944,24 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   That is for batch work (many copies of a line for tuning or RL), not one line in real time with a PLC. Found on
   the way: MuJoCo 4.1 on the CPU steps the same state in 0.72-0.75 ms against 3.11's 1.04-1.07 (with 968 contacts
   against 1035: its collisions changed), a 30 % gain worth an upgrade once checked.
+- MuJoCo 4.1 (2026-12-06): a venv of its own (`~/.venv-mujoco4`: mujoco 4.1, numpy, trimesh with its loaders,
+  mjviser, fastmq) named in studio.toml; the code needed no change (186 tests pass; the tests now take the
+  interpreter studio.toml names). Outcomes against 3.11, same simulated time: conveyor_line, long_line and
+  pallet_line the same to the parcel, fieldbus_line one lift parcel more; merge_demo not: about half its parcels
+  reach the sorter (eye_sort 24 against 52 in 90 s). Its parcels stop at the sorter's entry, where the wheels stand
+  8 mm above the belt feeding it (`wheel_sorter`: tops at height + 8 mm) after a 48 mm gap: each parcel climbs
+  that step on its leading edge, and MuJoCo 4's native CCD (one point against a wheel's cylinder) leaves some on
+  the edge, caught by the end frames. Native CCD off gives merge_demo 3.11's counts but changes conveyor_line's
+  sorter (5 to 1 parcels down its chute), and flush wheels change merge_demo's split on 3.11 too (44:22 in place
+  of 24:39): the entry needs its own look. Speed in the app, fieldbus_line full (150 s at 1x, gateway and PLC): a
+  step 1.5-1.8 ms, 37-45 % of the budget, peaks 55-60 % (3.11: 1.8-2.0, peaks 75-81 %).
+- Fewer contacts, evaluated (fieldbus_line full, MuJoCo 4.1): 989 contacts, 913 of them parcel on belt, box face
+  on box face: 4 corners per pair (a box needs 3 to stand), already condim 1 (one constraint row each: the
+  traction sets the speed, no friction needed); the other contacts have condim 3. Per step 740 us: collision 235
+  (broad phase 102, narrow 133), constraints made 104, solved 250 (4 iterations, 187 islands). Legs and braces
+  out of the collision (327 geoms, 5 contacts) save 5 % (the broad phase); the frames carry parcels (268 contacts
+  go with them), so they stay. Fewer points per parcel would need another parcel shape (spheres under a box), a
+  change of behaviour, not a setting.
 - The browser and the simulation's cycle. The TCP gateway and the PLC are processes of their own; the browser's
   work was not: each frame the app sent the worker a frame's steps, waited for the reply, then drew it (the poses
   into viser, the contacts, the panel's events) before sending the next, and the worker sat idle meanwhile, its next

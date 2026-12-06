@@ -12,7 +12,7 @@ from studio.config import AppConfig, SimulatorConfig
 from studio.project import load_project
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "anymal_d" / "project.yaml"
-MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studio.toml's)
 ISAAC_PY = Path(os.environ.get("STUDIO_TEST_ISAAC_PYTHON", "~/.venv-isaac/bin/python")).expanduser()
 
 

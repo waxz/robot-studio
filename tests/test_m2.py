@@ -1,6 +1,6 @@
 """M2: props and generated shapes, physics settings per simulator, and project editing (undo, save, open).
 
-Worker and app tests need a MuJoCo venv (~/.venv-robot or STUDIO_TEST_MUJOCO_PYTHON). The Isaac test starts Isaac Sim
+Worker and app tests need a MuJoCo venv (studio.toml's, or STUDIO_TEST_MUJOCO_PYTHON). The Isaac test starts Isaac Sim
 with PhysX, which takes minutes: it runs only with STUDIO_TEST_ISAAC_PHYSX=1 (and ~/.venv-isaac or
 STUDIO_TEST_ISAAC_PYTHON).
 """
@@ -20,7 +20,7 @@ from studio.worker_client import WorkerClient
 from studio.workers.shapes import expand, rpy_quat
 
 ASSETS = Path(__file__).parent / "assets"
-MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studio.toml's)
 ISAAC_PY = Path(os.environ.get("STUDIO_TEST_ISAAC_PYTHON", "~/.venv-isaac/bin/python")).expanduser()
 needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
 needs_isaac_physx = pytest.mark.skipif(not (ISAAC_PY.exists() and os.environ.get("STUDIO_TEST_ISAAC_PHYSX")),

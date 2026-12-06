@@ -217,7 +217,7 @@ def test_builtin_checked_move(builtin):
 
 
 def test_builtin_agrees_with_mujoco(builtin):
-    mujoco_py = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+    from _env import MUJOCO_PY as mujoco_py
     if not mujoco_py.exists():
         pytest.skip("no MuJoCo venv")
     from studio.project import load_project, worker_payload

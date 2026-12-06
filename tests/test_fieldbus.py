@@ -182,7 +182,7 @@ def test_a_robot_cell_as_server_and_a_plc_as_its_client():
 
 
 # ---- the milestone: inner controller <=(fastmq)=> gateway (TCP server) <=(TCP)=> plc_mock -------------------------------
-MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studio.toml's)
 
 
 @pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")

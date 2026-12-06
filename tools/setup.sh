@@ -193,7 +193,7 @@ if want mujoco; then
   info "[mujoco] $MUJOCO_VENV"
   venv "$MUJOCO_VENV"
   [ "$WITH_TORCH" = 0 ] || torch_into "$MUJOCO_VENV" "$TORCH_VER"
-  PKGS=("mujoco>=3.2" numpy trimesh pillow pycollada mjviser)  # the worker runs studio's URDF and mesh code
+  PKGS=("mujoco>=4.1" numpy trimesh pillow pycollada mjviser)  # the worker runs studio's URDF and mesh code
   [ -n "$DRIVER_CUDA" ] && PKGS+=(mujoco-warp)  # GPU MuJoCo (Warp)
   run "${UV[@]}" --python "$MUJOCO_VENV/bin/python" "${PKGS[@]}"
 fi

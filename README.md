@@ -344,7 +344,7 @@ tools/setup.sh --dry-run          # print the commands, change nothing
 |---|---|---|
 | `cuda` | the CUDA toolkit (nvcc) from NVIDIA's apt repository, matched to the driver; `--driver` also installs Ubuntu's recommended NVIDIA driver (then reboot and run it again) | `/usr/local/cuda` |
 | `studio` | the app: viser, Pinocchio, python-fcl, yourdfpy, xacro, EAIK, ezdxf, Playwright | `~/.venv-studio` |
-| `mujoco` | MuJoCo, MuJoCo Warp, the mesh loaders, PyTorch for the driver's CUDA (`--no-torch`, `--torch VER`) | `~/.venv-mujoco` |
+| `mujoco` | MuJoCo 4.1 or newer (about 30 % faster than 3.11 on the conveyor lines), MuJoCo Warp, the mesh loaders, PyTorch for the driver's CUDA (`--no-torch`, `--torch VER`) | `~/.venv-mujoco` |
 | `isaac` | Isaac Sim 6.2 with urdf-usd-converter and PyTorch 2.11 (`--isaacsim`, `--isaac-torch`); asks you to accept the NVIDIA Omniverse EULA (`--accept-eula`). Needs an RTX GPU with 8 GB or more and Ubuntu 22.04 or newer; about 25 GB | `~/.venv-isaac-sim` |
 
 It is safe to re-run: existing venvs (`--mujoco-venv`, `--isaac-venv`, `--studio-venv`) are reused and nothing installed
@@ -371,7 +371,8 @@ uv pip install --python ~/.venv-mujoco/bin/python git+https://github.com/waxz/fa
 ```
 
 A simulator venv is named in `studio.toml` as `python = ".../bin/python"` under `[simulators.mujoco]` or
-`[simulators.isaac]` (Isaac also needs `accept_eula = true`); `studio doctor` lists what it is missing.
+`[simulators.isaac]` (Isaac also needs `accept_eula = true`); `studio doctor` lists what it is missing. The worker tests run the
+interpreter `studio.toml` names (or `STUDIO_TEST_MUJOCO_PYTHON`).
 
 ## Command line
 

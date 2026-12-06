@@ -1,6 +1,6 @@
 """Material flow (studio/workers/flow.py, MuJoCo): conveyors carry parcels at their motor's speed, curved ones round the
 curve, a diverter pushes them off, an elevator lifts them, a wheel sorter steers them, sources spawn and chutes count,
-sensors see them, and the commands change it all while running. Needs the MuJoCo venv (~/.venv-robot or
+sensors see them, and the commands change it all while running. Needs the MuJoCo venv (studio.toml's, or
 STUDIO_TEST_MUJOCO_PYTHON)."""
 
 import os
@@ -13,7 +13,7 @@ from studio.project import Project, worker_payload
 from studio.worker_client import WorkerClient
 from studio.workers.shapes import arc_sweep, expand
 
-MUJOCO_PY = Path(os.environ.get("STUDIO_TEST_MUJOCO_PYTHON", "~/.venv-robot/bin/python")).expanduser()
+from _env import MUJOCO_PY  # noqa: E402  (STUDIO_TEST_MUJOCO_PYTHON, else studio.toml's)
 needs_mujoco = pytest.mark.skipif(not MUJOCO_PY.exists(), reason=f"no MuJoCo venv at {MUJOCO_PY}")
 
 
