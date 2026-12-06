@@ -22,6 +22,8 @@ commands on this machine, so a public URL must never open it without one). Put a
 front as well where it has one (Cloudflare Access).
 
     GET  /                       the page
+    GET  /login, POST /login     sign in (a domain name, another machine): the access key -> a session cookie
+    GET  /logout                 its session ended
     *    /viser/...              the 3D view (viser), proxied
     GET  /static/<file>          studio/web/<file>; /static/plotly.min.js from the plotly package
     GET  /api/config             {"viser_path"}
@@ -129,6 +131,7 @@ class StudioWeb:
         # here when none is configured
         self.access_key = access_key or (secrets.token_urlsafe(24) if self.allowed_hosts or not _loopback(host) else None)
         handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock(),
+                                                "sessions_scope": id(self),
                                                 "allowed_hosts": self.allowed_hosts, "access_key": self.access_key})
         self.httpd = ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
@@ -185,12 +188,66 @@ SERIAL = {"/api/fieldbus", "/api/edit", "/api/undo", "/api/redo", "/api/save", "
 MAX_JSON = 16 * 1024 * 1024  # a panel request is small; a drawing goes through /api/upload_drawing
 
 
+# ---- signing in (a domain name, another machine) ----------------------------------------------------------------------
+SESSION_S = 30 * 24 * 3600  # a session cookie's life
+FAILS_PER_MIN = 20          # wrong keys a minute, from everyone together; then sign-in waits
+_SESSIONS: dict[int, dict[str, float]] = {}  # per server (its id): session token -> until (time.time())
+_FAILS: list[float] = []
+_SESSIONS_LOCK = threading.Lock()
+
+_LOGIN_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot Studio: Sign in</title>
+<style>
+  :root { --bg: #f4f5f7; --fg: #1f2937; --card: #ffffff; --line: #d1d5db; --muted: #6b7280; --btn: #111827;
+          --btn-hover: #374151; --code: #f3f4f6; --err: #b91c1c; --err-bg: #fef2f2; --err-line: #fecaca; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111318; --fg: #e5e7eb; --card: #1b1e25; --line: #374151; --muted: #9ca3af; --btn: #2563eb;
+            --btn-hover: #1d4ed8; --code: #262a33; --err: #fca5a5; --err-bg: #2a1215; --err-line: #7f1d1d; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); display: flex;
+         align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+  .card { background: var(--card); padding: 32px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+          width: 100%; max-width: 380px; }
+  h3 { margin: 0 0 20px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  input { width: 100%; padding: 10px 12px; font-size: 15px; color: var(--fg); background: var(--card);
+          border: 1px solid var(--line); border-radius: 8px; outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
+  input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15); }
+  button { width: 100%; margin-top: 12px; padding: 10px; font-size: 15px; font-weight: 500; color: #ffffff;
+           background: var(--btn); border: none; border-radius: 8px; cursor: pointer; transition: background 0.15s; }
+  button:hover { background: var(--btn-hover); }
+  .error { margin-top: 12px; padding: 8px 12px; font-size: 13px; color: var(--err); background: var(--err-bg);
+           border: 1px solid var(--err-line); border-radius: 6px; }
+  .hint { margin: 18px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+  code { background: var(--code); padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h3>Robot Studio</h3>
+  <form method="post" action="/login">
+    <input type="password" name="key" placeholder="Access key" autocomplete="current-password" required autofocus>
+    <button type="submit">Sign in</button>
+  </form>
+  {error}
+  <p class="hint">The key is printed where the studio was started (or <code>[server] access_key</code>).</p>
+</div>
+</body>
+</html>
+"""
+
+
 class _Handler(BaseHTTPRequestHandler):
     app = None  # set by StudioWeb
     token = ""  # set by StudioWeb
     allowed_hosts: frozenset = frozenset()  # set by StudioWeb: domain names, each needing the access key
     access_key: str | None = None
-    KEY_COOKIE = "studio_key"
+    KEY_COOKIE = "studio_session"
+    sessions_scope = 0  # set by StudioWeb: its sessions
     lock = None  # set by StudioWeb: see SERIAL
     protocol_version = "HTTP/1.1"
     timeout = 120  # s: a connection that sends nothing for this long is closed (a slow or stalled client)
@@ -241,20 +298,40 @@ class _Handler(BaseHTTPRequestHandler):
             raise ValueError(f"a request body of {self.headers.get('Content-Length')} bytes (at most {limit})")
         return n
 
-    def _signed_in(self) -> bool:
+    def _session(self) -> str:
         from http.cookies import CookieError, SimpleCookie
 
-        if not self.access_key:
-            return False
         try:
             c = SimpleCookie(self.headers.get("Cookie") or "")
         except CookieError:
+            return ""
+        return c[self.KEY_COOKIE].value if self.KEY_COOKIE in c else ""
+
+    def _signed_in(self) -> bool:
+        """A session cookie made at sign-in (a random token, never the key itself), not expired."""
+        if not self.access_key:
             return False
-        got = c[self.KEY_COOKIE].value if self.KEY_COOKIE in c else ""
-        return hmac.compare_digest(got.encode(), self.access_key.encode())
+        got, now = self._session(), time.time()
+        with _SESSIONS_LOCK:
+            until = _SESSIONS.get(self.sessions_scope, {}).get(got)
+            return until is not None and until > now
+
+    def _https(self) -> bool:
+        """The browser's side is HTTPS (a tunnel or proxy says so, or it is reached by its domain name)."""
+        return self.headers.get("X-Forwarded-Proto", "").lower() == "https" or not _host_ok(self.headers.get("Host"))
+
+    def _logout(self) -> None:
+        with _SESSIONS_LOCK:
+            _SESSIONS.get(self.sessions_scope, {}).pop(self._session(), None)
+        self.send_response(303)
+        self.send_header("Set-Cookie", f"{self.KEY_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        self.send_header("Location", "/login")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _login(self) -> None:
-        """GET: the sign-in form; POST (key=...): the key checked, a cookie set (30 days), back to the page."""
+        """GET: the sign-in form; POST (key=...): the key checked, a session cookie (30 days), back to the page. Wrong
+        keys: a second each, and at most FAILS_PER_MIN a minute from everyone together (guessing in parallel)."""
         from urllib.parse import parse_qs
 
         error = ""
@@ -263,23 +340,33 @@ class _Handler(BaseHTTPRequestHandler):
                 n = self._length(4096)
             except ValueError as e:
                 return self._send(413, str(e).encode(), "text/plain")
-            key = parse_qs(self.rfile.read(min(n, 4096)).decode(errors="replace")).get("key", [""])[0] if n else ""
-            if self.access_key and hmac.compare_digest(key.encode(), self.access_key.encode()):
+            key = parse_qs(self.rfile.read(n).decode(errors="replace")).get("key", [""])[0] if n else ""
+            now = time.time()
+            with _SESSIONS_LOCK:
+                _FAILS[:] = [t for t in _FAILS if t > now - 60.0]
+                locked = len(_FAILS) >= FAILS_PER_MIN
+            if locked:
+                error = "Too many wrong keys: wait a minute."
+            elif self.access_key and hmac.compare_digest(key.encode(), self.access_key.encode()):
+                token = secrets.token_urlsafe(32)
+                with _SESSIONS_LOCK:
+                    s = _SESSIONS.setdefault(self.sessions_scope, {})
+                    for k in [k for k, until in s.items() if until <= now]:
+                        del s[k]
+                    s[token] = now + SESSION_S
                 self.send_response(303)
-                self.send_header("Set-Cookie", f"{self.KEY_COOKIE}={key}; Path=/; Max-Age=2592000; HttpOnly; Secure; "
-                                 "SameSite=Strict")
+                self.send_header("Set-Cookie", f"{self.KEY_COOKIE}={token}; Path=/; Max-Age={SESSION_S}; HttpOnly; "
+                                 + ("Secure; " if self._https() else "") + "SameSite=Strict")
                 self.send_header("Location", "/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            time.sleep(1.0)  # a wrong key: slowly
-            error = "<p style='color:#c33'>Wrong key.</p>"
-        page = ("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
-                "<title>Robot Studio: sign in</title><body style='font:15px system-ui;max-width:360px;margin:15vh auto'>"
-                "<h3>Robot Studio</h3><form method='post' action='/login'>"
-                "<input type='password' name='key' placeholder='access key' autofocus style='width:100%;padding:6px'>"
-                "<button style='margin-top:8px;padding:6px 14px'>Sign in</button></form>" + error +
-                "<p style='color:#777'>The key is printed where the studio was started (or [server] access_key).</p>")
+            else:
+                with _SESSIONS_LOCK:
+                    _FAILS.append(now)
+                time.sleep(1.0)  # a wrong key: slowly
+                error = "Wrong key."
+        page = _LOGIN_PAGE.replace("{error}", f"<div class='error'>{error}</div>" if error else "")
         self._send(401 if error else 200, page.encode(), "text/html; charset=utf-8")
 
     def log_message(self, *args):  # quiet
@@ -366,6 +453,8 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/login":
             return self._login()
+        if path == "/logout":
+            return self._logout()
         if path == "/viser" and self.headers.get("Upgrade", "").lower() == "websocket":
             return self._proxy_viser()  # viser's client opens its websocket at its page URL without the slash
         if path == "/viser":

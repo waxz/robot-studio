@@ -201,11 +201,15 @@ def test_allowed_host_needs_the_access_key():
         assert req("POST", "/login", body="key=guess", headers=form)[0] == 401
         assert req("POST", "/login", body="key=x", headers={**form, "Origin": "https://evil.example"})[0] == 403
         code, h, _ = req("POST", "/login", body="key=" + "k" * 24, headers={**form, "Origin": "https://studio.example.com"})
-        assert code == 303 and h["Set-Cookie"].startswith("studio_key=" + "k" * 24) and "HttpOnly" in h["Set-Cookie"]
-        cookie = {"Cookie": "studio_key=" + "k" * 24}
+        sc = h["Set-Cookie"]
+        assert code == 303 and sc.startswith("studio_session=") and "HttpOnly" in sc and "Secure" in sc  # by its domain: https
+        assert "k" * 24 not in sc  # a session token, never the key
+        cookie = {"Cookie": sc.split(";")[0]}
         code, _, page = req("GET", "/", headers=cookie)
         assert code == 200 and web.token.encode() in page
-        assert req("GET", "/", headers={"Cookie": "studio_key=wrong"})[0] == 303
+        assert req("GET", "/", headers={"Cookie": "studio_session=wrong"})[0] == 303
+        assert req("GET", "/", headers={"Cookie": "studio_session=" + "k" * 24})[0] == 303  # the key is no cookie
+        assert req("GET", "/logout", headers=cookie)[0] == 303 and req("GET", "/", headers=cookie)[0] == 303
         assert req("GET", "/api/state", host=f"127.0.0.1:{port}")[0] == 200  # this machine: no sign-in
         other = StudioWeb(App(), "127.0.0.1", 0, allowed_hosts=["a.example"])
         assert other.access_key and len(other.access_key) >= 24  # none given: one is made
@@ -253,7 +257,20 @@ def test_only_this_machine_skips_the_sign_in():
     try:
         code, h, _ = req(p, "GET", "/", headers={"X-Forwarded-For": "203.0.113.9"})
         assert code == 303 and h["Location"] == "/login"
-        assert req(p, "GET", "/api/state", headers={"X-Forwarded-For": "203.0.113.9", "Cookie": "studio_key=" + "k" * 24})[0] == 200
+        form = {"Content-Type": "application/x-www-form-urlencoded", "X-Forwarded-For": "203.0.113.9"}
+        code, h, _ = req(p, "POST", "/login", body="key=" + "k" * 24, headers=form)
+        assert code == 303 and "Secure" not in h["Set-Cookie"]  # plain http (an IP address): a Secure cookie would not come back
+        import time
+
+        from studio import web as web_mod
+
+        web_mod._FAILS[:] = [time.time()] * web_mod.FAILS_PER_MIN  # guessed too often: even the right key waits
+        try:
+            code, _, page = req(p, "POST", "/login", body="key=" + "k" * 24, headers=form)
+            assert code == 401 and b"Too many" in page
+        finally:
+            web_mod._FAILS.clear()
+        assert req(p, "GET", "/api/state", headers={"X-Forwarded-For": "203.0.113.9", "Cookie": h["Set-Cookie"].split(";")[0]})[0] == 200
         c = socket.create_connection(("127.0.0.1", p), timeout=10)  # a negative length: refused, not read to EOF
         c.sendall(f"POST /login HTTP/1.1\r\nHost: x.example\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: -1\r\n\r\n".encode())
         assert c.recv(200).split(b"\r\n")[0].endswith(b"403 Forbidden")  # an unknown Host: before any read
