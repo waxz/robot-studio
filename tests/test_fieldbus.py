@@ -469,7 +469,7 @@ def _run_st(text: str, image: str, values: dict, endian: str, size: int):
         m = re.match(r"\s+(\w+) : STRUCT$", line)
         if m:
             cur = structs.setdefault(m.group(1), {})
-        elif cur is not None and (m := re.match(r"\s+(\w+) : (?:ARRAY\[0\.\.\d+\] OF )?(\w+);$", line)):
+        elif cur is not None and (m := re.match(r"\s+(\w+) : (?:ARRAY\[0\.\.\d+\] OF )?(\w+);(?:\s+//.*)?$", line)):
             cur[m.group(1)] = m.group(2)
         elif "END_STRUCT" in line:
             cur = None
@@ -478,8 +478,9 @@ def _run_st(text: str, image: str, values: dict, endian: str, size: int):
         dev, field = expr.split(".")
         return structs[structs[image][dev]][field.split("[")[0]]
 
-    start = text.index(f"// {image}: serialize")
-    body = text[text.index("FUNCTION SerializeToBytes", start):text.index("END_FUNCTION", start)]
+    start = text.index("FUNCTION SerializeToBytes")
+    body = text[start:text.index("END_FUNCTION", start)]
+    assert f"value : {image};" in body
     buf, o = bytearray(size), "<" if endian == "LE" else ">"
     for line in body.splitlines():
         if m := re.match(r"\s+dest\[byteIdx \+ DINT#(\d+)\] := BYTE#16#00;", line):
@@ -495,8 +496,9 @@ def _run_st(text: str, image: str, values: dict, endian: str, size: int):
 
 
 def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
-    """studio/fieldbus/st_export.py: each image's SerializeToBytes (run by a small interpreter) writes the bytes
-    Layout.pack makes; DeserializeFromBytes reads the same offsets; the contract's constants; it needs only tcp.py."""
+    """studio/fieldbus/st_export.py, a file per channel: Outputs' SerializeToBytes (run by a small interpreter) writes
+    the bytes Layout.pack makes; both DeserializeFromBytes read the same offsets; the contract's constants; it needs
+    only tcp.py."""
     import ast
     import re
 
@@ -505,34 +507,42 @@ def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
     path = ROOT / "examples" / "fieldbus_line" / "fieldbus.yaml"
     chans = tcp.channels(path)
     for endian in ("LE", "BE"):
-        cs = [tcp.ChannelSpec(c.name, c.port, tcp.Layout(c.inputs.devices, endian), tcp.Layout(c.outputs.devices, endian),
-                              c.sources, c.targets, c.host, c.node, endian) for c in chans]
-        text = st.generate(cs, "fieldbus.yaml", "Line.Io")
-        for im in st.images(cs):
-            vals = st.sample_values(im.layout)
-            got = _run_st(text, im.name, {e: v for (_f, e, _t), v in zip(im.fields, vals)}, endian, im.layout.size)
-            assert got == im.layout.pack_flat(vals), im.name
-            start = text.index(f"// {im.name}: deserialize")
-            body = text[start:text.index("END_FUNCTION", start)]
-            reads = re.findall(r"value\.(\S+) := GetBit\(source\[byteIdx \+ DINT#(\d+)\], USINT#(\d)\)", body)
-            reads += [(e, b, None) for b, e in re.findall(r"Deserialize\(startOffset \+ UDINT#(\d+), source, value\.(\S+),", body)]
-            assert sorted(reads) == sorted((e, str(f.byte), None if f.bit is None else str(f.bit)) for f, e, _t in im.fields)
-    assert "PLC_INPUTS_FINGERPRINT : DWORD := DWORD#16#%08X;" % chans[0].inputs.fingerprint in text
-    assert "UNLOADER_PORT : UINT := UINT#5002;" in text and text.count("NAMESPACE Line.Io") == 1
-    assert "sorter_1 : plc_sorter_1_Out;" in text and "steer : ARRAY[0..5] OF REAL;" in text
-    assert "CHUTE : unloader_CHUTE_In;" in text and "parcels : UDINT;" in text
-    vec = st.generate_vectors(chans, "fieldbus.yaml", "Line.Io")
-    assert "METHOD PUBLIC plc_Outputs_matches_the_gateway" in vec and "value.sorter_1.steer[5] := REAL#" in vec
+        for c in chans:
+            c = tcp.ChannelSpec(c.name, c.port, tcp.Layout(c.inputs.devices, endian), tcp.Layout(c.outputs.devices, endian),
+                                c.sources, c.targets, c.host, c.node, endian)
+            text = st.generate(c, "fieldbus.yaml")
+            assert text.count("FUNCTION SerializeToBytes") == 1 and text.count("FUNCTION DeserializeFromBytes") == 2
+            for im in st.images(c):
+                vals = st.sample_values(im.layout)
+                if im.name == "Outputs":
+                    got = _run_st(text, im.name, {e: v for (_f, e, _t), v in zip(im.fields, vals)}, endian, im.layout.size)
+                    assert got == im.layout.pack_flat(vals), c.name
+                fns = [m.start() for m in re.finditer("FUNCTION DeserializeFromBytes", text)]
+                start = next(i for i in fns if f"value : {im.name};" in text[i:text.index("END_FUNCTION", i)])
+                body = text[start:text.index("END_FUNCTION", start)]
+                reads = re.findall(r"value\.(\S+) := GetBit\(source\[byteIdx \+ DINT#(\d+)\], USINT#(\d)\)", body)
+                reads += [(e, b, None) for b, e in re.findall(r"Deserialize\(startOffset \+ UDINT#(\d+), source, value\.(\S+),", body)]
+                assert sorted(reads) == sorted((e, str(f.byte), None if f.bit is None else str(f.bit)) for f, e, _t in im.fields)
+    plc = st.generate(chans[0], "fieldbus.yaml")
+    assert "INPUTS_FINGERPRINT : DWORD := DWORD#16#%08X;" % chans[0].inputs.fingerprint in plc
+    assert "PORT : UINT := UINT#5001;" in plc and plc.count("NAMESPACE Fieldbus.plc") == 1 and "unloader" not in plc
+    assert re.search(r"sorter_1 : sorter_1_Out;", plc) and re.search(r"steer : ARRAY\[0\.\.5\] OF REAL;\s+// bytes \d+\.\.\d+, 4 each", plc)
+    unl = st.generate(chans[1], "fieldbus.yaml", "Line.Io")
+    assert "NAMESPACE Line.Io" in unl and "CHUTE : CHUTE_In;" in unl and re.search(r"parcels : UDINT;\s+// bytes", unl)
+    vec = st.generate_vectors(chans[0], "fieldbus.yaml")
+    assert "USING Fieldbus.plc;" in vec and "METHOD PUBLIC Outputs_match_the_gateway" in vec
+    assert "value.sorter_1.steer[5] := REAL#" in vec
 
     assert st.st_name("1st belt-A") == "x1st_belt_A" and st.st_name("on") == "on" and st.st_name("TO") == "TOx"
     big = tcp.channels({"channels": {"a": {"port": 1, "inputs": {"d": ["LREAL v[600]"]}}}})
     with pytest.raises(st.ExportError, match="4096"):
-        st.generate(big)
+        st.generate(big[0])
     out = tmp_path / "io.st"
-    assert st.main([str(path), "-o", str(out)]) == 0 and out.read_text() == st.generate(chans, "fieldbus.yaml")
-    assert st.main([str(path), "-o", str(out), "--check"]) == 0
+    assert st.main([str(path), "-o", str(out)]) == 2  # two channels: which one?
+    assert st.main([str(path), "--channel", "plc", "-o", str(out)]) == 0 and out.read_text() == plc
+    assert st.main([str(path), "--channel", "plc", "-o", str(out), "--check"]) == 0
     out.write_text("old")
-    assert st.main([str(path), "-o", str(out), "--check"]) == 1 and out.read_text() == "old"
+    assert st.main([str(path), "--channel", "plc", "-o", str(out), "--check"]) == 1 and out.read_text() == "old"
     src = (ROOT / "studio" / "fieldbus" / "st_export.py").read_text()
     mods = {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
     assert {m for m in mods if m and m.startswith("studio")} == {"studio.fieldbus"}
@@ -605,11 +615,18 @@ def test_the_fieldbus_tab_saves_wires_and_generates(tmp_path):
         bad["channels"][1]["outputs"] = bad["channels"][0]["outputs"]
         with pytest.raises(ValueError):
             app.fieldbus({"op": "save", "model": bad, "file": "bus.yaml"})
-        g = app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "generator": "ax", "save": True})
-        assert g["filename"] == "bus.st" and "FUNCTION" in g["text"] and (tmp_path / "line" / "bus.st").exists()
+        with pytest.raises(ValueError, match="which channel"):
+            app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "generator": "ax"})
+        g = app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "generator": "ax", "channel": "unloader",
+                          "save": True})
+        assert g["filename"] == "unloader.st" and "NAMESPACE Fieldbus.unloader" in g["text"]
+        assert (tmp_path / "line" / "unloader.st").exists()
+        t = app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "generator": "ax_tests", "channel": "plc"})
+        assert t["filename"] == "plc_test.st" and "path" not in t
         for name in ("../out.yaml", "project.yaml", "x.py"):
             with pytest.raises(PermissionError):
-                app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "filename": name, "save": True})
+                app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "channel": "plc", "filename": name,
+                              "save": True})
     finally:
         app.external.close()
         app.server.stop()

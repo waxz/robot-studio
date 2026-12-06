@@ -1,23 +1,27 @@
-"""The fieldbus channels as SIMATIC AX structured text (IEC 61131-3 ST), after plc_simulator's ax_export.py: what a PLC
-project needs to exchange images with the gateway, generated from the same config (studio/fieldbus/tcp.py), so the
-two can not drift apart.
+"""One fieldbus channel as SIMATIC AX structured text (IEC 61131-3 ST), after plc_simulator's ax_export.py: what the
+PLC (or device) on that channel needs to exchange its images with the gateway, generated from the same config
+(studio/fieldbus/tcp.py), so the two can not drift apart. A file per channel: a PLC is a client of one channel.
 
-    ~/.venv-studio/bin/python -m studio.fieldbus.st_export examples/fieldbus_line/fieldbus.yaml -o fieldbus.st
+    ~/.venv-studio/bin/python -m studio.fieldbus.st_export examples/fieldbus_line --channel plc -o plc.st
     ~/.venv-studio/bin/python -m studio.fieldbus.st_export fieldbus.yaml --channel plc --namespace Line.Io \\
         -o src/io/plc_io.st --vectors test/plc_io_test.st               (and AxUnit golden vectors)
-    ~/.venv-studio/bin/python -m studio.fieldbus.st_export fieldbus.yaml -o fieldbus.st --check   (CI: 1 if stale)
+    ~/.venv-studio/bin/python -m studio.fieldbus.st_export fieldbus.yaml --channel plc --check   (CI: 1 if stale)
 
-Per channel and direction (inputs: simulation -> PLC, outputs: PLC -> simulation):
-  a STRUCT per device (<Channel>_<Device>_In / _Out: its fields, arrays as ARRAY[0..n-1] OF ...), and the image's
-  STRUCT (<Channel>_Inputs / <Channel>_Outputs: one member per device);
-  DeserializeFromBytes / SerializeToBytes for the image STRUCT, at the layout's byte and bit offsets from startOffset
-  (System.BitAccess GetBit / SetBit for a BOOL, System.Serialization for a value, in the channel's byte order); each
-  first checks the buffer is long enough (too short: nothing done, it returns startOffset), else returns the offset
-  after the image;
-and CLASS FieldbusContract: the frame types, each channel's port, node, image sizes and layout fingerprints (what
-LAYOUT_CHECK compares). Types as AX serializes them: BIT BOOL, BYTE BYTE, WORD UINT, INT INT, DWORD UDINT, DINT DINT,
-REAL REAL, LWORD ULINT, LREAL LREAL. An image larger than the AX TcpClient's payload (4096 bytes) is refused.
---vectors writes AxUnit tests: sample values serialize to exactly the bytes the gateway's packer makes, and back.
+In NAMESPACE Fieldbus.<channel> (or --namespace):
+  TYPE: a STRUCT per device and direction (<device>_In / <device>_Out: its fields, arrays as ARRAY[0..n-1] OF ...,
+  each with its byte and bit as a comment), and the images Inputs (simulation -> PLC) and Outputs (PLC -> simulation):
+  a member per device. A direction without fields has no STRUCT (and no function).
+  DeserializeFromBytes(startOffset, source, value: Inputs): the inputs from an IO frame's payload;
+  SerializeToBytes(startOffset, value: Outputs, dest): the outputs into an IO frame's payload;
+  DeserializeFromBytes(startOffset, source, value: Outputs): the outputs from the gateway's HOLD answer (what the
+  line does now: the first outputs to write). Each checks the buffer is long enough (too short: nothing done, it
+  returns startOffset), else returns the offset after the image; BOOLs through System.BitAccess GetBit / SetBit,
+  values through System.Serialization in the channel's byte order.
+  CLASS FieldbusContract: the channel's port and node, both images' sizes and layout fingerprints (what LAYOUT_CHECK
+  compares) and the frame types.
+Types as AX serializes them: BIT BOOL, BYTE BYTE, WORD UINT, INT INT, DWORD UDINT, DINT DINT, REAL REAL, LWORD ULINT,
+LREAL LREAL. An image larger than the AX TcpClient's payload (4096 bytes) is refused. --vectors writes AxUnit tests:
+sample values serialize to exactly the bytes the gateway's packer makes, and the gateway's bytes read back as them.
 
 This file needs only tcp.py: a PLC project can carry both.
 """
@@ -57,25 +61,43 @@ def st_name(text: str) -> str:
     return s
 
 
+def _where(f, size: int) -> str:
+    if f.bit is not None:
+        return f"byte {f.byte}, bit {f.bit}"
+    last = f.byte + size - 1
+    return f"byte {f.byte}" if last == f.byte else f"bytes {f.byte}..{last}"
+
+
+def _bytes(n: int) -> str:
+    return f"{n} byte" + ("" if n == 1 else "s")
+
+
 class _Image:
     """One direction of a channel as ST: its device STRUCTs, the image STRUCT, and each field's member expression."""
 
     def __init__(self, chan: tcp.ChannelSpec, direction: str):
         self.chan, self.direction = chan, direction
         self.layout: tcp.Layout = chan.inputs if direction == "inputs" else chan.outputs
-        cn = st_name(chan.name)
-        self.name = f"{cn}_{'Inputs' if direction == 'inputs' else 'Outputs'}"
+        self.name = "Inputs" if direction == "inputs" else "Outputs"
         suffix = "In" if direction == "inputs" else "Out"
-        self.devices = []  # (member, struct type, [(member, st type, count)])
+        where = {}
+        for f in self.layout.fields:
+            base = f.name.partition("[")[0]
+            where.setdefault((f.device, base), []).append(f)
+        self.devices = []  # (member, struct type, [(member, st type, count, where)])
         member_of = {}
         for dev, _kind, specs in self.layout.devices:
             m = st_name(dev)
             members = []
             for s in specs:
-                members.append((st_name(s.name), ST_TYPES[s.type], s.count))
+                fs = where.get((dev, s.name), [])
+                at = _where(fs[0], SIZES[s.type]) if len(fs) == 1 else "" if not fs else \
+                    f"bits {fs[0].byte}.{fs[0].bit} .. {fs[-1].byte}.{fs[-1].bit}" if fs[0].bit is not None else \
+                    f"bytes {fs[0].byte}..{fs[-1].byte + SIZES[s.type] - 1}, {SIZES[s.type]} each"
+                members.append((st_name(s.name), ST_TYPES[s.type], s.count, at))
                 member_of[(dev, s.name)] = (m, st_name(s.name))
             if specs:
-                self.devices.append((m, f"{cn}_{m}_{suffix}", members))
+                self.devices.append((m, f"{m}_{suffix}", members))
         self.fields = []  # (Field, member expression, st type)
         for f in self.layout.fields:
             base, _, idx = f.name.partition("[")
@@ -83,116 +105,114 @@ class _Image:
             self.fields.append((f, f"{m}.{fm}" + (f"[{idx}" if idx else ""), ST_TYPES[f.type]))
 
     def check(self) -> None:
-        seen: dict[str, str] = {}
-        for _f, expr, _t in self.fields:
-            if expr in seen:
-                raise ExportError(f"{self.name}: two fields are the ST member {expr}")
-            seen[expr] = expr
+        exprs = [e for _f, e, _t in self.fields]
+        if len(set(exprs)) != len(exprs):
+            raise ExportError(f"{self.name}: two fields have the same ST name")
         devs = [m for m, _s, _f in self.devices]
         if len(set(devs)) != len(devs):
             raise ExportError(f"{self.name}: two devices have the same ST name")
 
     def types(self) -> list[str]:
-        out = []
-        for _m, sname, members in self.devices:
-            out.append(f"    {sname} : STRUCT")
-            for name, t, count in members:
-                out.append(f"        {name} : {t if count is None else f'ARRAY[0..{count - 1}] OF {t}'};")
-            out.append("    END_STRUCT;")
         lay = self.layout
-        out.append(f"    // channel {self.chan.name} {self.direction} ({'simulation -> PLC' if self.direction == 'inputs' else 'PLC -> simulation'}):"
-                   f" {lay.size} bytes, {lay.endian}, layout fingerprint {lay.fingerprint:08X}")
+        flow = "simulation -> PLC" if self.direction == "inputs" else "PLC -> simulation"
+        out = [f"    // ---- {self.direction}: {flow}, {_bytes(lay.size)}, layout fingerprint {lay.fingerprint:08X}"]
+        decl = {(m, n): f"        {n} : {t if c is None else f'ARRAY[0..{c - 1}] OF {t}'};"
+                for m, _s, members in self.devices for n, t, c, _w in members}
+        width = max(len(d) for d in decl.values()) + 2
+        for m, sname, members in self.devices:
+            out.append(f"    {sname} : STRUCT")
+            out += [f"{decl[m, n]:<{width}}// {w}" for n, _t, _c, w in members]
+            out.append("    END_STRUCT;")
         out.append(f"    {self.name} : STRUCT")
         out += [f"        {m} : {sname};" for m, sname, _ in self.devices]
-        out.append("    END_STRUCT;")
+        out += ["    END_STRUCT;", ""]
         return out
 
-    def serde(self) -> list[str]:
+    def _function(self, what: str, purpose: str) -> list[str]:
         lay = self.layout
         endian = "Endianness#Little" if lay.endian == "LE" else "Endianness#Big"
-        doc = ["// Byte mapping, relative to startOffset:"]
+        read = what == "read"
+        fn, buf = ("DeserializeFromBytes", "source") if read else ("SerializeToBytes", "dest")
+        out = [f"// {self.name} {purpose}: {_bytes(lay.size)} at startOffset.",
+               "// Returns the offset after them, or startOffset when the buffer is too short (then nothing is done).",
+               f"FUNCTION {fn} : UDINT",
+               "    VAR_INPUT", "        startOffset : UDINT := UDINT#0;", "    END_VAR", "    VAR_IN_OUT",
+               *([f"        source : ARRAY[*] OF BYTE;", f"        value : {self.name};"] if read
+                 else [f"        value : {self.name};", "        dest : ARRAY[*] OF BYTE;"]),
+               "    END_VAR", "    VAR_TEMP", *([] if not any(f.bit is None for f in self.layout.fields) else
+                                                ["        offset : UDINT;"]),
+               "        byteIdx : DINT;", "    END_VAR",
+               f"    IF UPPER_BOUND({buf}, 1) - LOWER_BOUND({buf}, 1) + DINT#1 < TO_DINT(startOffset) + DINT#{lay.size} THEN",
+               f"        {fn} := startOffset;", "        RETURN;", "    END_IF;",
+               f"    byteIdx := LOWER_BOUND({buf}, 1) + TO_DINT(startOffset);"]
+        if not read:  # the bit bytes start at 0: the padding bits stay 0
+            out += [f"    dest[byteIdx + DINT#{b}] := BYTE#16#00;" for b in sorted({f.byte for f in lay.fields if f.bit is not None})]
         for f, expr, _t in self.fields:
+            at = f"byteIdx + DINT#{f.byte}"
             if f.bit is not None:
-                doc.append(f"//   {expr} -> byte {f.byte}, bit {f.bit}")
+                out.append(f"    value.{expr} := GetBit(source[{at}], USINT#{f.bit});" if read else
+                           f"    dest[{at}] := SetBit(value := dest[{at}], index := USINT#{f.bit}, bitValue := value.{expr});")
+            elif read:
+                out.append(f"    offset := Deserialize(startOffset + UDINT#{f.byte}, source, value.{expr}, {endian});")
             else:
-                last = f.byte + SIZES[f.type] - 1
-                doc.append(f"//   {expr} -> {'byte ' + str(f.byte) if last == f.byte else f'bytes {f.byte}..{last}'}")
-        doc.append(f"// Total serialized size: {lay.size} byte(s)")
-        bit_bytes = sorted({f.byte for f, _e, _t in self.fields if f.bit is not None})
-        out: list[str] = []
-        for what in ("Deserialize", "Serialize"):
-            fn = "DeserializeFromBytes" if what == "Deserialize" else "SerializeToBytes"
-            buf = "source" if what == "Deserialize" else "dest"
-            out += [f"// {self.name}: {what.lower()}", *doc, f"FUNCTION {fn} : UDINT",
-                    "    VAR_INPUT", "        startOffset : UDINT := UDINT#0;", "    END_VAR", "    VAR_IN_OUT"]
-            out += (["        source : ARRAY[*] OF BYTE;", f"        value : {self.name};"] if what == "Deserialize"
-                    else [f"        value : {self.name};", "        dest : ARRAY[*] OF BYTE;"])
-            out += ["    END_VAR", "    VAR_TEMP", "        offset : UDINT;", "        byteIdx : DINT;", "    END_VAR", "",
-                    f"    IF UPPER_BOUND({buf}, 1) - LOWER_BOUND({buf}, 1) + DINT#1 < TO_DINT(startOffset) + DINT#{lay.size} THEN",
-                    f"        {fn} := startOffset;          // too short: nothing done",
-                    "        RETURN;", "    END_IF;",
-                    f"    byteIdx := LOWER_BOUND({buf}, 1) + TO_DINT(startOffset);"]
-            if what == "Serialize":
-                out += [f"    dest[byteIdx + DINT#{b}] := BYTE#16#00;" for b in bit_bytes]  # padding bits: 0
-            for f, expr, _t in self.fields:
-                at = f"byteIdx + DINT#{f.byte}"
-                if f.bit is not None:
-                    out.append(f"    value.{expr} := GetBit(source[{at}], USINT#{f.bit});" if what == "Deserialize" else
-                               f"    dest[{at}] := SetBit(value := dest[{at}], index := USINT#{f.bit}, bitValue := value.{expr});")
-                elif what == "Deserialize":
-                    out.append(f"    offset := Deserialize(startOffset + UDINT#{f.byte}, source, value.{expr}, {endian});")
-                else:
-                    out.append(f"    offset := Serialize(startOffset + UDINT#{f.byte}, value.{expr}, dest, {endian});")
-            out += [f"    {fn} := startOffset + UDINT#{lay.size};", "END_FUNCTION", ""]
-        return out
+                out.append(f"    offset := Serialize(startOffset + UDINT#{f.byte}, value.{expr}, dest, {endian});")
+        return out + [f"    {fn} := startOffset + UDINT#{lay.size};", "END_FUNCTION", ""]
+
+    def serde(self) -> list[str]:
+        if self.direction == "inputs":
+            return self._function("read", "from an IO frame's payload")
+        return (self._function("write", "into an IO frame's payload") +
+                self._function("read", "from the gateway's HOLD answer (the line as it is: the first outputs to write)"))
 
 
-def _header(source: str) -> list[str]:
+def _header(source: str, chan: tcp.ChannelSpec) -> list[str]:
     return ["// -----------------------------------------------------------------------------",
             "// <auto-generated>",
-            f"// Generated by robot_studio (studio/fieldbus/st_export.py) from {source}.",
+            f"// Generated by robot_studio (studio/fieldbus/st_export.py) from {source}, channel {chan.name}.",
             "// Do not edit by hand: regenerate.",
             "// -----------------------------------------------------------------------------"]
 
 
-def images(chans: list[tcp.ChannelSpec], max_payload: int = PLC_MAX_PAYLOAD) -> list[_Image]:
-    out = [_Image(c, d) for c in chans for d in ("inputs", "outputs")]
-    out = [im for im in out if im.layout.fields]  # a direction with no fields: no STRUCT (an empty one is not ST)
+def images(chan: tcp.ChannelSpec, max_payload: int = PLC_MAX_PAYLOAD) -> list[_Image]:
+    """The channel's images that have fields (an empty STRUCT is not ST)."""
+    out = [im for im in (_Image(chan, "inputs"), _Image(chan, "outputs")) if im.layout.fields]
     for im in out:
         im.check()
         if max_payload and im.layout.size > max_payload:
-            raise ExportError(f"{im.name} is {im.layout.size} bytes, more than the PLC's {max_payload}-byte payload: "
-                              "split the channel, or raise --max-payload if the PLC's buffers are bigger")
-    names = [im.name for im in out]
-    if len(set(names)) != len(names):
-        raise ExportError("two channels have the same ST name")
+            raise ExportError(f"{chan.name} {im.direction}: {im.layout.size} bytes, more than the PLC's {max_payload}-byte "
+                              "payload: split the channel, or raise --max-payload if the PLC's buffers are bigger")
     return out
 
 
-def generate(chans: list[tcp.ChannelSpec], source: str = "a fieldbus config", namespace: str | None = None,
+def default_namespace(chan: tcp.ChannelSpec) -> str:
+    return f"Fieldbus.{st_name(chan.name)}"
+
+
+def generate(chan: tcp.ChannelSpec, source: str = "a fieldbus config", namespace: str | None = None,
              max_payload: int = PLC_MAX_PAYLOAD) -> str:
-    """The .st file: TYPEs, the serializers, the contract's constants."""
-    ims = images(chans, max_payload)
+    """The channel's .st file: TYPEs, the serializers, the contract's constants."""
+    ims = images(chan, max_payload)
     body = ["TYPE"]
     for im in ims:
         body += im.types()
-    body += ["END_TYPE", ""]
+    body[-1:] = ["END_TYPE", ""]
     for im in ims:
         body += im.serde()
-    body += ["CLASS PUBLIC FieldbusContract", "    VAR CONSTANT PUBLIC"]
+    endian = "little" if chan.endian == "LE" else "big"
+    body += [f"// Channel {chan.name}: the gateway's TCP port {chan.port}, this client's node, the images ({endian}-endian)",
+             "// as LAYOUT_CHECK compares them, the frame types.",
+             "CLASS PUBLIC FieldbusContract", "    VAR CONSTANT PUBLIC",
+             f"        PORT : UINT := UINT#{chan.port};", f"        NODE : BYTE := BYTE#{chan.node};"]
+    for d, lay in (("INPUTS", chan.inputs), ("OUTPUTS", chan.outputs)):
+        body += [f"        {d}_SIZE : UDINT := UDINT#{lay.size};",
+                 f"        {d}_FINGERPRINT : DWORD := DWORD#16#{lay.fingerprint:08X};"]
     for name, v in (("IO", tcp.IO), ("LAYOUT_CHECK", tcp.LAYOUT_CHECK), ("TEXT", tcp.TEXT),
                     ("LAYOUT_JSON", tcp.LAYOUT_JSON), ("HOLD", tcp.HOLD)):
-        body.append(f"        FRAME_TYPE_{name} : BYTE := BYTE#{v};")
-    for c in chans:
-        cn = st_name(c.name).upper()
-        body += [f"        {cn}_PORT : UINT := UINT#{c.port};", f"        {cn}_NODE : BYTE := BYTE#{c.node};"]
-        for d, lay in (("INPUTS", c.inputs), ("OUTPUTS", c.outputs)):
-            body += [f"        {cn}_{d}_SIZE : UDINT := UDINT#{lay.size};",
-                     f"        {cn}_{d}_FINGERPRINT : DWORD := DWORD#16#{lay.fingerprint:08X};"]
+        body.append(f"        FRAME_{name} : BYTE := BYTE#{v};")
     body += ["    END_VAR", "END_CLASS"]
-    if namespace:
-        body = [f"NAMESPACE {namespace}", "", *body, "", "END_NAMESPACE"]
-    return "\n".join([*_header(source), "USING System.Serialization;", "USING System.BitAccess;", "", *body, ""])
+    ns = namespace or default_namespace(chan)
+    return "\n".join([*_header(source, chan), "USING System.Serialization;", "USING System.BitAccess;", "",
+                      f"NAMESPACE {ns}", "", *body, "", "END_NAMESPACE", ""])
 
 
 def sample_values(layout: tcp.Layout) -> list:
@@ -216,31 +236,30 @@ def _literal(v, t: str) -> str:
     return f"{t}#{v!r}" if t in ("REAL", "LREAL") else f"{t}#{v}"
 
 
-def generate_vectors(chans: list[tcp.ChannelSpec], source: str = "a fieldbus config",
-                     namespace: str | None = None) -> str:
-    """AxUnit tests: per image, sample values serialize to exactly the gateway packer's bytes, and back."""
-    ims = images(chans, 0)
-    space = namespace or "FieldbusIo"
-    lines = [*_header(source), "USING AxUnit.Assert;", *([f"USING {namespace};"] if namespace else []), "",
-             f"NAMESPACE {space}.Tests", "    {TestFixture}", "    CLASS FieldbusVectorsTest"]
-    for im in ims:
+def generate_vectors(chan: tcp.ChannelSpec, source: str = "a fieldbus config", namespace: str | None = None) -> str:
+    """AxUnit tests: the gateway's input bytes read as the sample values; the sample outputs serialize to exactly the
+    bytes the gateway's packer makes, and read back."""
+    ns = namespace or default_namespace(chan)
+    lines = [*_header(source, chan), "USING AxUnit.Assert;", f"USING {ns};", "",
+             f"NAMESPACE {ns}.Tests", "    {TestFixture}", "    CLASS FieldbusVectorsTest"]
+    for im in images(chan, 0):
         lay = im.layout
-        if not lay.size:
-            continue
         vals = sample_values(lay)
         expected = lay.pack_flat(vals)
-        lines += ["        {Test}", f"        METHOD PUBLIC {im.name}_matches_the_gateway", "            VAR_TEMP",
+        reads = im.direction == "inputs"
+        lines += ["        {Test}", f"        METHOD PUBLIC {im.name}_match_the_gateway", "            VAR_TEMP",
                   f"                value : {im.name};", f"                back : {im.name};",
                   f"                bytes : ARRAY[0..{lay.size - 1}] OF BYTE;",
                   f"                expected : ARRAY[0..{lay.size - 1}] OF BYTE := "
                   f"[{', '.join(f'BYTE#16#{b:02X}' for b in expected)}];",
                   "                size : UDINT;", "                i : DINT;", "            END_VAR"]
         lines += [f"            value.{expr} := {_literal(v, t)};" for (_f, expr, t), v in zip(im.fields, vals)]
-        lines += ["            size := SerializeToBytes(UDINT#0, value, bytes);",
-                  f"            Equal(actual := size, expected := UDINT#{lay.size});",
-                  f"            FOR i := 0 TO {lay.size - 1} DO",
-                  "                Equal(actual := bytes[i], expected := expected[i]);", "            END_FOR;",
-                  "            size := DeserializeFromBytes(UDINT#0, expected, back);",
+        if not reads:
+            lines += ["            size := SerializeToBytes(UDINT#0, value, bytes);",
+                      f"            Equal(actual := size, expected := UDINT#{lay.size});",
+                      f"            FOR i := 0 TO {lay.size - 1} DO",
+                      "                Equal(actual := bytes[i], expected := expected[i]);", "            END_FOR;"]
+        lines += ["            size := DeserializeFromBytes(UDINT#0, expected, back);",
                   f"            Equal(actual := size, expected := UDINT#{lay.size});"]
         lines += [f"            Equal(actual := back.{expr}, expected := value.{expr});" for _f, expr, _t in im.fields]
         lines.append("        END_METHOD")
@@ -263,9 +282,9 @@ def _write(path: Path, text: str, check: bool) -> bool:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("config", help="the channels' config (a project folder: its fieldbus.yaml)")
-    ap.add_argument("--channel", action="append", help="only this channel (again for more; default: all)")
-    ap.add_argument("-o", "--out", help="the .st file (default: <config>.st beside the config)")
-    ap.add_argument("--namespace", help="wrap it in NAMESPACE ... END_NAMESPACE")
+    ap.add_argument("--channel", help="the PLC's channel (its name; may be left out when the config has one)")
+    ap.add_argument("-o", "--out", help="the .st file (default: <channel>.st beside the config)")
+    ap.add_argument("--namespace", help="its NAMESPACE (default Fieldbus.<channel>)")
     ap.add_argument("--vectors", metavar="FILE", help="also write AxUnit golden-vector tests")
     ap.add_argument("--max-payload", type=int, default=PLC_MAX_PAYLOAD, help="refuse an image larger (0: no limit)")
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 if a file is missing or out of date")
@@ -273,20 +292,17 @@ def main(argv=None) -> int:
     cfg = Path(a.config).expanduser()
     cfg = cfg / "fieldbus.yaml" if cfg.is_dir() else cfg
     try:
-        chans = tcp.channels(cfg)
-        if a.channel:
-            chans = [tcp.channel(cfg, n) for n in a.channel]
-        text = generate(chans, cfg.name, a.namespace, a.max_payload)
-        files = {Path(a.out).expanduser() if a.out else cfg.with_suffix(".st"): text}
+        chan = tcp.channel(cfg, a.channel)
+        text = generate(chan, cfg.name, a.namespace, a.max_payload)
+        files = {Path(a.out).expanduser() if a.out else cfg.parent / f"{chan.name}.st": text}
         if a.vectors:
-            files[Path(a.vectors).expanduser()] = generate_vectors(chans, cfg.name, a.namespace)
+            files[Path(a.vectors).expanduser()] = generate_vectors(chan, cfg.name, a.namespace)
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     stale = [p for p, t in files.items() if _write(p, t, a.check)]
-    for c in chans:
-        print(f"{c.name}: port {c.port}, inputs {c.inputs.size} B ({c.inputs.fingerprint:08X}), "
-              f"outputs {c.outputs.size} B ({c.outputs.fingerprint:08X})")
+    print(f"{chan.name}: port {chan.port}, inputs {chan.inputs.size} B ({chan.inputs.fingerprint:08X}), "
+          f"outputs {chan.outputs.size} B ({chan.outputs.fingerprint:08X})")
     for p in files:
         print(("OUT OF DATE " if a.check else "wrote ") + str(p) if p in stale else f"up to date {p}")
     return 1 if a.check and stale else 0

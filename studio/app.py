@@ -516,8 +516,12 @@ class StudioApp:
             gen = codegen.GENERATORS.get(data.get("generator", "ax"))
             if gen is None:
                 raise ValueError(f"no code generator {data.get('generator')!r} ({', '.join(codegen.GENERATORS)})")
-            text = gen.generate(specs, file, data.get("options") or {})
-            out = {"text": text, "filename": data.get("filename") or Path(file).stem + gen.ext}
+            name = data.get("channel")
+            spec = next((s for s in specs if s.name == name), None) if name else (specs[0] if len(specs) == 1 else None)
+            if spec is None:
+                raise ValueError(f"which channel? {name or ''} ({', '.join(s.name for s in specs) or 'none'})")
+            text = gen.generate(spec, file, data.get("options") or {})
+            out = {"text": text, "channel": spec.name, "filename": data.get("filename") or spec.name + gen.suffix}
             if data.get("save"):
                 p = self._fieldbus_file(out["filename"])
                 p.parent.mkdir(parents=True, exist_ok=True)

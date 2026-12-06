@@ -1214,10 +1214,12 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     bit grids (a cell per bit, four bytes a row, a value spanning its bits), a table per direction with IEC addresses relative to the image, the source signal and a check
     (missing signal, BIT from a value, REAL rounded or an integer clipped into a smaller type, an output of two
     channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations.
-  - ST export (st_export.py, after plc_simulator's ax_export.py): per channel and direction a STRUCT per device
-    (<Channel>_<Device>_In/_Out) and per image (<Channel>_Inputs/_Outputs); DeserializeFromBytes/SerializeToBytes
-    overloads with a length guard, bit bytes cleared then SetBit, values through System.Serialization at their offset
-    and the channel's Endianness; CLASS FieldbusContract (frame types, port, node, sizes, fingerprints); optional
+  - ST export (st_export.py, after plc_simulator's ax_export.py): a file per channel (the PLC or device on it is a
+    client of that channel alone), in NAMESPACE Fieldbus.<channel>: a STRUCT per device and direction
+    (<device>_In/_Out, each member's byte and bit as a comment) and the images Inputs and Outputs;
+    DeserializeFromBytes for Inputs (IO frames), SerializeToBytes for Outputs and DeserializeFromBytes for Outputs
+    (the HOLD answer), each with a length guard, bit bytes cleared then SetBit, values through System.Serialization at
+    their offset and the channel's Endianness; CLASS FieldbusContract (port, node, sizes, fingerprints, frame types); optional
     AxUnit vectors from Layout.pack. AX types: WORD UINT, DWORD UDINT, LWORD ULINT. An image over 4096 bytes (the AX
     TcpClient's payload) is refused. tests/test_fieldbus.py runs the generated serializer through a small
     interpreter and compares its bytes with Layout.pack (LE and BE).
@@ -1229,8 +1231,8 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     controllers (the gateway with --config, a plc_mock per channel with a program, the rest kept in place; the inner
     studio:fieldbus.py added when missing), saves the project only when they changed and restarts the running gateway
     and plc_mock processes. Files go only inside the project's folder, never a .py or project.yaml. A code generator
-    is an entry of codegen.GENERATORS (id, label, extension, options, generate(specs, source, options)); "ax" and
-    "ax_tests" now.
+    is an entry of codegen.GENERATORS (id, label, file suffix, options, generate(spec, source, options): one channel);
+    "ax" and "ax_tests" now. The tab previews the selected channel's code as the model changes.
   - Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 

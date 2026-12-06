@@ -278,7 +278,7 @@ def render(a: dict, title: str, config: str) -> str:
         parts.append(f"<details><summary>PLC declarations (IEC 61131-3)</summary><pre>{_e(declarations(c))}</pre></details>")
     parts.append('<h3>Structured text for the PLC</h3><div class="mut">STRUCTs, DeserializeFromBytes / SerializeToBytes '
                  'and the contract\'s constants (SIMATIC AX): <code>python -m studio.fieldbus.st_export '
-                 f'{_e(config)} -o fieldbus.st</code></div>')
+                 f'{_e(config)} --channel NAME -o NAME.st</code> (a file per channel: the code of the PLC on it)</div>')
     parts.append("</main>")
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>{_e(title)}</title><style>{_CSS}</style></head>'

@@ -1529,7 +1529,7 @@ function externalDetails(c, ext, setExt) {
 // A channel is a TCP port of the gateway and the signals its client reads (inputs: feedback) and writes (outputs:
 // commands). Pick them here; Save writes fieldbus.yaml, wires the gateway and a plc_mock per channel with a program,
 // saves the project and restarts them. The I/O map and the PLC code come from the same channels.
-const FBUS = { data: null, model: null, file: "fieldbus.yaml", ch: 0, open: new Set(), dirty: false, preview: null, gen: "ax", opts: {}, showFile: false, path: null, timer: null };
+const FBUS = { data: null, model: null, file: "fieldbus.yaml", ch: 0, open: new Set(), dirty: false, preview: null, gen: "ax", opts: {}, showFile: false, showCode: false, code: null, path: null, timer: null };
 async function fbLoad() {
   const r = await api("/api/fieldbus", { op: "load" });
   if (!r.ok) return;
@@ -1546,7 +1546,7 @@ function fbChanged() {
 }
 async function fbPreview(report = false) {
   const r = await api("/api/fieldbus", { op: "preview", model: FBUS.model, file: FBUS.file, report });
-  if (r.ok) { FBUS.preview = r; renderFieldbusOut(); renderFieldbusChannels(); }
+  if (r.ok) { FBUS.preview = r; renderFieldbusOut(); renderFieldbusChannels(); fbCode(); }
   return r;
 }
 const fbCh = () => FBUS.model.channels[FBUS.ch];
@@ -1600,7 +1600,7 @@ function renderFieldbusChannels() {
   const box = $("#fb-channels");
   if (!box || !FBUS.model) return;
   const ch = fbCh(), pv = FBUS.preview || {}, size = (pv.channels || []).find((c) => c.name === (ch && ch.name));
-  const chips = FBUS.model.channels.map((c, i) => h("button", { class: "fb-chan" + (i === FBUS.ch ? " active" : ""), title: `TCP port ${c.port}, node ${c.node}`, onclick: () => { FBUS.ch = i; renderFieldbus(); } },
+  const chips = FBUS.model.channels.map((c, i) => h("button", { class: "fb-chan" + (i === FBUS.ch ? " active" : ""), title: `TCP port ${c.port}, node ${c.node}`, onclick: () => { FBUS.ch = i; FBUS.code = null; renderFieldbus(); fbCode(); } },
     c.name, h("span", { class: "hint" }, `:${c.port}`)));
   const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "each channel is a TCP port of the gateway with its own input and output images" }, "Fieldbus channels"),
     h("span", { class: "count-chip" }, `${FBUS.file}${FBUS.data.exists ? "" : " (new)"}${FBUS.dirty ? " · not saved" : ""}`), h("span", { style: "flex:1" }),
@@ -1630,14 +1630,28 @@ function renderFieldbusSignals() {
   if (!ch) { box.replaceChildren(h("div", { class: "hint" }, "Add a channel.")); return; }
   const q = ($("#fb-search").value || "").trim().toLowerCase(), only = $("#fb-only").checked;
   const taken = fbOwners("outputs");
+  // the 3D view's and Explore's selection, and Explore's equipment category, filter the list too
+  const sel = selectedElement(), picked = FBUS.data.devices.some((d) => d.id === sel) ? sel : null;
+  const cat = (id) => (docEl(id) ? categoryOf(id) : "other");
+  const n = (c) => FBUS.data.devices.filter((d) => cat(d.id) === c).length;
+  const cats = [...EQ_CATS, ["other", "Line"]].filter(([c]) => n(c));
+  if (S.eqCat && !n(S.eqCat)) S.eqCat = null;
+  $("#fb-cats").replaceChildren(
+    picked ? h("span", { class: "chip active", title: "the selection in the 3D view or Explore; ✕ clears it" }, `selected: ${picked} `,
+      h("b", { style: "cursor:pointer", onclick: () => select(null) }, "✕")) : null,
+    h("span", { class: "chip " + (!S.eqCat ? "active" : ""), onclick: () => { S.eqCat = null; renderFieldbusSignals(); } }, `All ${FBUS.data.devices.length}`),
+    ...cats.map(([c, label]) => h("span", { class: "chip " + (S.eqCat === c ? "active" : ""), onclick: () => { S.eqCat = c; renderFieldbusSignals(); } }, `${label} ${n(c)}`)));
   const rows = [];
   for (const dev of FBUS.data.devices) {
     const nin = (fbEntry(ch, "inputs", dev.id) || { fields: [] }).fields.length, nout = (fbEntry(ch, "outputs", dev.id) || { fields: [] }).fields.length;
+    if (picked && dev.id !== picked) continue;
+    if (!picked && S.eqCat && cat(dev.id) !== S.eqCat) continue;
     if (q && !dev.id.toLowerCase().includes(q) && !dev.kind.toLowerCase().includes(q)) continue;
     if (only && !nin && !nout) continue;
-    const open = FBUS.open.has(dev.id);
-    const head = h("div", { class: "fb-dev-row", onclick: () => { open ? FBUS.open.delete(dev.id) : FBUS.open.add(dev.id); renderFieldbusSignals(); } },
+    const open = FBUS.open.has(dev.id) || dev.id === picked;
+    const head = h("div", { class: "fb-dev-row", onclick: () => { if (dev.id === picked) return; open ? FBUS.open.delete(dev.id) : FBUS.open.add(dev.id); renderFieldbusSignals(); } },
       h("span", { class: "tw" }, open ? "▾" : "▸"), h("span", { class: "id" }, dev.id), h("span", { class: "hint" }, dev.kind),
+      docEl(dev.id) && dev.id !== picked ? h("button", { class: "btn small fb-locate", title: "select it in the 3D view (the list then shows it alone)", onclick: (e) => { e.stopPropagation(); select(selRobot(dev.id)); } }, "◎") : null,
       h("span", { class: "cnt" }, h("span", { class: "pill " + (nin ? "good" : "neutral"), title: "inputs chosen (it reads)" }, `in ${nin}/${dev.inputs.length}`),
         dev.outputs.length ? h("span", { class: "pill " + (nout ? "good" : "neutral"), title: "outputs chosen (it writes)" }, `out ${nout}/${dev.outputs.length}`) : null));
     const parts = [head];
@@ -1691,13 +1705,32 @@ async function fbSave() {
     (r.missing.length ? `. Missing program: ${r.missing.join(", ")}` : ""));
   renderFieldbus();
 }
-async function fbGenerate(save) {
-  const g = FBUS.data.generators.find((x) => x.id === FBUS.gen);
+// the code of the PLC on the selected channel (one channel a file), from the generator chosen under "PLC code"
+function fbGenRequest(save) {
+  const g = FBUS.data.generators.find((x) => x.id === FBUS.gen), ch = fbCh();
   const opts = FBUS.opts[FBUS.gen] || {};
-  const filename = (opts.__file || "").trim() || FBUS.file.replace(/\.\w+$/, "") + (FBUS.gen === "ax_tests" ? "_test" : "") + g.ext;
-  const r = await api("/api/fieldbus", { op: "generate", model: FBUS.model, file: FBUS.file, generator: FBUS.gen, options: opts, filename, save });
+  const filename = (opts.__file || "").trim() || `${ch.name}${g.suffix}`;
+  return { op: "generate", model: FBUS.model, file: FBUS.file, generator: FBUS.gen, channel: ch.name, options: opts, filename, save };
+}
+async function fbGenerate(save) {
+  if (!fbCh()) return;
+  const r = await api("/api/fieldbus", fbGenRequest(save));
   if (!r.ok) return;
   if (save) toast("info", `Wrote ${r.path}`); else fbDownload(r.filename, r.text);
+}
+async function fbCode() {   // the previewer: quietly, as the model changes (an error shows in its place)
+  if (!FBUS.showCode || !fbCh()) return;
+  let r = null;
+  try { r = await (await fetch("/api/fieldbus", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fbGenRequest(false)) })).json(); } catch { r = null; }
+  FBUS.code = r ? (r.ok ? { text: r.text, filename: r.filename } : { error: r.error }) : { error: "no answer" };
+  const box = $("#fb-code");
+  if (box) box.replaceChildren(...fbCodeView());
+}
+function fbCodeView() {
+  const c = FBUS.code;
+  if (!c) return [h("div", { class: "hint" }, "…")];
+  if (c.error) return [h("div", { class: "alert error" }, c.error)];
+  return [h("div", { class: "hint" }, `${c.filename} · ${c.text.split("\n").length} lines`), h("pre", { class: "fb-file fb-code mono" }, c.text)];
 }
 function renderFieldbusOut() {
   const box = $("#fb-out");
@@ -1705,7 +1738,8 @@ function renderFieldbusOut() {
   const p = FBUS.preview || {}, issues = (p.issues || []).filter((i) => i[0] !== "info"), errs = issues.filter((i) => i[0] === "error").length;
   const g = FBUS.data.generators.find((x) => x.id === FBUS.gen) || FBUS.data.generators[0];
   const opts = FBUS.opts[g.id] = FBUS.opts[g.id] || {};
-  const optInputs = Object.entries(g.options).map(([k, o]) => [h("label", {}, o.label), h("input", { class: "text", type: "text", value: opts[k] ?? o.default, onchange: (e) => { opts[k] = e.target.value.trim(); } })]).flat();
+  const optInputs = Object.entries(g.options).map(([k, o]) => [h("label", {}, o.label), h("input", { class: "text", type: "text", value: opts[k] ?? o.default, placeholder: k === "namespace" && fbCh() ? `Fieldbus.${fbCh().name}` : "", onchange: (e) => { opts[k] = e.target.value.trim(); fbCode(); } })]).flat();
+  const chName = fbCh() ? fbCh().name : "";
   box.replaceChildren(
     h("div", { class: "card-title" }, "Check, save, generate"),
     p.error ? h("div", { class: "alert error" }, p.error)
@@ -1718,14 +1752,18 @@ function renderFieldbusOut() {
       h("span", { style: "flex:1" }),
       h("button", { class: "btn small primary", disabled: !FBUS.data.saved || !!p.error || errs > 0, title: `write ${FBUS.file}, wire the gateway and a plc_mock per channel with a program, save the project, restart them`, onclick: fbSave }, FBUS.data.wired ? "Save and restart" : "Save and wire")),
     FBUS.showFile && p.text ? h("pre", { class: "fb-file mono" }, p.text) : null,
-    h("div", { class: "fb-grp", style: "margin-top:10px" }, "PLC code"),
+    h("div", { class: "fb-grp", style: "margin-top:10px" }, chName ? `PLC code · channel ${chName}` : "PLC code"),
     h("div", { class: "form" },
-      h("label", {}, "generator"), h("select", { onchange: (e) => { FBUS.gen = e.target.value; renderFieldbusOut(); } }, ...FBUS.data.generators.map((x) => h("option", { value: x.id, selected: x.id === g.id }, x.label))),
+      h("label", { title: "the code is for the PLC (or device) on one channel: the one selected above" }, "channel"), h("span", { class: "fb-genchan" }, chName || "—"),
+      h("label", {}, "generator"), h("select", { onchange: (e) => { FBUS.gen = e.target.value; FBUS.code = null; renderFieldbusOut(); fbCode(); } }, ...FBUS.data.generators.map((x) => h("option", { value: x.id, selected: x.id === g.id }, x.label))),
       ...optInputs,
-      h("label", {}, "file"), h("input", { class: "text", type: "text", value: opts.__file || "", placeholder: FBUS.file.replace(/\.\w+$/, "") + (g.id === "ax_tests" ? "_test" : "") + g.ext, spellcheck: "false", onchange: (e) => { opts.__file = e.target.value.trim(); } })),
+      h("label", {}, "file"), h("input", { class: "text", type: "text", value: opts.__file || "", placeholder: `${chName}${g.suffix}`, spellcheck: "false", onchange: (e) => { opts.__file = e.target.value.trim(); fbCode(); } })),
     h("div", { class: "hint", style: "margin:4px 0" }, g.description),
-    h("div", { class: "fb-row" }, h("button", { class: "btn small", onclick: () => fbGenerate(false) }, "Download"),
-      h("button", { class: "btn small", disabled: !FBUS.data.saved, title: "write it into the project's folder", onclick: () => fbGenerate(true) }, "Save to project")));
+    h("div", { class: "fb-row" },
+      h("button", { class: "btn small" + (FBUS.showCode ? " active" : ""), disabled: !chName, title: "show the code here; it follows your changes", onclick: () => { FBUS.showCode = !FBUS.showCode; renderFieldbusOut(); fbCode(); } }, FBUS.showCode ? "Hide preview" : "Preview"),
+      h("button", { class: "btn small", disabled: !chName, onclick: () => fbGenerate(false) }, "Download"),
+      h("button", { class: "btn small", disabled: !FBUS.data.saved || !chName, title: "write it into the project's folder", onclick: () => fbGenerate(true) }, "Save to project")),
+    FBUS.showCode ? h("div", { id: "fb-code" }, ...fbCodeView()) : null);
 }
 
 function controllerMenu(ctrls, setAll) {   // the "Add controller" panel: grouped like the IK solver menu
@@ -3030,7 +3068,9 @@ function onEvent(ev) {
       const eid = !sel ? null : sel.kind === "link" ? (body(sel.body) || {}).element : sel.element;
       // the robot selector follows (a click on a robot in the 3D view picks it); Explore's "All" stays all
       if (eid && eid !== S.robot && !(S.robot === "*" && S.tab === "explore") && (s.elements || []).some((x) => x.id === eid && x.type === "robot")) setRobot(eid);
-      renderTree(); renderDetails(); renderProject(); break;
+      renderTree(); renderDetails(); renderProject();
+      if (S.tab === "fieldbus" && FBUS.data) renderFieldbusSignals();
+      break;
     }
     case "joints":
       for (const v of ev.values) { const j = jointOf(v.element, v.name); if (j) j.value = v.value; }

@@ -330,10 +330,10 @@ to cut down.
 page beside it (`fieldbus.html`): per channel a bit map of both images (a cell per bit, four bytes a row), each variable's offset, IEC address
 (`%IX3.2`, `%QD12`) and type, the simulation's signal behind it, IEC 61131-3 declarations to paste, and the findings
 (a signal the line lacks, a value narrowed into a smaller type, an output two channels write); `--check` prints the
-findings only and exits 1 on an error. `python -m studio.fieldbus.st_export examples/fieldbus_line -o fieldbus.st`
-writes the PLC side as SIMATIC AX structured text, as plc_simulator's ax_export does: a STRUCT per device and per
-image, `DeserializeFromBytes` / `SerializeToBytes` at the layout's offsets (GetBit / SetBit, System.Serialization),
-the ports, sizes and fingerprints as constants (`--vectors` adds AxUnit golden-vector tests, `--check` fails when the
+findings only and exits 1 on an error. `python -m studio.fieldbus.st_export examples/fieldbus_line --channel plc -o plc.st`
+writes the code of the PLC on one channel as SIMATIC AX structured text, as plc_simulator's ax_export does (in
+NAMESPACE Fieldbus.plc): a STRUCT per device and the images Inputs and Outputs, `DeserializeFromBytes` / `SerializeToBytes` at the layout's offsets (GetBit / SetBit, System.Serialization),
+the port, node, sizes and fingerprints as constants (`--vectors` adds AxUnit golden-vector tests, `--check` fails when the
 file is stale); like plc_mock it needs only `tcp.py`. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
 
 The web UI's **Fieldbus** tab does all of this without editing a file: pick a channel (or add one: name, TCP port,
@@ -342,8 +342,9 @@ equipment gives it (inputs: what it reads; outputs: what it writes, greyed out w
 set a signal's type and its name on the channel. Sizes, fingerprints and the findings follow as you go; "Open I/O
 map" opens the report. "Save and restart" writes `fieldbus.yaml`, sets the project's controllers (the gateway on the
 file, a plc_mock per channel with a program; the project file is written only when they change) and restarts them.
-Under "PLC code" a code generator (`studio/fieldbus/codegen.py`: SIMATIC AX now, more to add there) downloads the
-source or writes it into the project's folder.
+Under "PLC code" a code generator (`studio/fieldbus/codegen.py`: SIMATIC AX now, more to add there) makes the
+selected channel's code (the PLC on that channel): Preview shows it there, and it follows your changes; Download, or
+Save to project.
 
 `examples/fieldbus_line` runs these with two clients (`~/.venv-studio/bin/studio serve examples --project
 fieldbus_line`, then Play): `plc.py` on the channel "plc" (port 5001) and `unloader.py` on "unloader" (port 5002, the
