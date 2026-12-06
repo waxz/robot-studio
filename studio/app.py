@@ -393,6 +393,9 @@ class StudioApp:
             self.scene = None
             self.server.scene.reset()
             self.error = {"message": str(e), "detail": getattr(e, "detail", "")}
+            # no scene, so no external controllers: the ones running (this project's, or the last one's) stop
+            self.external.close("the project did not build: its external controllers are not started")
+            self.emit("external", external=self.external.state())
             self.emit("state")
             return
         self.scene = reply["scene"]
@@ -446,8 +449,11 @@ class StudioApp:
         """Start, stop or restart the external controllers so they match the project (MuJoCo, a saved project)."""
         self.external.sync(self.project, self.project_path, self.project.simulator == "mujoco")
 
-    def external_action(self, use: str, action: str) -> dict:
-        self.external.action(use, action)
+    def external_action(self, use: str | None, action: str) -> dict:
+        if action == "stop_all":  # every running one (kept as stopped)
+            self.external.stop_all()
+        else:
+            self.external.action(use, action)
         return self.external.state()
 
     def _external_changed(self) -> None:
@@ -612,6 +618,8 @@ class StudioApp:
         p = p / "project.yaml" if p.is_dir() else p
         self._check_inside(p)
         project = load_project(p)  # raises: a file that does not read leaves the current project as it is
+        if p != self.project_path:  # the last project's external controllers stop now, not after this one builds
+            self.external.close()
         self.project, self.project_path, self.dirty = project, p, False
         self.undo_stack.clear()
         self.redo_stack.clear()

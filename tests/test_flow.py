@@ -569,6 +569,103 @@ def test_external_controllers_run_as_processes(tmp_path, monkeypatch):
         ext.close()
 
 
+def test_external_controllers_stop_all_and_close(tmp_path):
+    """Stop all (the panel's button): every running one stops, together, and stays stopped through the next sync (an
+    edit); close (another project opens, or the project does not build): stopped and forgotten, with the reason."""
+    import os
+    import time
+
+    from studio.external import ExternalControllers
+
+    proj_file = tmp_path / "project.yaml"
+    proj_file.write_text("schema_version: 1\nname: x\n")
+    for k in ("a", "b"):
+        (tmp_path / f"{k}.py").write_text("import time\nwhile True:\n    time.sleep(1)\n")  # ends only when stopped
+    proj = Project.model_validate({"name": "x", "controllers": [{"use": "a.py", "type": "external"}, {"use": "b.py", "type": "external"}]})
+    ext = ExternalControllers(ask=False)
+    try:
+        ext.sync(proj, proj_file)
+        pids = [p["pid"] for p in ext.state()["procs"].values()]
+        assert len(pids) == 2 and all(pids)
+        t0 = time.monotonic()
+        assert ext.stop_all() == 2
+        assert time.monotonic() - t0 < 2.0  # together: one wait, not one per process
+        assert {p["state"] for p in ext.state()["procs"].values()} == {"stopped"}
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+                raise AssertionError(f"{pid} still runs")
+            except ProcessLookupError:
+                pass
+        ext.sync(proj, proj_file)  # an edit: the ones stopped by hand stay stopped
+        assert {p["state"] for p in ext.state()["procs"].values()} == {"stopped"}
+        ext.action("a.py", "start")
+        assert ext.state()["procs"]["a.py"]["state"] == "running"
+        ext.close("the project did not build")
+        assert ext.state() == {"note": "the project did not build", "procs": {}, "pending": {}}
+    finally:
+        ext.close()
+
+
+@pytest.mark.skipif(not MUJOCO_PY.exists(), reason="no MuJoCo venv")
+def test_opening_another_project_stops_the_external_controllers(tmp_path):
+    """Opening another project stops the last one's external controllers before it builds, and a project that does
+    not build leaves none running (it used to return before the sync, the last project's PLC still running)."""
+    import os
+    import socket
+    import time
+
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    def project(folder, body):
+        (tmp_path / folder).mkdir()
+        f = tmp_path / folder / "project.yaml"
+        f.write_text(f"schema_version: 1\nname: {folder}\nsimulator: mujoco\n{body}")
+        return f
+
+    a = project("a", "controllers:\n  - {use: loop.py, type: external}\nelements:\n  - {id: ground, type: ground}\n")
+    (tmp_path / "a" / "loop.py").write_text("import time\nwhile True:\n    time.sleep(1)\n")
+    broken = project("broken", "elements:\n  - {id: r, type: robot, asset: /nonexistent/robot.urdf}\n")
+    plain = project("plain", "elements:\n  - {id: ground, type: ground}\n")
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def started():
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            p = app.external.state()["procs"].get("loop.py")
+            if p and p["state"] == "running":
+                return p["pid"]
+            time.sleep(0.05)
+        raise AssertionError(app.external.state())
+
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    cfg = AppConfig(simulators={"mujoco": SimulatorConfig(python=str(MUJOCO_PY)), "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(a), a, port=port, verbose=False, workspaces=[tmp_path])
+    app.external.ask = False
+    try:
+        app.start()
+        pid = started()
+        app.open(str(broken))
+        assert app.error and app.external.state()["procs"] == {} and not alive(pid)
+        assert "did not build" in app.external.state()["note"]
+        app.open(str(a))
+        pid = started()
+        app.open(str(plain))
+        assert app.error is None and app.external.state()["procs"] == {} and not alive(pid)
+    finally:
+        app.close()
+
+
 def test_external_controllers_ask_first_stop_their_children_and_survive_bad_bytes(tmp_path):
     """A project's commands start only once allowed (remembered per entry); the studio's robot program needs no
     approval. Stop ends what the process started too. Output that is not UTF-8 keeps its log going."""

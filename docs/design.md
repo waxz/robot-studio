@@ -795,7 +795,11 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - Inner and external controllers (`ControllerRef.type`). Inner: in the simulator's loop, once per scan (step(io)
   files, the joint hold): signals and fast logic. External: standalone processes (studio/external.py), the parts a
   real cell runs on their own computers: the robot controller (studio.robot_program) and the PLC (a step(io) file
-  run by studio.external_controller), or any command.
+  run by studio.external_controller), or any command. Their lifetime: a sync after each build starts, stops or
+  restarts them to match the project; opening another project stops the last one's before it builds (they ran on
+  until the new one had built), and a project that does not build stops them too (it returned before the sync: the
+  last project's PLC and gateway ran on); the panel asks before a switch, open or new project while any runs, and
+  Stop all stops them together (kept as stopped: an edit's sync leaves them so).
   - The IO bridge (studio/controllers/io_bridge.py, an inner controller) is the fieldbus between them: every scan it
     sends the inputs (every unit's live state, the pallets' boxes, the parcels on each conveyor, the robots as the
     simulator has them) and applies the PLC's outputs (commands, notes). The external runner gives the PLC file the

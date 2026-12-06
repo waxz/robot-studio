@@ -1199,6 +1199,7 @@ function filePrompt(mode) {      // "saveas" | "open": the path row under the fi
 async function fileGo() {
   const path = $("#file-path").value.trim();
   if (!path) return;
+  if (S.fileMode === "open" && !externalsOk()) return;
   const r = S.fileMode === "open" ? await api("/api/open", { path }) : await api("/api/save", { path });
   if (r.ok) { $("#file-path-row").classList.add("hidden"); toast("info", S.fileMode === "open" ? `Opened ${path}` : `Saved ${r.path}`); }
 }
@@ -1418,6 +1419,12 @@ function renderController() {
 const extInfo = (use) => (((st() || {}).external || {}).procs || {})[use];
 const extPending = (use) => (((st() || {}).external || {}).pending || {})[use];   // waits for the user's approval
 async function extAct(use, action) { const r = await api("/api/external", { use, action }); if (r.ok) { st().external = r.external; S.extKey = null; externalChanged(); } }
+async function extStopAll() {
+  const n = externalRunning().length;
+  if (!n) return;
+  const r = await api("/api/external", { action: "stop_all" });
+  if (r.ok) { st().external = r.external; S.extKey = null; externalChanged(); toast("info", `Stopped ${n} external program${n > 1 ? "s" : ""}`); }
+}
 const extLog = (use) => { const p = extInfo(use); return controllerLog("ext:" + use, p ? { log: p.log } : null, () => extAct(use, "clear_log")); };
 function externalChanged() {   // a process started or stopped: redraw the card; it only printed: only its log
   const ex = (st() || {}).external || {};
@@ -1460,6 +1467,7 @@ function renderExternal() {
   const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "standalone processes beside the simulation: the robot programs, a PLC program, any command" }, "External controllers"),
     h("span", { class: "count-chip" }, ext.length ? `${ext.filter((c) => extInfo(c.use) && extInfo(c.use).state === "running").length} / ${ext.length} running` : "none"),
     h("span", { style: "flex:1" }),
+    externalRunning().length ? h("button", { class: "btn small danger", id: "ext-stop-all", title: "stop every running external program (each stays stopped until you start it: Start or Restart)", onclick: extStopAll }, "■ Stop all") : null,
     h("button", { class: "btn small " + (S.extAdding ? "" : "primary"), onclick: () => { S.extAdding = !S.extAdding; if (S.extAdding && !S.ctrlAvail) loadControllers(); renderExternal(); } }, S.extAdding ? "Done" : "+ Add external"));
   const sub = h("div", { class: "hint", style: "margin:-2px 0 8px" }, "Standalone processes the studio starts beside the simulation (MuJoCo, the project saved) and stops with it: a robot program (IK, motion), a PLC program (through the inner IO bridge). They talk over fastmq shared memory.");
   box.replaceChildren(head, sub, note && ext.length ? h("div", { class: "alert warning" }, note) : null,
@@ -2551,9 +2559,20 @@ function discardOk() {
   return !(st().project && st().project.dirty) || confirm(`“${st().project.name}” has unsaved changes. Discard them?`);
 }
 
+function externalRunning() {   // the project's external controllers whose process runs now
+  const procs = ((st() || {}).external || {}).procs || {};
+  return Object.values(procs).filter((p) => p.state === "running");
+}
+function externalsOk() {   // opening another project stops the running external controllers: ask first
+  const run = externalRunning();
+  if (!run.length) return true;
+  const names = run.map((p) => `  • ${p.use}${p.args ? " " + p.args : ""} (pid ${p.pid})`).join("\n");
+  return confirm(`${run.length} external program${run.length > 1 ? "s are" : " is"} running for “${st().project.name}”:\n${names}\n\nOpening another project stops ${run.length > 1 ? "them" : "it"}. Continue?`);
+}
+
 async function switchTo(path) {
   if (SW.data && path === SW.data.current) { closeSwitcher(); return; }
-  if (!discardOk()) return;
+  if (!discardOk() || !externalsOk()) return;
   closeSwitcher();
   toast("info", "Opening…");
   const r = await api("/api/open", { path });
@@ -2563,7 +2582,7 @@ async function switchTo(path) {
 async function createProject() {
   const name = $("#sw-new-name").value.trim();
   if (!name) { $("#sw-new-name").focus(); return; }
-  if (!discardOk()) return;
+  if (!discardOk() || !externalsOk()) return;
   const r = await api("/api/new", { name, workspace: $("#sw-new-ws").value || null, simulator: SW.sim });
   if (r.ok) { closeSwitcher(); $("#sw-new-name").value = ""; toast("info", `Created ${r.path}`); }
 }

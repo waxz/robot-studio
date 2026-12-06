@@ -248,8 +248,9 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
   document per scan instead.
 - **external controllers** are standalone processes the studio starts beside the simulation (MuJoCo, the project
   saved), shows (state, command line, their output as a log by level) and stops: Start, Stop, Restart, or switch one
-  off. They keep running through rebuilds and resets and re-attach by themselves; a changed entry restarts its
-  process; they die with the studio. Three kinds:
+  off, or ■ Stop all (each stays stopped until started again). They keep running through rebuilds and resets and
+  re-attach by themselves; a changed entry restarts its process; they stop when another project opens (the panel
+  asks first, naming each running one) or when the project does not build, and die with the studio. Three kinds:
   - a **robot program** (`use: studio:robot_program`, `args: --robot arm`): it moves a robot whose `control` is
     `external` (Designer) as a robot controller moves a real one. The simulator only executes its joint commands
     (positions and velocities, at every physics step) and the robot's suction gripper (`grip` takes the box under

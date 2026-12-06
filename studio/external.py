@@ -344,8 +344,28 @@ class ExternalControllers:
         return {"note": self.note, "procs": {k: p.info() for k, p in self.procs.items()},
                 "pending": dict(self.pending)}
 
-    def close(self) -> None:
+    @staticmethod
+    def _stop_each(procs) -> None:
+        """Stop them all at once (each may wait up to 3 s for its process to end, then kill it)."""
+        ts = [threading.Thread(target=p.stop, daemon=True) for p in procs]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+
+    def stop_all(self) -> int:
+        """Stop every running one, kept as stopped (an edit's sync leaves them so; Start or Restart runs one again).
+        How many were running."""
         with self._lock:
-            for p in self.procs.values():
-                p.stop()
+            running = [p for p in self.procs.values() if p.proc is not None and p.proc.poll() is None]
+            self._stop_each(running)
+        self._on_change()
+        return len(running)
+
+    def close(self, note: str = "") -> None:
+        """Stop them all and forget them: the studio exits, another project opens, or the project did not build."""
+        with self._lock:
+            self._stop_each(list(self.procs.values()))
             self.procs.clear()
+            self.pending = {}
+            self.note = note
