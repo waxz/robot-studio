@@ -105,6 +105,8 @@ click moves a robot onto a robot base drawn in the plan, turned the way the bloc
 Conveyor equipment is generated from a few numbers, as in plc_simulator: belt and roller conveyors, a pusher
 diverter, a wheel sorter and an elevator, the belt top at 0.75 m. Change a number in the Designer tab and the parts
 follow. `examples/factory_layout` has both: the drawing comes from `tools/make_example_layout.py`.
+An operator's control panel (push buttons and lamps, named and counted as you like) stands beside the line. To add a
+kind of device of your own (its parameters, simulation, 3D view, forms and fieldbus signals): [docs/new_device_guide.md](docs/new_device_guide.md).
 
 ![Generated equipment: a belt, a pusher diverter and an elevator, and the elevator's numbers](docs/images/equipment.jpg)
 

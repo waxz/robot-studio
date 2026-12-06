@@ -1041,6 +1041,7 @@ Pressed by hand: a click on a button in the 3D view (pressed for press_time) or 
 is down; a lamp button there lights or puts out a lamp, a lamp test). The 3D view draws the buttons and lamps as
 nodes of their own, their colour and depth changed in place (an Explore click and the sim loop redraw them from two
 threads: re-adding the nodes raced, viser superseding a node mid-creation).
+Adding a device of another kind, layer by layer, with the panel as the example: `docs/new_device_guide.md`.
 
 ### 3.17 The Designer tab: sketch, place, snap, views (formerly the Layout tab)
 
