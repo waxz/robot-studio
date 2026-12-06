@@ -238,3 +238,21 @@ def test_isaac_physics():
         assert r["limit"] and ["anymal/LF_FOOT", "world"] in [sorted(p) for p in r["limit"]["contacts"]]
     finally:
         s.close()
+
+
+def test_the_3d_view_opens_only_through_the_studios_page(studio):
+    """viser's internal port has no sign-in: a websocket straight to it (another account on this machine) is closed
+    before it gets anything; through the page's port (the proxy marks it) the 3D view works."""
+    import viser
+    from websockets.exceptions import ConnectionClosed
+    from websockets.sync.client import connect
+
+    proto = [f"viser-v{viser.__version__}"]
+    with connect(f"ws://127.0.0.1:{studio.app.server.get_port()}/", subprotocols=proto, open_timeout=10) as ws:
+        with pytest.raises(ConnectionClosed) as e:
+            for _ in range(1000):
+                ws.recv(timeout=5)
+        assert e.value.rcvd is not None and e.value.rcvd.code == 1008
+    port = int(studio.web.url.rsplit(":", 1)[1])
+    with connect(f"ws://127.0.0.1:{port}/viser", subprotocols=proto, open_timeout=10) as ws:
+        assert ws.recv(timeout=10)  # the scene comes

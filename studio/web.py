@@ -5,7 +5,8 @@ values, contacts, reports). Standard library only; plotly.js is served from the 
 One port: viser runs on an internal port (127.0.0.1 only) and is reached through this server under /viser/. Plain
 requests are forwarded with "Connection: close" (so a reused browser connection never carries a panel request to
 viser); the websocket upgrade is passed through byte for byte. viser's client connects its websocket to its own page
-URL, so /viser/ works without changes to viser.
+URL, so /viser/ works without changes to viser. The proxy marks the websocket (X-Studio-Proxy, a secret of this run);
+viser closes one without it (StudioApp.guard_viser), so its internal port is no way around the sign-in.
 
 Only this machine's own pages may use it. Every request must name the server by an IP address or "localhost" in its
 Host header (a DNS-rebinding page names it by its own domain), and a request from a page must come from this
@@ -131,7 +132,12 @@ class StudioWeb:
         # by a domain name (allowed_hosts) or from another machine (bound off loopback): the key to sign in with; made
         # here when none is configured
         self.access_key = access_key or (secrets.token_urlsafe(24) if self.allowed_hosts or not _loopback(host) else None)
+        self.viser_secret = secrets.token_urlsafe(24)  # the proxy's mark on the 3D view's websocket (app.guard_viser)
+        guard = getattr(app, "guard_viser", None)
+        if callable(guard):
+            guard(self.viser_secret)
         handler = type("Handler", (_Handler,), {"app": app, "token": self.token, "lock": threading.RLock(),
+                                                "viser_secret": self.viser_secret,
                                                 "sessions_scope": id(self),
                                                 "allowed_hosts": self.allowed_hosts, "access_key": self.access_key})
         self.httpd = ThreadingHTTPServer((host, port), handler)
@@ -266,6 +272,7 @@ class _Handler(BaseHTTPRequestHandler):
     access_key: str | None = None
     KEY_COOKIE = "studio_session"
     sessions_scope = 0  # set by StudioWeb: its sessions
+    viser_secret = ""  # set by StudioWeb: sent to viser with the proxied requests
     lock = None  # set by StudioWeb: see SERIAL
     protocol_version = "HTTP/1.1"
     timeout = 120  # s: a connection that sends nothing for this long is closed (a slow or stalled client)
@@ -429,11 +436,15 @@ class _Handler(BaseHTTPRequestHandler):
         upstream.settimeout(None)
         lines = [f"{self.command} {rest} {self.request_version}"]
         for k, v in self.headers.items():
+            if k.lower() == "x-studio-proxy":
+                continue  # only ours
             if k.lower() == "host":
                 v = f"127.0.0.1:{self.app.server.get_port()}"
             if k.lower() == "connection" and not upgrade:
                 continue
             lines.append(f"{k}: {v}")
+        if self.viser_secret:
+            lines.append(f"X-Studio-Proxy: {self.viser_secret}")
         if not upgrade:
             lines.append("Connection: close")
         upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))

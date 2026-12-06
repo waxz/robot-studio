@@ -777,6 +777,30 @@ class StudioApp:
 
         self._gizmo = g
 
+    def guard_viser(self, secret: str) -> bool:
+        """Only the studio's own page (through studio/web.py's proxy, which adds X-Studio-Proxy) may open the 3D view's
+        websocket: viser's internal port has no sign-in of its own, and another account on this machine could connect
+        to it. A websocket without the header is closed before it gets anything. False: this viser has no such hook."""
+        import hmac
+
+        infra = getattr(self.server, "_websock_server", None)
+        conns, cbs = getattr(infra, "_live_connections", None), getattr(infra, "_client_connect_cb", None)
+        if not isinstance(conns, dict) or not isinstance(cbs, list):
+            print("[studio] this viser cannot check who opens the 3D view: its internal port is open to this machine",
+                  flush=True)
+            return False
+
+        async def check(client) -> None:
+            c = conns.get(getattr(client, "client_id", None))
+            if c is None:
+                return
+            got = (c.request.headers.get("X-Studio-Proxy") if getattr(c, "request", None) is not None else None) or ""
+            if not hmac.compare_digest(got.encode(), secret.encode()):
+                await c.close(1008, "the 3D view opens through the studio's page")
+
+        cbs.insert(0, check)  # before viser's own: nothing is sent to it
+        return True
+
     def _project_dir(self) -> Path | None:
         return self.project_path.parent if self.project_path else None
 
