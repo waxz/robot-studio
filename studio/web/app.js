@@ -789,7 +789,10 @@ function simHistoryPush(sim) {
     budget: sim.budget, step: sim.step_ms, sps: sim.steps_per_s, lag: sim.lag_ms, slips: sim.slips });
   const cut = SH.pts.length - 3000;
   if (cut > 0) SH.pts.splice(0, cut);
-  if (SH.open) renderSimHistory();
+  if (SH.open && !SH.timer) {   // redrawn twice a second while it plays, not on each of its ten updates a second
+    const wait = Math.max(0, 500 - (performance.now() - (SH.drawn || 0)));
+    SH.timer = setTimeout(() => { SH.timer = null; renderSimHistory(); }, wait);
+  }
 }
 function simHistoryCsv() {
   const cols = ["w", "t", "actual", "want", "budget", "step", "sps", "lag", "slips"];
@@ -804,6 +807,7 @@ function simHistoryCsv() {
 }
 function renderSimHistory() {
   if (!SH.open) return;
+  SH.drawn = performance.now();
   const box = $("#sh-charts");
   const W = 580, H = 70, L = 40, R = 6, T = 15, B = 6, AX = 14;  // 4 panels, the time axis under the last
   const now = performance.now() / 1000;
@@ -828,8 +832,14 @@ function renderSimHistory() {
     if (!(opts.refs || []).some((r) => Math.abs(Y(r) - Y(hi)) < 10)) {  // the top value, unless a reference line is there
       const tk = svg("text", { x: L - 4, y: Y(hi) + 8, "text-anchor": "end", class: "sh-tick" }); tk.textContent = fmt(hi, hi < 10 ? 1 : 0); g.append(tk);
     }
-    if (opts.over != null) {  // shade where it is over the line
-      for (const p of pts) if ((series[0].get(p) ?? 0) >= opts.over) g.append(svg("rect", { x: X(p.w) - 1, y: T, width: 2.5, height: H - T - B, class: "sh-over" }));
+    if (opts.over != null) {  // shade where it is over the line: one rectangle a run of points over it
+      let from = null, prev = null;
+      const shade = (a, b) => g.append(svg("rect", { x: X(a) - 1, y: T, width: Math.max(2.5, X(b) - X(a) + 1.5), height: H - T - B, class: "sh-over" }));
+      for (const p of pts) {
+        if ((series[0].get(p) ?? 0) >= opts.over) { if (from == null) from = p.w; prev = p.w; }
+        else if (from != null) { shade(from, prev); from = null; }
+      }
+      if (from != null) shade(from, prev);
     }
     for (const s of series) {
       let d = "", pen = false;
@@ -1391,7 +1401,7 @@ function controllerFlowChanged() {
     const scans = document.getElementById("ctrl-scans");
     if (scans) scans.textContent = String(selLive.steps || 0);
     const box = document.getElementById("ctrl-log");
-    if (box) box.replaceChildren(controllerLog(sel.use, selLive));
+    if (box) updateLog(box, sel.use, selLive);
   }
   externalChanged();
 }
@@ -1453,7 +1463,7 @@ function externalChanged() {   // a process started or stopped: redraw the card;
   const key = JSON.stringify([ex.note, Object.keys(ex.pending || {}), Object.entries(ex.procs || {}).map(([k, p]) => [k, p.state, p.pid, p.returncode]), ext, S.extSel, S.extAdding, !!S.ctrlAvail]);
   if (key !== S.extKey) { S.extKey = key; renderExternal(); return; }
   const box = document.getElementById("ext-log");
-  if (box && S.extSel) box.replaceChildren(extLog(S.extSel));
+  if (box && S.extSel) { const p = extInfo(S.extSel); updateLog(box, "ext:" + S.extSel, p ? { log: p.log } : null, () => extAct(S.extSel, "clear_log")); }
 }
 function extName(c) {
   if (c.use.startsWith("studio:robot_program")) { const m = /--robot\s+(\S+)/.exec(c.args || ""); return `Robot program${m ? " · " + m[1] : ""}`; }
@@ -1855,7 +1865,33 @@ function controllerDetails(c, k, ctrls, info, setAll) {
 // and above), cleared in the worker, following the latest lines unless switched off
 const LOG_LEVELS = ["debug", "info", "warn", "error"];
 S.logLevel = {}; S.logFollow = true;
-function controllerLog(use, live, onClear) {
+// a log's lines: only the new ones appended (and the ones that fell out of its window removed) while it is open, not
+// all of them again 10 times a second; anything else (another level, cleared) draws them anew
+const logKey = (e) => `${e.t}|${e.level}|${e.text}`;
+const logLine = (e) => h("div", { class: `log-line ${e.level}` }, h("span", { class: "log-t" }, e.t.toFixed(2)), h("span", { class: "log-l" }, e.level), h("span", { class: "log-x" }, e.text));
+function fillLog(view, shown, total) {   // how many lines it added
+  const keys = shown.map(logKey), had = view._keys;
+  if (had && had.length && keys.length && view.childElementCount === had.length) {
+    const i = keys.lastIndexOf(had[had.length - 1]), drop = had.length - (i + 1);
+    if (i >= 0 && drop >= 0 && keys.slice(0, i + 1).every((k, j) => k === had[drop + j])) {
+      for (let j = 0; j < drop; j++) view.firstElementChild.remove();
+      const add = shown.slice(i + 1);
+      for (const e of add) view.appendChild(logLine(e));
+      view._keys = keys;
+      return add.length;
+    }
+  }
+  view.replaceChildren(...(shown.length ? shown.map(logLine)
+    : [h("div", { class: "hint", style: "padding:6px" }, total ? "nothing at this level" : "nothing logged yet (io.log, io.warn, io.error …)")]));
+  view._keys = shown.length ? keys : null;
+  return shown.length;
+}
+function updateLog(box, use, live, onClear) {   // an open log: its lines patched, its bar redrawn
+  const view = box.querySelector(".log-view");
+  if (view && live && controllerLog(use, live, onClear, view) === null) return;
+  box.replaceChildren(controllerLog(use, live, onClear));
+}
+function controllerLog(use, live, onClear, view) {
   const head = h("div", { class: "h log-head" }, "Log");
   if (!live) return h("div", {}, head, h("div", { class: "hint" }, doc().simulator === "mujoco" ? "Its lines show here once it runs." : "It runs in MuJoCo: its lines show here then."));
   const entries = live.log || [];
@@ -1871,10 +1907,14 @@ function controllerLog(use, live, onClear) {
     h("label", { class: "chk", title: "keep the newest line in view" }, h("input", { type: "checkbox", checked: S.logFollow, onchange: (ev) => { S.logFollow = ev.target.checked; } }), " follow"),
     h("button", { class: "btn small", title: "empty its log (in the simulation too)", disabled: !entries.length,
       onclick: onClear || (async () => { const r = await api("/api/command", { clear_log: live.file }); if (r.ok) { st().flow = r.flow; renderController(); } }) }, "Clear"));
-  const box = h("div", { class: "log-view" }, ...(shown.length ? shown.map((e) => h("div", { class: `log-line ${e.level}` },
-    h("span", { class: "log-t" }, e.t.toFixed(2)), h("span", { class: "log-l" }, e.level), h("span", { class: "log-x" }, e.text)))
-    : [h("div", { class: "hint", style: "padding:6px" }, entries.length ? "nothing at this level" : "nothing logged yet (io.log, io.warn, io.error …)")]));
-  if (S.logFollow) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  const fresh = !view, box = view || h("div", { class: "log-view" });
+  const added = fillLog(box, shown, entries.length);
+  if (S.logFollow && (added || fresh)) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  if (!fresh) {   // patched in place (its scroll position kept): only the bar anew
+    const old = box.parentNode && box.parentNode.querySelector(".log-bar");
+    if (old) old.replaceWith(bar);
+    return null;
+  }
   return h("div", {}, head, bar, box);
 }
 async function loadControllers() {
