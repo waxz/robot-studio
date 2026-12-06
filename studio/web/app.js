@@ -176,14 +176,29 @@ function renderFilters() {
   S.element = currentRobot();
   renderRobotBar();
   $$("#type-seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === S.type));
-  const box = $("#eq-cats"), eq = S.type === "equipment";
+  const box = $("#eq-cats"), eq = S.type === "equipment" || S.type === "all";
   box.classList.toggle("hidden", !eq);
   if (!eq) return;
-  const others = (st().elements || []).filter((e) => e.type !== "robot");
-  const n = (c) => others.filter((e) => categoryOf(e.id) === c).length;
-  box.replaceChildren(h("span", { class: "chip " + (!S.eqCat ? "active" : ""), onclick: () => { S.eqCat = null; renderAllExplore(); } }, `All ${others.length}`),
-    ...EQ_CATS.filter(([c]) => n(c)).map(([c, label]) => h("span", { class: "chip " + (S.eqCat === c ? "active" : ""), onclick: () => { S.eqCat = c; renderAllExplore(); } }, `${label} ${n(c)}`)));
+  box.replaceChildren(...filterChips(exploreItems(), EQ_CATS, renderAllExplore));
 }
+// ---- the category and kind filter, one for Explore, the Designer's list and the Fieldbus tab (S.eqCat, S.eqKind) ----
+// items: [{id, cat, kind}]; groups: [[cat, label]] in their order. A row of categories, then the kinds within the
+// chosen one (belt, roller, diverter, ir sensor ...); a kind chip clicked again shows them all.
+function filterChips(items, groups, rerender) {
+  if (S.eqCat && !items.some((i) => i.cat === S.eqCat)) S.eqCat = null;
+  if (S.eqKind && !items.some((i) => i.kind === S.eqKind && (!S.eqCat || i.cat === S.eqCat))) S.eqKind = null;
+  const chip = (on, label, fn, title) => h("span", { class: "chip " + (on ? "active" : ""), title: title || "", onclick: () => { fn(); rerender(); } }, label);
+  const cats = groups.filter(([c]) => items.some((i) => i.cat === c));
+  const row1 = [chip(!S.eqCat && !S.eqKind, `All ${items.length}`, () => { S.eqCat = null; S.eqKind = null; }),
+    ...cats.map(([c, label]) => chip(S.eqCat === c && !S.eqKind, `${label} ${items.filter((i) => i.cat === c).length}`, () => { S.eqCat = c; S.eqKind = null; }))];
+  const pool = S.eqCat ? items.filter((i) => i.cat === S.eqCat) : items;
+  const kinds = [...new Set(pool.map((i) => i.kind))].filter(Boolean);
+  const row2 = kinds.length > 1 ? kinds.map((k) => chip(S.eqKind === k, `${k.replace(/_/g, " ")} ${pool.filter((i) => i.kind === k).length}`,
+    () => { S.eqKind = S.eqKind === k ? null : k; }, "this kind only (again: all of them)")) : [];
+  return [h("div", { class: "chips fchips" }, ...row1), row2.length ? h("div", { class: "chips fchips kinds" }, ...row2) : null];
+}
+const filterPass = (i) => (!S.eqCat || i.cat === S.eqCat) && (!S.eqKind || i.kind === S.eqKind);
+const exploreItems = () => (st().elements || []).filter((e) => e.type !== "robot").map((e) => ({ id: e.id, cat: categoryOf(e.id), kind: kindOf(e.id) }));
 
 function equipmentMeta(el) {
   const k = kindOf(el.id).replace(/_/g, " ");
@@ -199,7 +214,7 @@ function treeRows() {
   const text = S.search.trim().toLowerCase();
   const showRobots = S.type !== "equipment", showEq = S.type === "all" || S.type === "equipment";
   const robots = (s.elements || []).filter((e) => e.type === "robot" && (S.element === "*" || e.id === S.element));
-  const equipment = (s.elements || []).filter((e) => e.type !== "robot" && (!S.eqCat || S.type !== "equipment" || categoryOf(e.id) === S.eqCat)
+  const equipment = (s.elements || []).filter((e) => e.type !== "robot" && filterPass({ cat: categoryOf(e.id), kind: kindOf(e.id) })
     && (!text || `${e.id} ${kindOf(e.id)}`.toLowerCase().includes(text)));
   if (S.type === "equipment") {   // grouped by category
     for (const [c, label] of EQ_CATS) {
@@ -1006,9 +1021,11 @@ function renderProject() {
 
   const target = editTarget();
   const q = (S.elSearch || "").trim().toLowerCase();
-  const listed = p.doc.elements.filter((e) => !q || `${e.id} ${e.type} ${e.kind || e.shape || ""}`.toLowerCase().includes(q));
   const groups = [["robot", "Robots"], ...EQ_CATS, ["ground", "Ground"]];
   const catOf = (e) => (e.type === "ground" ? "ground" : categoryOf(e.id));
+  const item = (e) => ({ id: e.id, cat: catOf(e), kind: e.type === "generator" ? e.kind : e.type === "prop" ? e.shape : e.type });
+  $("#el-cats").replaceChildren(...filterChips(p.doc.elements.map(item), groups, renderProject));
+  const listed = p.doc.elements.filter((e) => filterPass(item(e)) && (!q || `${e.id} ${e.type} ${e.kind || e.shape || ""}`.toLowerCase().includes(q)));
   $("#el-list").replaceChildren(...groups.flatMap(([c, label]) => {
     const mine = listed.filter((e) => catOf(e) === c);
     return mine.length ? [h("div", { class: "el-group" }, `${label} · ${mine.length}`), ...mine.map(elRow)] : [];
@@ -1632,20 +1649,16 @@ function renderFieldbusSignals() {
   const taken = fbOwners("outputs");
   // the 3D view's and Explore's selection, and Explore's equipment category, filter the list too
   const sel = selectedElement(), picked = FBUS.data.devices.some((d) => d.id === sel) ? sel : null;
-  const cat = (id) => (docEl(id) ? categoryOf(id) : "other");
-  const n = (c) => FBUS.data.devices.filter((d) => cat(d.id) === c).length;
-  const cats = [...EQ_CATS, ["other", "Line"]].filter(([c]) => n(c));
-  if (S.eqCat && !n(S.eqCat)) S.eqCat = null;
+  const item = (d) => ({ id: d.id, cat: docEl(d.id) ? categoryOf(d.id) : "other", kind: d.equipment || d.kind.toLowerCase() });
   $("#fb-cats").replaceChildren(
-    picked ? h("span", { class: "chip active", title: "the selection in the 3D view or Explore; ✕ clears it" }, `selected: ${picked} `,
-      h("b", { style: "cursor:pointer", onclick: () => select(null) }, "✕")) : null,
-    h("span", { class: "chip " + (!S.eqCat ? "active" : ""), onclick: () => { S.eqCat = null; renderFieldbusSignals(); } }, `All ${FBUS.data.devices.length}`),
-    ...cats.map(([c, label]) => h("span", { class: "chip " + (S.eqCat === c ? "active" : ""), onclick: () => { S.eqCat = c; renderFieldbusSignals(); } }, `${label} ${n(c)}`)));
+    picked ? h("div", { class: "chips fchips" }, h("span", { class: "chip active", title: "the selection in the 3D view or Explore; ✕ clears it" }, `selected: ${picked} `,
+      h("b", { style: "cursor:pointer", onclick: () => select(null) }, "✕"))) : null,
+    ...filterChips(FBUS.data.devices.map(item), [...EQ_CATS, ["other", "Line"]], renderFieldbusSignals));
   const rows = [];
   for (const dev of FBUS.data.devices) {
     const nin = (fbEntry(ch, "inputs", dev.id) || { fields: [] }).fields.length, nout = (fbEntry(ch, "outputs", dev.id) || { fields: [] }).fields.length;
     if (picked && dev.id !== picked) continue;
-    if (!picked && S.eqCat && cat(dev.id) !== S.eqCat) continue;
+    if (!picked && !filterPass(item(dev))) continue;
     if (q && !dev.id.toLowerCase().includes(q) && !dev.kind.toLowerCase().includes(q)) continue;
     if (only && !nin && !nout) continue;
     const open = FBUS.open.has(dev.id) || dev.id === picked;
@@ -3127,6 +3140,8 @@ function wire() {
     if (S.tab === "project") { S.ctrlKey = null; renderController(); }
     renderRobotBar();
     if (S.tab === "kin") kinRefresh();
+    if (S.tab === "designer") renderProject();         // the category and kind filter is shared: show it as it is now
+    if (S.tab === "explore") renderAllExplore();
     if (S.tab === "fieldbus") { if (!FBUS.data || FBUS.path !== st().project.path) fbLoad(); else renderFieldbus(); }
   }));
   $("#fb-search").addEventListener("input", () => renderFieldbusSignals());

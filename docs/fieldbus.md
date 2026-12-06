@@ -80,10 +80,12 @@ them back, and the simulator logs how long a command took (studio's plc_mock doe
 
 A channel's image is packed as a whole, in this order:
 
-1. every `BIT` of every device, eight to a byte, bit 0 first; the last bit byte padded with zero bits;
-2. then the values grouped by type: `BYTE`, `WORD`, `INT`, `DWORD`, `DINT`, `REAL`, `LWORD`, `LREAL`, unaligned, in
+1. every single `BIT` of every device, eight to a byte, bit 0 first, padded with zero bits to a whole byte;
+2. each `BIT` array (a laser banner's beams) from a byte of its own, padded to whole bytes: 16 beams are 2 bytes,
+   and `beam[0]` is bit 0 of its first byte;
+3. then the values grouped by type: `BYTE`, `WORD`, `INT`, `DWORD`, `DINT`, `REAL`, `LWORD`, `LREAL`, unaligned, in
    the channel's byte order;
-3. the `clock` device last (its bits, then its values).
+4. the `clock` device last (its bits, then its values).
 
 | type | bytes | Python | ST (AX) | address |
 |---|---|---|---|---|
@@ -97,8 +99,8 @@ A channel's image is packed as a whole, in this order:
 | LWORD | 8 | unsigned | ULINT | `%IL4` |
 | LREAL | 8 | IEEE 754 | LREAL | `%IL4` |
 
-An array (`"REAL steer[6]"`, a laser banner's `beam[24]`) is its elements in a row: bits among the bits, values among
-their type. A laser banner has 16, 24 or 32 beams: its beam bits fill whole bytes.
+An array (`"REAL steer[6]"`, a laser banner's `beam[24]`) is its elements in a row: a BIT array in bytes of its own
+(rule 2), a value array among its type. A laser banner has 16, 24 or 32 beams: 2, 3 or 4 whole bytes.
 
 Channel `unloader` (`fieldbus.yaml`):
 

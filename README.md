@@ -116,7 +116,7 @@ The Designer tab manages the robots, the equipment and the layout. In View mode 
 conveyors, sources and chutes, sensors, shapes, layouts) with a form for the one selected: its position (typed,
 dragged with the handle, or "Move to a click"), a robot's base (fixed to the world, or floating), an equipment's
 numbers. Sketch and Place lay a line out in the 3D view, like a CAD tool, with Top, Front, Side, Iso, Fit and Focus
-(the selection) views. While sketching or placing the view is locked: no rotating, while clicks, panning (right
+(the selection) views, in the bar under Play on every tab, beside the view lock. While sketching or placing the view is locked: no rotating, while clicks, panning (right
 button) and zooming still work. Leaving the tab ends Sketch and Place, so clicks select again everywhere else.
 
 - Sketch: lines (a chain), rectangles (two corners, the sides at an angle you set, or three points: a side's
@@ -297,8 +297,8 @@ node id, frame type, length, payload, magic again) carrying raw I/O images, so a
 byte offset with no parser. Each kind of device has its feedback (to the PLC) and its commands (from it):
 conveyors (running, speed; run, speed set point), diverters (push), elevators (level), wheel sorters (a steer angle
 per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, count; a laser banner each beam; a top
-curtain's measurement). An image packs every BOOL of every device first (eight to a byte, the last byte padded),
-then the values grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), unaligned, the clock last,
+curtain's measurement). An image packs every single BOOL first (eight to a byte, padded to a byte), then each BOOL
+array from a byte of its own (a 16-beam banner: 2 bytes), then the values grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), unaligned, the clock last,
 little-endian by default (plc_simulator's rule: all single bits first); the line's channel lists its devices kind by
 kind. The inner controller
 sends the whole line to the gateway (fastmq); the gateway gives each TCP client a channel of its own: a config file

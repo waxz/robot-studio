@@ -23,7 +23,8 @@ one that matters). TcpClient connects, and reconnects, in the background; both h
 keep them for recv().
 
 An image's layout (Layout; as plc_simulator's io_layout.py packs a frame: every single bit first) is packed as a
-whole: every BIT of every device first, eight to a byte, bit 0 first (the last byte padded with unused bits), then
+whole: every single BIT of every device first, eight to a byte, bit 0 first (padded to a whole byte), then each
+BIT array from a byte of its own (padded to whole bytes), then
 the values grouped by type, unaligned, in the channel's byte order: BYTE 1, WORD 2, INT 2, DWORD 4, DINT 4, REAL 4,
 LWORD 8, LREAL 8 (unsigned, signed, IEEE 754); the "clock" device last. So no bit wastes a byte of its own. A field's path is
 "device/field" ("eye_1/blocked", "ws/steer[2]"). The fingerprint is a CRC-32 of every field's offset, bit, type and
@@ -419,7 +420,8 @@ _VALUE_ORDER = ["BYTE", "WORD", "INT", "DWORD", "DINT", "REAL", "LWORD", "LREAL"
 
 class Layout:
     """A channel's image in one direction: devices [(id, kind, [Spec])]. Packed as a whole, not device by device:
-    every BIT first (in device and field order, eight to a byte, bit 0 first, the last byte padded), then the values
+    every single BIT first (in device and field order, eight to a byte, bit 0 first, padded to a whole byte), then
+    each BIT array from a byte of its own (padded to whole bytes: a 16-beam banner is 2 bytes), then the values
     grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL; in device and field order within a type), then
     the "clock" device's (its BITs, then its values, as declared). No alignment. self.fields are in that order."""
 
@@ -440,11 +442,16 @@ class Layout:
         fields, keys, slots, fmt = [], [], [], ["<" if self.endian == "LE" else ">"]
         off = k = 0  # byte offset, index in the struct's values
         for bits, vals in parts:
-            for j, (dev, n, i, _t) in enumerate(bits):
-                fields.append(Field(dev, n if i is None else f"{n}[{i}]", "BIT", off + j // 8, j % 8))
+            pos, prev = 0, None  # bit index in the bit bytes; the array the last bit was of
+            for dev, n, i, _t in [e for e in bits if e[2] is None] + [e for e in bits if e[2] is not None]:
+                if i is not None and (dev, n) != prev:  # an array starts on a byte of its own
+                    pos = (pos + 7) // 8 * 8
+                prev = (dev, n) if i is not None else None
+                fields.append(Field(dev, n if i is None else f"{n}[{i}]", "BIT", off + pos // 8, pos % 8))
                 keys.append((dev, n, i))
-                slots.append((k + j // 8, j % 8))
-            nb = (len(bits) + 7) // 8
+                slots.append((k + pos // 8, pos % 8))
+                pos += 1
+            nb = (pos + 7) // 8
             fmt.append("B" * nb)
             off, k = off + nb, k + nb
             for dev, n, i, t in vals:

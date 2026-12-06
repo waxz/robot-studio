@@ -16,29 +16,30 @@ ROOT = Path(__file__).parents[1]
 
 # ---- images ------------------------------------------------------------------------------------------------------------
 def test_an_image_packs_bits_first_then_values_unaligned():
-    """Every BIT of every device first (12 bits: 2 bytes, not a byte per device), then the values grouped by type
-    (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), the clock last whatever its types."""
+    """Every single BIT first (2 bits: 1 byte, not a byte per device), then each BIT array from a byte of its own
+    (10 beams: 2 bytes), then the values grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), the clock
+    last whatever its types."""
     lay = Layout([("b1", "Conveyor", [Spec("BIT", "run"), Spec("REAL", "speed"), Spec("BIT", "fault")]),
                   ("eye", "Sensor", [Spec("BIT", "beam", 10), Spec("DWORD", "edges")]),
                   ("lift", "Elevator", [Spec("WORD", "level"), Spec("INT", "trim"), Spec("LREAL", "x"), Spec("BYTE", "n")]),
                   ("clock", "Clock", [Spec("LWORD", "t_ns"), Spec("DWORD", "scan")])], "LE")
     order = [(f.path, f.byte, f.bit) for f in lay.fields]
-    assert order == [("b1/run", 0, 0), ("b1/fault", 0, 1)] + [(f"eye/beam[{i}]", (i + 2) // 8, (i + 2) % 8) for i in range(10)] + [
-        ("lift/n", 2, None), ("lift/level", 3, None), ("lift/trim", 5, None), ("eye/edges", 7, None),
-        ("b1/speed", 11, None), ("lift/x", 15, None), ("clock/t_ns", 23, None), ("clock/scan", 31, None)]
-    assert lay.size == 35
+    assert order == [("b1/run", 0, 0), ("b1/fault", 0, 1)] + [(f"eye/beam[{i}]", 1 + i // 8, i % 8) for i in range(10)] + [
+        ("lift/n", 3, None), ("lift/level", 4, None), ("lift/trim", 6, None), ("eye/edges", 8, None),
+        ("b1/speed", 12, None), ("lift/x", 16, None), ("clock/t_ns", 24, None), ("clock/scan", 32, None)]
+    assert lay.size == 36
     vals = {"b1": {"run": True, "speed": 0.5, "fault": False},
             "eye": {"beam": [True] + [False] * 8 + [True], "edges": 70000},
             "lift": {"level": 3, "trim": -2, "x": 1.25, "n": 7}, "clock": {"t_ns": 5, "scan": 2}}
     buf = lay.pack(vals)
-    assert buf[0] == 0b0101 and buf[1] == 0b1000 and buf[2] == 7  # run, beam[0]; beam[9] = bit 3 of byte 1
-    assert struct.unpack_from("<I", buf, 7)[0] == 70000 and struct.unpack_from("<f", buf, 11)[0] == 0.5
+    assert buf[0] == 0b01 and buf[1] == 0b1 and buf[2] == 0b10 and buf[3] == 7  # run; beam[0]; beam[9] = bit 1, byte 2
+    assert struct.unpack_from("<I", buf, 8)[0] == 70000 and struct.unpack_from("<f", buf, 12)[0] == 0.5
     assert lay.unpack(buf) == vals
     assert lay.read(buf, "eye/beam[9]") is True and lay.read(buf, "lift/x") == 1.25
     assert lay.unpack(lay.pack({}))["lift"] == {"level": 0, "trim": 0, "x": 0.0, "n": 0}  # missing: zero
-    assert lay.pack({"lift": {"level": 99999}})[3:5] == b"\xff\xff"  # clipped to a WORD
+    assert lay.pack({"lift": {"level": 99999}})[4:6] == b"\xff\xff"  # clipped to a WORD
     be = Layout(lay.devices, "BE")
-    assert be.unpack(be.pack(vals)) == vals and struct.unpack_from(">f", be.pack(vals), 11)[0] == 0.5
+    assert be.unpack(be.pack(vals)) == vals and struct.unpack_from(">f", be.pack(vals), 12)[0] == 0.5
     assert be.fingerprint == lay.fingerprint  # the same fields; the byte order is the channel's setting
     other = Layout([("b1", "Conveyor", [Spec("BIT", "run"), Spec("REAL", "speed")])])
     assert other.fingerprint != lay.fingerprint

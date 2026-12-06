@@ -1114,7 +1114,9 @@ a bare number: a radius, or a length along the last direction).
 ### 3.18 Explore: equipment, relations
 
 - Type filter: All, Robots, Equipment (by category: conveyors, sources and chutes, sensors, shapes, layouts; grouped,
-  with live speed or beam state), Links, Joints. The robot bar holds robots only; clicking one also selects it.
+  with live speed or beam state), Links, Joints. Under All and Equipment, a category row and a kind row (belt, roller, diverter,
+  ir sensor, laser banner ...): one filter (S.eqCat, S.eqKind, filterChips) for Explore, the Designer's element list
+  and the Fieldbus tab. The camera views and the view lock are a bar of their own under the simulation bar. The robot bar holds robots only; clicking one also selects it.
 - `app.relations()` (in the state as `relations`), from the project so it holds in every simulator: `on`/`carries`
   (a sensor's position or a source's centre on a conveyor's footprint), `feeds`/`fed_by` (a conveyor's exit points,
   8 cm past its end, a curve's end along the tangent, a polygon belt's edges facing its travel without a rail, a
