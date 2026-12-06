@@ -868,6 +868,10 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   the top of Explore, there only when the project has a source; a source has no mass of its own.
 - The app redraws only bodies that moved (a line has hundreds of static parts): examples/conveyor_line (349 bodies,
   up to 24 parcels) plays in real time; MuJoCo alone runs it at about 1.5 x real time.
+- An edit rebuilds the world but redraws only what changed: each body's frame stays (found by its name, moved to its
+  new pose) and each mesh whose GLB is the same (a digest); the rest (lights, floor, layouts, beams, highlights) is
+  removed and drawn again. examples/fieldbus_line, a sensor moved: 0 of 850 meshes (1.3 MB) sent again, the edit
+  0.3 s instead of 0.75 s in the studio (and no re-parse in the browser).
 - Performance with hundreds of parcels (examples/long_line: a 113 m loop, 2 m/s, 240 parcels; `tools/bench_flow.py`
   runs a project in the worker without a browser and reports the real-time factor and where a frame goes; the worker
   times its traction, MuJoCo's steps, the per-frame flow and the state it sends). First measured at 0.19 x real

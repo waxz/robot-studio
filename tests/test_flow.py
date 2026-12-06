@@ -865,3 +865,55 @@ def test_a_projects_own_python_waits_for_approval_too(tmp_path):
     got = {e["name"]: e for e in ik_plugins.discover([solvers])}
     assert got["Mine"]["description"] == "two parts" and got["Mine"]["error"] is None and not marker.exists()
     assert got["broken"]["error"].startswith("SyntaxError")
+
+
+@needs_mujoco
+def test_an_edit_redraws_only_what_changed(tmp_path):
+    """After an edit the 3D view keeps every frame and every mesh whose GLB is the same (found by body name): moving a
+    sensor sends no mesh, a longer belt only its own; removing an element (the bodies renumbered) leaves the same
+    nodes a full redraw draws, each mesh tied to its own body."""
+    import shutil
+    import socket
+    import sys
+
+    from studio.app import StudioApp, _node
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "conveyor_line", tmp_path / "line")
+    path = tmp_path / "line" / "project.yaml"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(python=str(MUJOCO_PY)),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=port, verbose=False)
+    sc = app.server.scene
+    sent = []
+    add_glb = sc.add_glb
+    sc.add_glb = lambda name, data, *a, **k: (sent.append(name), add_glb(name, data, *a, **k))[1]
+    try:
+        app.load()
+        total = len(sent)
+        assert total > 20 and app.error is None
+        el = lambda i: next(e for e in app.project.elements if e.id == i)  # noqa: E731
+        sent.clear()
+        app.edit({"action": "update", "id": "eye_1", "changes": {"pose": {"pos": [3.3, 0, 0]}}})
+        assert app.error is None and sent == []
+        sent.clear()
+        app.edit({"action": "update", "id": "belt_in", "changes": {"params": {**el("belt_in").params, "length": 3.7}}})
+        assert sent and all("belt_in" in n for n in sent) and len(sent) < total / 2, sent
+        app.edit({"action": "remove", "id": "belt_in"})
+        assert app.error is None
+        names = set(sc._handle_from_node_name)
+        for h in app.meshes["visual"] + app.meshes["collision"]:
+            kind, body = app._mesh_body[id(h)]
+            assert h.name.startswith(_node(app.scene["bodies"][body]["name"]) + "/"), (h.name, body)
+        app._drawn_frames, app._drawn_meshes = {}, {}  # a full redraw for comparison
+        app._draw(app.scene)
+        assert set(sc._handle_from_node_name) == names
+    finally:
+        app.external.close()
+        app.server.stop()
+        if app.worker:
+            app.worker.close()

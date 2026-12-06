@@ -401,6 +401,7 @@ class StudioApp:
             self.scene = None
             self.server.scene.reset()
             self._contact_points = None  # gone with the scene
+            self._drawn_frames, self._drawn_meshes = {}, {}
             self.error = {"message": str(e), "detail": getattr(e, "detail", "")}
             # no scene, so no external controllers: the ones running (this project's, or the last one's) stop
             self.external.close("the project did not build: its external controllers are not started")
@@ -2374,11 +2375,23 @@ class StudioApp:
 
     # ---- drawing -----------------------------------------------------------------------------------------------------
     def _draw(self, scene: dict) -> None:
+        """Draw a built scene. What was drawn already stays: each body's frame (found by its name, moved to its new
+        pose) and each mesh whose GLB is the same (most of a line after an edit: the rest of the line did not change);
+        everything else (lights, the floor, layouts, beams, highlights, gizmos) is removed and drawn again."""
         sc = self.server.scene
-        sc.reset()
+        old_frames, old_meshes = getattr(self, "_drawn_frames", {}), getattr(self, "_drawn_meshes", {})
+        names = [b["name"] for b in scene["bodies"]]
+        if len(set(names)) != len(names) or not hasattr(sc, "_handle_from_node_name"):
+            old_frames, old_meshes = {}, {}  # bodies not told apart by name: drawn anew
+        plan = self._mesh_plan(scene)
+        keep = {_node(n) for n in names if _node(n) in old_frames}
+        keep |= {name for name, (digest, _m) in plan.items() if old_meshes.get(name, (None,))[0] == digest}
+        self._soft_reset(keep)
         self._contact_points = None  # gone with the scene
         self.frames.clear()
         self.meshes = {"visual": [], "collision": []}
+        self._drawn_frames, self._drawn_meshes = {}, {}
+        self._body_index = {n: i for i, n in enumerate(names)}
         for i, light in enumerate(self.project.visual.lights):
             color = tuple(int(255 * c) for c in light.color)
             if light.type == "ambient":
@@ -2409,16 +2422,55 @@ class StudioApp:
         for i, b in enumerate(scene["bodies"]):
             if i in self._parcel_index:  # drawn by the parcels' instanced node
                 continue
-            self.frames[i] = sc.add_frame(_node(b["name"]), show_axes=False, axes_length=0.15, axes_radius=0.006,
-                                          position=tuple(pos[i]), wxyz=tuple(quat[i]))
+            name = _node(b["name"])
+            h = old_frames.get(name) if name in keep else None
+            if h is None:
+                h = sc.add_frame(name, show_axes=False, axes_length=0.15, axes_radius=0.006, position=tuple(pos[i]),
+                                 wxyz=tuple(quat[i]))
+            else:  # kept: moved only when it moved
+                if not np.allclose(h.position, pos[i], atol=1e-9):
+                    h.position = tuple(pos[i])
+                if not np.allclose(h.wxyz, quat[i], atol=1e-9):
+                    h.wxyz = tuple(quat[i])
+            self.frames[i] = self._drawn_frames[name] = h
         self._deferred = []  # collision meshes drawn only when the collision view is first switched on
-        for k, m in enumerate(scene["meshes"]):
+        for name, (digest, m) in plan.items():
             if m["body"] in self._parcel_index:
                 continue
-            if m["kind"] == "collision" and not self.display["collision"] and not self._stand_in(m["body"]):
-                self._deferred.append((k, m))  # hidden anyway (a robot with visual meshes; a line's parts are stand-ins)
+            if name in keep:  # the same GLB as drawn: kept, its visibility as it is now
+                h = old_meshes[name][1]
+                h.visible = self._visible(m["kind"], m["body"])
+                self._own_mesh(name, digest, m, h)
+            elif m["kind"] == "collision" and not self.display["collision"] and not self._stand_in(m["body"]):
+                self._deferred.append((name, digest, m))  # hidden anyway (a robot with visual meshes)
+            else:
+                self._add_mesh(name, digest, m)
+
+    @staticmethod
+    def _mesh_plan(scene: dict) -> dict:
+        """Every mesh by its node name (its body's, its kind and its number on that body) -> (its GLB's digest, it)."""
+        import hashlib
+
+        count: dict = {}
+        out = {}
+        for m in scene["meshes"]:
+            b = scene["bodies"][m["body"]]["name"]
+            j = count[(b, m["kind"])] = count.get((b, m["kind"]), -1) + 1
+            glb = m["glb"] if isinstance(m["glb"], (bytes, bytearray)) else str(m["glb"]).encode()
+            out[f"{_node(b)}/{m['kind']}{j}"] = (hashlib.blake2b(glb, digest_size=16).digest(), m)
+        return out
+
+    def _soft_reset(self, keep: set[str]) -> None:
+        """The scene emptied but for the nodes in keep (and the folders above them): viser's reset, minus those."""
+        sc = self.server.scene
+        if not keep:
+            sc.reset()
+            return
+        above = {n.rsplit("/", k)[0] for n in keep for k in range(1, n.count("/")) if n.count("/") > 1}
+        for name, h in list(sc._handle_from_node_name.items()):
+            if name in keep or name in above or name == "/WorldAxes" or h._impl.removed:
                 continue
-            self._add_mesh(k, m)
+            h.remove()
 
     def _stand_in(self, body: int) -> bool:
         """A collision mesh drawn with the collision view off: a robot without visual geometry, a part drawn only so."""
@@ -2426,13 +2478,17 @@ class StudioApp:
         robot = (self.scene["elements"].get(element) or {}).get("type") == "robot"
         return element not in self._has_visual if robot else body not in self._visual_bodies
 
-    def _add_mesh(self, k: int, m: dict) -> None:
+    def _add_mesh(self, name: str, digest: bytes, m: dict) -> None:
         b = self.scene["bodies"][m["body"]]
-        h = self.server.scene.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
-        if b["element"] is not None:
-            h.on_click(lambda _e, _b=m["body"]: self._clicked(_b, _e))
+        h = self.server.scene.add_glb(name, m["glb"], visible=self._visible(m["kind"], m["body"]))
+        if b["element"] is not None:  # by its body's name: the mesh may outlive this scene's numbering
+            h.on_click(lambda _e, _n=b["name"]: self._clicked(self._body_index[_n], _e))
+        self._own_mesh(name, digest, m, h)
+
+    def _own_mesh(self, name: str, digest: bytes, m: dict, h) -> None:
         self.meshes[m["kind"]].append(h)
         self._mesh_body[id(h)] = (m["kind"], m["body"])
+        self._drawn_meshes[name] = (digest, h)
 
     def _draw_parcels(self, scene: dict) -> None:
         """Every parcel of the material flow as one instanced node: a unit box scaled to each parcel's size, in its
@@ -2552,8 +2608,8 @@ class StudioApp:
         if self.display["collision"] and getattr(self, "_deferred", None):  # first time on: the meshes not drawn yet
             deferred, self._deferred = self._deferred, []
             with self.server.atomic():
-                for k, m in deferred:
-                    self._add_mesh(k, m)
+                for name, digest, m in deferred:
+                    self._add_mesh(name, digest, m)
         self._apply_visibility()
         self._highlight()
         self._make_ring()
