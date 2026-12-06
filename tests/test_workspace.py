@@ -222,6 +222,7 @@ def test_only_this_machine_skips_the_sign_in():
     """Local is the peer's address and no proxy's header, not the Host header: a proxy that sends Host: 127.0.0.1
     (nginx's default) with X-Forwarded-For, or another machine, needs the key; bodies are bounded; no framing."""
     import http.client
+    import os
     import socket
 
     from studio.web import StudioWeb
@@ -248,6 +249,17 @@ def test_only_this_machine_skips_the_sign_in():
         code, h, _ = req(port, "GET", "/api/state")
         assert code == 200 and h["X-Frame-Options"] == "SAMEORIGIN" and "frame-ancestors 'self'" in h["Content-Security-Policy"]
         assert req(port, "GET", "/api/state", headers={"X-Forwarded-For": "203.0.113.9"})[0] == 403
+        from studio import web as web_mod
+
+        real = web_mod._socket_uid
+        c = socket.create_connection(("127.0.0.1", port))
+        assert real(c.getsockname()[1], port) == os.getuid()  # this user's own connection
+        c.close()
+        web_mod._socket_uid = lambda *_: os.getuid() + 1  # another account on this machine: not local
+        try:
+            assert req(port, "GET", "/api/state")[0] == 403
+        finally:
+            web_mod._socket_uid = real
         assert req(port, "GET", "/", headers={"Forwarded": "for=203.0.113.9"})[0] == 403
     finally:
         web.stop()

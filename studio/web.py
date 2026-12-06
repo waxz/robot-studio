@@ -97,6 +97,7 @@ import hmac
 import ipaddress
 import json
 import mimetypes
+import os
 import queue
 import secrets
 import socket
@@ -162,6 +163,23 @@ def _loopback(address: str) -> bool:
 
 
 FORWARDED = ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP")  # a proxy's: the request is not local
+
+
+def _socket_uid(client_port: int, server_port: int) -> int | None:
+    """Linux: the user that owns a loopback connection's client socket (its local port the client's, its remote port
+    ours), from /proc/net/tcp; None where that cannot be read."""
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name) as f:
+                next(f, None)
+                for line in f:
+                    p = line.split()
+                    if (len(p) > 7 and int(p[1].rsplit(":", 1)[1], 16) == client_port
+                            and int(p[2].rsplit(":", 1)[1], 16) == server_port):
+                        return int(p[7])
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def _host_ok(host: str | None) -> bool:
@@ -265,7 +283,7 @@ class _Handler(BaseHTTPRequestHandler):
             return False
         remote = domain or not self._local_peer()  # by a domain, from another machine or through a proxy: signed in
         if remote and not self.access_key:
-            self._send(403, b"forbidden: not from this machine (start the studio with an access key to allow it)",
+            self._send(403, b"forbidden: not from this machine and its user (start the studio with an access key to allow it)",
                        "text/plain")
             return False
         if remote and not self._signed_in():
@@ -285,7 +303,13 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def _local_peer(self) -> bool:
-        return _loopback(str(self.client_address[0])) and not any(self.headers.get(h) for h in FORWARDED)
+        """From this machine, by this user: a loopback peer, no proxy's header, and (Linux) a socket of the user the
+        studio runs as (another account on a shared machine signs in like a remote one)."""
+        if not _loopback(str(self.client_address[0])) or any(self.headers.get(h) for h in FORWARDED):
+            return False
+        if not hasattr(self, "_peer_uid"):  # once a connection
+            self._peer_uid = _socket_uid(self.client_address[1], self.server.server_address[1]) if hasattr(os, "getuid") else None
+        return self._peer_uid is None or self._peer_uid == os.getuid()
 
     def _length(self, limit: int) -> int:
         """The request body's length (ValueError when it is not a number, negative or over limit)."""

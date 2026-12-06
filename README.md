@@ -274,8 +274,8 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
 
 The panel's API takes requests only from the studio's own page: a token per session, and checks of the Host and
 Origin headers, so another website open in your browser cannot drive the studio, nor frame it. Only a request from
-this machine itself (a loopback peer, with no proxy's `X-Forwarded-For` / `Forwarded` / `X-Real-IP` header) skips the
-sign-in: served on another address (`--host 0.0.0.0`) or behind a proxy, every other request signs in with the access
+this machine itself (a loopback peer, with no proxy's `X-Forwarded-For` / `Forwarded` / `X-Real-IP` header; on Linux,
+a socket of the user the studio runs as, so another account on a shared machine signs in too) skips the sign-in: served on another address (`--host 0.0.0.0`) or behind a proxy, every other request signs in with the access
 key (a proxy must pass the browser's Host or a forwarding header; nginx's default sends neither, so add
 `proxy_set_header X-Forwarded-For $remote_addr`). The fieldbus gateway (127.0.0.1 unless `host:` says otherwise) has no
 sign-in of its own, like a real fieldbus: keep it off networks you do not trust. Its watchdog puts a channel's outputs
