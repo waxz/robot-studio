@@ -777,7 +777,7 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
     at most `robot_link.HOLD` (0.1 s) ahead, within their limits, set kinematically (ideal position servos; gravity
     compensated), and set again after the frame's last step so the state reported is the reference. The suction
     gripper: while `grip` is on and nothing is held, the box whose top face is within 3 cm under the tool body's
-    origin is taken off its pallet and follows the tool; off, it is a free parcel where it is. After every frame the
+    origin is taken off its pallet and follows the tool; off, it is a free parcel where it is. After every scan the
     state goes out (joints, velocities, tool pose, holding).
   - The program: tasks queue; a pick or a place is planned when it starts (IK through studio.ik_plugins on the robot's
     own URDF with Pinocchio, the tool pointing down at the yaw or yaw + 180 degrees, whichever moves the joints
@@ -792,11 +792,11 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
     process, and the test runs it.
   - Found on the way: the fastmq binding's subscriber with `connect_timeout=0` never attached (the C++ connect loop
     runs only while the timeout lasts); the binding now gives it at least 100 ms after it has found the segment.
-- Inner and external controllers (`ControllerRef.type`). Inner: in the simulator's loop, once per frame (step(io)
+- Inner and external controllers (`ControllerRef.type`). Inner: in the simulator's loop, once per scan (step(io)
   files, the joint hold): signals and fast logic. External: standalone processes (studio/external.py), the parts a
   real cell runs on their own computers: the robot controller (studio.robot_program) and the PLC (a step(io) file
   run by studio.external_controller), or any command.
-  - The IO bridge (studio/controllers/io_bridge.py, an inner controller) is the fieldbus between them: every frame it
+  - The IO bridge (studio/controllers/io_bridge.py, an inner controller) is the fieldbus between them: every scan it
     sends the inputs (every unit's live state, the pallets' boxes, the parcels on each conveyor, the robots as the
     simulator has them) and applies the PLC's outputs (commands, notes). The external runner gives the PLC file the
     same io as an inner controller, built on those messages; so a cell's logic moves out of the simulator unchanged
@@ -830,7 +830,7 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - Sensors: `mj_ray` against geom group 3 (parcels only); blocked state, rising edges; the app draws the beams green or
   red, redrawn only when a beam changes.
 - The controller (the line's PLC program): `controller:` in the project names a Python file; the worker loads it at
-  every build and calls `step(io)` once per frame after the sensors, `reset(io)` on a reset (or each block's reset if
+  every build and calls `step(io)` once per scan after the sensors, `reset(io)` on a reset (or each block's reset if
   it only lists LOGIC). `io` (flow.ControllerIO): time, element states, sensors (blocked, new edges since the last
   scan, a curtain's measurement), parcels on a conveyor in its frame, commands now or later, notes shown in the
   element's live block, a memory, a log. An exception stops the controller and is shown, the scene keeps running.
@@ -874,6 +874,23 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   at 2x it reaches what the machine can do (1.93-1.96x there, a slip when the line is fullest).
   Next for a PLC: a time source both sides share (the simulated time published with the I/O), or lockstep (the
   controller advances the simulation a cycle at a time) when it must not drift at all.
+- The scan (`physics.mujoco.scan`, 4 ms of simulated time; whole physics steps, at least one). Sources, chutes,
+  sensors, the inner controllers (the IO bridge to a PLC) and the robots' states run every scan, counted across the
+  worker's step calls, not once per 1/30 s frame. While playing, each frame asks for the steps up to where the
+  simulated time is due at the frame's end and the worker paces them: each scan waits until its own simulated time
+  is due on the wall clock (`step(pace=...)`), so an external PLC gets its inputs every scan period in real time.
+  Measured on the pallet line (PLC and robot program as processes): before, the PLC scanned once per frame, 34 ms
+  of simulated time apart at 1x and 134 ms at 4x (a frame's 67 steps back to back, then a sleep); a sensor change
+  took up to two frames to act on (about 68 ms at 1x). Now its scans are 4.0 ms apart in simulated and in wall time
+  (p99 4.17 ms wall at 1x) and every answer arrives before the next scan, so a change acts within two scans (8 ms).
+  At 4x it holds 4.0x with no slips, the worker busy about 27 of each frame's 33 ms: scans run back to back when it
+  falls behind, and 82-96 % of the answers make the next scan (the rest the one after, 4 ms later). To afford 250 scans a second
+  the scan's and the step's costs came down (17 steps of the pallet line: 11.8 to 7.0 ms of worker time): the
+  conveyor traction keeps its contact grouping while the contact pairs stay the same (205 to 70 us a step), the
+  bridge sends a pallet's boxes again from cached JSON until one moves and rounds with numpy, and fastmq's
+  `publisher_alive` holds the verified writer by a pidfd (7 to 0.7 us; the bridge asks it every scan). A chute
+  finds the parcels inside it with one array test instead of a loop over the pool: the long line (4 ms steps, so a
+  scan every step) runs a frame in 12.6 ms (11.6 with a scan per frame, 15.5 before the chute's change).
 - Found on the way: the conveyor line's diverter pushed a fixed 1.9 s after its photo-eye. When the elevator stops
   belt_2 the parcels queue and the push lands on the wrong one; the outcome then hung on the last bits of floating
   point (1, 4 or 7 of 8 rejects from the same run). `DivertOnSensor(confirm=...)`: decisions queued at the first eye,
@@ -1096,7 +1113,7 @@ physics:                            # one section per simulator; only the active
 
 controllers:                        # run in order while the physics plays (3.19); none by default
   - {use: joint_hold, params: {kp: 300, kd: 8}}   # built in: a PD on every robot joint
-  - {use: controller.py}                          # a line's logic: step(io) once per frame (MuJoCo)
+  - {use: controller.py}                          # a line's logic: step(io) once per scan (MuJoCo)
 
 elements:
   - {id: ground, type: ground, shape: plane}

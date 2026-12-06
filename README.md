@@ -215,10 +215,12 @@ empty pallet is replaced after `refill` seconds (or with Refill in Explore). A *
 
 A project's controllers are of two types (Project tab, `controllers:` with `type: inner | external`):
 
-- **inner controllers** run in the simulator's loop, once per frame (MuJoCo): `step(io)` files and the built-in joint
+- **inner controllers** run in the simulator's loop, once per scan (MuJoCo; `physics.mujoco.scan`, 4 ms of
+  simulated time by default, paced to the wall clock while playing): `step(io)` files and the built-in joint
   hold. They deal with signals: a line's interlocks, and the **IO bridge** (`studio:io_bridge.py`), which forwards
   the simulation's signals (sensors, conveyors, chutes, the boxes on the pallets, the robots) to an external PLC
-  every frame and applies the PLC's commands.
+  every scan and applies the PLC's commands at the next one: a sensor change reaches the PLC and its answer
+  acts within two scans (8 ms by default), at any speed the machine keeps up with.
 - **external controllers** are standalone processes the studio starts beside the simulation (MuJoCo, the project
   saved), shows (state, command line, their output as a log by level) and stops: Start, Stop, Restart, or switch one
   off. They keep running through rebuilds and resets and re-attach by themselves; a changed entry restarts its
@@ -226,7 +228,7 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
   - a **robot program** (`use: studio:robot_program`, `args: --robot arm`): it moves a robot whose `control` is
     `external` (Designer) as a robot controller moves a real one. The simulator only executes its joint commands
     (positions and velocities, at every physics step) and the robot's suction gripper (`grip` takes the box under
-    the tool; `tool`: auto finds tool0, tcp, ee_link or flange), and sends the robot's state back after every frame.
+    the tool; `tool`: auto finds tool0, tcp, ee_link or flange), and sends the robot's state back after every scan.
     The program takes tasks (pick, place, home, stop), plans them with the Kinematics tab's IK solvers (`--solver`,
     default `num`) and smooth joint-space moves timed in simulated seconds (it pauses with the simulation, keeps up
     at 4x), and streams the joint commands;
@@ -249,7 +251,7 @@ bridge's `inputs` and `outputs`; JSON messages). The fastmq Python binding goes 
 MuJoCo worker's (Install, below); without it the scene still runs, with a warning, and an external robot stays where it is. Its subscribers
 re-attach by themselves (one may start before its publisher; a publisher that restarts is followed), so any of the
 processes can start in any order and restart. With `sync: lockstep` on a robot (and `lockstep: 1` in the IO bridge's
-params) the simulator waits each frame for the program's (the PLC's) answer: repeatable runs; `free` (the default)
+params) the simulator waits each scan for the program's (the PLC's) answer: repeatable runs; `free` (the default)
 runs on with the clock.
 
 `examples/pallet_line`: a FANUC CRX-10iA unloads a pallet onto a belt that ends in a stacking chute: the IO bridge

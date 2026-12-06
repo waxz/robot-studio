@@ -30,7 +30,7 @@ moving `group`, drawn-only). This module runs inside the MuJoCo worker, between 
              blocked state and rising edges
 
 Commands change the motors and the rest while running (studio app: POST /api/command). The line's logic, the PLC
-program, is the project's controller: a Python file whose step(io) runs once per frame after the sensors
+program, is the project's controller: a Python file whose step(io) runs once per scan (physics.mujoco.scan) after the sensors
 (ControllerIO below; reusable blocks and the full list in studio/workers/controls.py).
 """
 
@@ -308,6 +308,7 @@ class ControllerIO:
         self.nlines = 0  # lines logged ever (the list keeps the last 50)
         self._sink: dict | None = None  # the controller running now: its own log
         self._queue: list[tuple[float, str, dict]] = []
+        self._rows: dict = {}  # _pallet_rows' indices per pallet
         self._edges_seen: dict[str, int] = {}
 
     def _unit(self, eid: str) -> Unit:
@@ -359,15 +360,44 @@ class ControllerIO:
         """The boxes on a pallet (or a stacking chute's), the one to take first first (the top layer, last stacked):
         [{"id", "pos": centre, "top": top centre, "yaw_deg", "size": [l, w, h]}], world, metres. (What a camera on
         the cell would report; it is the simulation's ground truth here.)"""
+        ids, pos, top, yaw, size = self._pallet_rows(eid)
+        return [{"id": k, "pos": p, "top": t, "yaw_deg": y, "size": s}
+                for k, p, t, y, s in zip(ids, pos.tolist(), top.tolist(), yaw.tolist(), size.tolist())]
+
+    def _pallet_index(self, eid: str) -> tuple[list[int], np.ndarray]:
+        """The boxes on a pallet, top first, and their qpos indices (n, 7): kept while the stack is the same."""
+        stack = self._unit(eid).stack
+        key = tuple(stack)
+        rows = self._rows.get(eid)
+        if rows is None or rows[0] != key:
+            ids = [int(k) for k in reversed(stack)]
+            q = np.array([self._f.parcels[k]["q"] for k in ids], int).reshape(-1)
+            rows = (key, ids, q[:, None] + np.arange(7))
+            self._rows[eid] = rows
+        return rows[1], rows[2]
+
+    def _pallet_key(self, eid: str) -> bytes:
+        """Changes when the pallet's boxes do (which, where): the IO bridge sends the same list again without
+        building it."""
+        ids, qi = self._pallet_index(eid)
+        return np.asarray(ids, np.int64).tobytes() + self._f.d.qpos[qi].tobytes()
+
+    def _pallet_rows(self, eid: str) -> tuple[list[int], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """pallet() as arrays, a row a box (the IO bridge sends them every scan): ids, centres, top centres, yaws
+        (degrees), sizes."""
         f = self._f
-        out = []
-        for k in reversed(self._unit(eid).stack):
-            sl = f.parcels[k]
-            pos = f.d.qpos[sl["q"]:sl["q"] + 3].copy()
-            R = _quat_rot(f.d.qpos[sl["q"] + 3:sl["q"] + 7])
-            out.append({"id": int(k), "pos": pos.tolist(), "top": (pos + R @ [0, 0, sl["half"][2]]).tolist(),
-                        "yaw_deg": float(np.degrees(np.arctan2(R[1, 0], R[0, 0]))), "size": (2 * sl["half"]).tolist()})
-        return out
+        ids, qi = self._pallet_index(eid)
+        if not ids:
+            z = np.zeros((0, 3))
+            return ids, z, z, np.zeros(0), z
+        half = np.array([f.parcels[k]["half"] for k in ids], float)  # a slot's size changes when it is spawned again
+        Q = f.d.qpos[qi]  # (n, 7): position, quaternion
+        pos = Q[:, :3]
+        w, x, y, z = Q[:, 3], Q[:, 4], Q[:, 5], Q[:, 6]
+        n = w * w + x * x + y * y + z * z  # mju_quat2Mat normalizes: so do these
+        zaxis = np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), w * w - x * x - y * y + z * z], axis=1) / n[:, None]
+        yaw = np.degrees(np.arctan2(2 * (x * y + w * z), w * w + x * x - y * y - z * z))
+        return ids, pos, pos + zaxis * half[:, 2:3], yaw, 2 * half
 
     def element(self, eid: str) -> dict:
         """An element of the project: its kind, position, yaw (degrees) and parameters (defaults filled in)."""
@@ -457,10 +487,11 @@ class Flow:
                  parcels: dict[str, list[dict]], traction: str = "kinematic", controllers: list[str] | None = None,
                  controller_params: dict[str, dict] | None = None):
         """parts: element id -> [(body id, shape)]; parcels: source id -> [{"body", "size", "mass"}];
-        controllers: Python files with step(io) (studio/workers/controls.py), run in order every frame, each with its
+        controllers: Python files with step(io) (studio/workers/controls.py), run in order every scan, each with its
         own io.memory (the log and the commands are shared)."""
         self.m, self.d = m, d
         self.traction = traction
+        self._groups_key, self._groups = b"", None  # _contact_groups' last
         self.elements = {e["id"]: e for e in elements}
         self.io = ControllerIO(self)
         self.ctrls: list[dict] = []
@@ -722,30 +753,12 @@ class Flow:
         m, d = self.m, self.d
         if len(self.p_body):
             d.xfrc_applied[self.p_body[self.p_active]] = 0
-        for unit in self.order:
-            unit.touch = set()
-        n = d.ncon
-        if not n or not self.order:
+        g_ = self._contact_groups()
+        for i, unit in enumerate(self.order):  # read only (parcels_on, an elevator's deck): the cached sets
+            unit.touch = g_["touch"].get(i, set()) if g_ else set()
+        if g_ is None:
             return
-        pairs = d.contact.geom  # (ncon, 2)
-        g1, g2 = pairs[:, 0], pairs[:, 1]
-        p = np.concatenate([self.parcel_of[g1], self.parcel_of[g2]])
-        u = np.concatenate([self.surface_unit[g2], self.surface_unit[g1]])
-        mach = np.concatenate([self.machine[g2], self.machine[g1]])
-        pushed = np.unique(p[(p >= 0) & mach])
-        ok = (p >= 0) & (u >= 0)
-        if not ok.any():
-            return
-        nu = len(self.order)
-        code, cnt = np.unique(p[ok].astype(np.int64) * nu + u[ok], return_counts=True)  # (parcel, unit) pairs, contacts
-        pp, uu = code // nu, code % nu
-        for ui in np.unique(uu):
-            self.order[int(ui)].touch = set(pp[uu == ui].tolist())
-        # the conveyor each parcel touches most: its traction decides
-        order = np.lexsort((-cnt, pp))
-        first = np.ones(len(order), bool)
-        first[1:] = pp[order][1:] != pp[order][:-1]
-        main_p, main_u = pp[order][first], uu[order][first]  # main_p ascending (the lexsort's primary key)
+        pp, uu, cnt, pushed, main_p, main_u = (g_[k] for k in ("pp", "uu", "cnt", "pushed", "main_p", "main_u"))
         is_kin = np.array([(self.traction if u_.mode == "project" else u_.mode) == "kinematic" for u_ in self.order])
         kin_rows = is_kin[main_u]
         kin = main_p[kin_rows].astype(np.int64)
@@ -790,55 +803,91 @@ class Flow:
             ixy = s["mass"] * (s["half"][2] ** 2 + max(s["half"][0], s["half"][1]) ** 2) / 3
             d.xfrc_applied[b, 3:5] = -ixy * w_world[:2] / TAU
 
+    def _contact_groups(self) -> dict | None:
+        """The contacts grouped for the traction: the (parcel, conveyor) pairs touching and their contact counts, the
+        parcels a machine pushes, the conveyor each parcel touches most, each conveyor's parcels. None without one.
+        Kept while the contacting geom pairs are the last step's (most steps: boxes resting on the same rollers)."""
+        d = self.d
+        n = d.ncon
+        if not n or not self.order:
+            return None
+        pairs = d.contact.geom  # (ncon, 2)
+        key = pairs.tobytes()
+        if key == self._groups_key:
+            return self._groups
+        g1, g2 = pairs[:, 0], pairs[:, 1]
+        p = np.concatenate([self.parcel_of[g1], self.parcel_of[g2]])
+        u = np.concatenate([self.surface_unit[g2], self.surface_unit[g1]])
+        mach = np.concatenate([self.machine[g2], self.machine[g1]])
+        ok = (p >= 0) & (u >= 0)
+        groups = None
+        if ok.any():
+            nu = len(self.order)
+            code, cnt = np.unique(p[ok].astype(np.int64) * nu + u[ok], return_counts=True)  # (parcel, unit), contacts
+            pp, uu = code // nu, code % nu
+            order = np.lexsort((-cnt, pp))  # the conveyor each parcel touches most: its traction decides
+            first = np.ones(len(order), bool)
+            first[1:] = pp[order][1:] != pp[order][:-1]
+            groups = {"pp": pp, "uu": uu, "cnt": cnt, "pushed": np.unique(p[(p >= 0) & mach]),
+                      "main_p": pp[order][first], "main_u": uu[order][first],  # main_p ascending (lexsort's key)
+                      "touch": {int(ui): set(pp[uu == ui].tolist()) for ui in np.unique(uu)},
+                      "kin": {}}  # _kinematic_many's arrays, per set of kinematic parcels
+        self._groups_key, self._groups = key, groups
+        return groups
+
     def _kinematic_many(self, kin: np.ndarray, pp: np.ndarray, uu: np.ndarray, cnt: np.ndarray, pushed: np.ndarray,
                         dt: float) -> None:
         """_kinematic for many parcels at once: each takes its conveyors' surface velocity (weighted by their shares of
         its contacts) over their catch-up time, turns with a curve, and stays upright."""
         d = self.d
-        kin = kin[~np.isin(kin, pushed)]  # a parcel a machine pushes is left to the push
+        cache = self._groups["kin"] if self._groups is not None else {}
+        ck = kin.tobytes()
+        if ck not in cache:  # which pairs, which rows, the shares, the indices: fixed while the contacts are
+            kin = kin[~np.isin(kin, pushed)]  # a parcel a machine pushes is left to the push
+            sel = np.isin(pp, kin)
+            w = cnt[sel].astype(float)
+            pp_, uu_ = pp[sel], uu[sel]  # ascending in parcel (np.unique's codes): each kin row's pairs together
+            slot = np.searchsorted(kin, pp_)  # kin is sorted (_traction's main_p is): each pair's row
+            tot = np.bincount(slot, weights=w, minlength=len(kin))
+            vi = self.p_v[kin]
+            cache[ck] = {"kin": kin, "pp": pp_, "uu": uu_, "share": (w / tot[slot])[:, None] if len(w) else w,
+                         "starts": np.flatnonzero(np.r_[True, slot[1:] != slot[:-1]]) if len(slot) else slot,
+                         "units": np.unique(uu_).tolist(), "vi": vi, "wi": vi[:, None] + np.arange(3, 6),
+                         "bodies": self.p_body[kin]}
+        c_ = cache[ck]
+        kin, pp, uu, vi = c_["kin"], c_["pp"], c_["uu"], c_["vi"]
         if not len(kin):
             return
-        sel = np.isin(pp, kin)
-        pp, uu, w = pp[sel], uu[sel], cnt[sel].astype(float)
-        slot = np.searchsorted(kin, pp)  # kin is sorted (_traction's main_p is): each pair's row
-        tot = np.bincount(slot, weights=w, minlength=len(kin))
-        share = w / tot[slot]
-        nu = len(self.order)
-        table = np.zeros((nu, 3))
-        uniform = np.ones(nu, bool)
-        for i in np.unique(uu).tolist():  # the conveyors touched: a straight one's velocity is one vector
-            v = self.order[i].uniform_velocity()
+        # per conveyor touched: its surface velocity (x, y), turn rate, catch-up time; curves and wheel sorters per point
+        tab = np.zeros((len(self.order), 4))
+        varying = []
+        for i in c_["units"]:
+            unit = self.order[i]
+            v = unit.uniform_velocity()
             if v is None:
-                uniform[i] = False
+                varying.append(i)
             else:
-                table[i] = v
-        V, W = table[uu], np.zeros(len(pp))
-        catch = np.array([unit.catch_up for unit in self.order])[uu]
-        varying = ~uniform[uu]
-        if varying.any():  # curves and wheel sorters: per point
-            X = d.xipos[self.p_body[pp[varying]]]
-            uv = uu[varying]
-            Vv, Wv = np.zeros((len(uv), 3)), np.zeros(len(uv))
-            for ui in np.unique(uv):
-                rows = uv == ui
-                Vv[rows], Wv[rows] = self.order[int(ui)].surface_velocities(X[rows])
-            V[varying], W[varying] = Vv, Wv
-        vs = np.stack([np.bincount(slot, weights=V[:, k] * share, minlength=len(kin)) for k in range(2)], axis=1)
-        ws = np.bincount(slot, weights=W * share, minlength=len(kin))
-        k = np.minimum(1.0, dt / np.bincount(slot, weights=catch * share, minlength=len(kin)))
-        vi = self.p_v[kin]
-        vx, vy = d.qvel[vi], d.qvel[vi + 1]
+                tab[i, :2] = v[:2]
+            tab[i, 3] = unit.catch_up
+        F = tab[uu]  # a row a (parcel, conveyor) pair
+        for ui in varying:
+            rows = np.flatnonzero(uu == ui)
+            Vv, Wv = self.order[ui].surface_velocities(d.xipos[self.p_body[pp[rows]]])
+            F[rows, :2], F[rows, 2] = Vv[:, :2], Wv
+        # each parcel: its pairs' rows weighted by their shares of its contacts (the rows are contiguous per parcel)
+        vsx, vsy, ws, catch = np.add.reduceat(F * c_["share"], c_["starts"], axis=0).T
+        k = np.minimum(1.0, dt / catch)
+        q = d.qvel
+        vx, vy = q[vi], q[vi + 1]
         c, sn = np.cos(ws * dt), np.sin(ws * dt)  # on a curve: turn the velocity with the surface first (no drift out)
         vx, vy = c * vx - sn * vy, sn * vx + c * vy
-        d.qvel[vi] = vx + (vs[:, 0] - vx) * k
-        d.qvel[vi + 1] = vy + (vs[:, 1] - vy) * k
-        R = d.xmat[self.p_body[kin]].reshape(-1, 3, 3)
-        wl = np.stack([d.qvel[vi + 3], d.qvel[vi + 4], d.qvel[vi + 5]], axis=1)
-        ww = np.einsum("nij,nj->ni", R, wl)  # angular velocity in the world
+        q[vi] = vx + (vsx - vx) * k
+        q[vi + 1] = vy + (vsy - vy) * k
+        R = d.xmat[c_["bodies"]].reshape(-1, 3, 3)
+        ww = np.einsum("nij,nj->ni", R, q[c_["wi"]])  # angular velocity in the world
         ww[:, :2] = 0.0  # upright on a conveyor
         ww[:, 2] += (ws - ww[:, 2]) * k
-        wl = np.einsum("nji,nj->ni", R, ww)  # back to the body frame (R transposed)
-        d.qvel[vi + 3], d.qvel[vi + 4], d.qvel[vi + 5] = wl[:, 0], wl[:, 1], wl[:, 2]
+        q[c_["wi"]] = np.einsum("nji,nj->ni", R, ww)  # back to the body frame (R transposed)
 
     def _kinematic(self, touches: dict[int, dict[int, int]], pushed: set, dt: float) -> None:
         """plc_simulator's kinematic traction: a parcel on conveyors takes their surface velocity (each its share),
@@ -871,7 +920,7 @@ class Flow:
             w_world[2] += (ws - w_world[2]) * k
             d.qvel[v + 3:v + 6] = R.T @ w_world
 
-    # ---- once per frame (after the steps) ------------------------------------------------------------------------------
+    # ---- once per scan (every scan_steps physics steps; mujoco_worker.step) --------------------------------------------
     def after_steps(self) -> None:
         d = self.d
         t = float(d.time)
@@ -891,13 +940,20 @@ class Flow:
             if s["active"] and d.qpos[s["q"] + 2] < -2.0:
                 self._park(s)
         if self.arms:  # carried boxes where the tools are now; then each robot's state to its program
-            for arm in self.arms.values():  # exactly on the reference (a step's integration leaves it a little off)
-                arm.follow()
-            mujoco.mj_kinematics(self.m, d)
-            for arm in self.arms.values():
-                arm.carry()
+            self.settle()
             for arm in self.arms.values():
                 arm.publish()
+
+    def settle(self) -> None:
+        """The robots exactly on their references (a step's integration leaves them a little off) and the boxes they
+        carry at their tools: after a scan, and after a step call that ended between scans (the poses sent back)."""
+        if not self.arms:
+            return
+        for arm in self.arms.values():
+            arm.follow()
+        mujoco.mj_kinematics(self.m, self.d)
+        for arm in self.arms.values():
+            arm.carry()
 
     def _in_box(self, u: Unit, x, x0, x1, y0, y1, z0, z1) -> bool:
         lx = u.local(x)
@@ -933,27 +989,30 @@ class Flow:
         if u.glides:
             self._glide(u, t)
         top = h + wall + 0.02 + (p["pallet_height"] if stacks else 0.0)
-        for k, s in enumerate(self.parcels):
-            if not s["active"] or s["held"]:  # held: on a stack (this one's or another's), at a robot's tool
-                u.inside.discard(k)
+        # the free parcels (not parked, not held: on a stack, this one's or another's, or at a robot's tool) inside the
+        # chute's box, all at once; only the ones that just came in (and every one inside, deleting) one by one
+        free = np.flatnonzero(self.p_active)
+        lx = (self.d.xipos[self.p_body[free]] - u.t) @ u.R  # each row: u.local
+        ins = free[(lx[:, 0] >= 0) & (lx[:, 0] <= L) & (np.abs(lx[:, 1]) <= W / 2) & (lx[:, 2] >= h - 0.02)
+                   & (lx[:, 2] <= top)].tolist()
+        u.inside &= set(ins)  # left, parked or held: out
+        for k in ins:
+            if k in u.inside and p["mode"] != "delete":  # in already (switched to delete: those go too)
                 continue
-            inside = self._in_box(u, self.d.xipos[s["body"]], 0, L, -W / 2, W / 2, h - 0.02, top)
-            if inside and stacks and k not in u.inside and not u.stack_full:
+            s = self.parcels[k]
+            if stacks and k not in u.inside and not u.stack_full:
                 if self._stack_on(u, s, t):
                     u.count += 1
                     u.times.append(t)
                     continue
                 u.stack_full = True  # no room on the pallet: it stays where it fell, and the next ones pile up
-            if inside and p["mode"] == "delete":
-                u.count += 1
-                u.times.append(float(self.d.time))
-                self._park(s)
-            elif inside and k not in u.inside:
-                u.inside.add(k)
-                u.count += 1
-                u.times.append(float(self.d.time))
-            elif not inside:
+            u.count += 1
+            u.times.append(t)
+            if p["mode"] == "delete":
                 u.inside.discard(k)
+                self._park(s)
+            else:
+                u.inside.add(k)
         u.full = p["mode"] == "keep" and (len(u.inside) + len(u.stack) >= int(p["capacity"]) or u.stack_full)
 
     def _sense(self, u: Unit) -> None:
@@ -1122,7 +1181,7 @@ class ExternalArm:
       gripper  a suction cup at the tool body's origin: while the command says grip and nothing is held, the box
                whose top face is under the cup (within GRIP_REACH) is taken (off its pallet, if it was on one) and
                then follows the tool; grip off lets it go where it is
-      state    after every frame: joints, velocities, the tool's pose, holding (the `state` topic)
+      state    after every scan: joints, velocities, the tool's pose, holding (the `state` topic)
       lockstep `sync: lockstep` on the robot: after publishing the state the simulator waits (up to 1 s) for the
                program's command answering it, so the two run in step (repeatable; for tests and slow programs)
 
@@ -1246,7 +1305,7 @@ class ExternalArm:
         f._activate(s, d.qpos[s["q"]:s["q"] + 3].copy(), d.qpos[s["q"] + 3:s["q"] + 7].copy())
         self.held = None
 
-    # ---- every frame -----------------------------------------------------------------------------------------------
+    # ---- every scan ------------------------------------------------------------------------------------------------
     def carry(self) -> None:
         """The held box at the tool (the poses are the frame's, after mj_kinematics)."""
         if self.held is None:

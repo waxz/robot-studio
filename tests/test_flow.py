@@ -206,6 +206,39 @@ def test_controller_and_measuring_curtain(tmp_path):
 
 
 @needs_mujoco
+def test_scans_every_scan_period_paced_to_the_wall_clock(tmp_path):
+    """The controllers run once per scan (physics.mujoco.scan in whole timesteps), counted across step calls, not
+    once per call; with pace, each scan waits for its simulated time on the wall clock, so a call of 0.2 s of steps
+    takes 0.2 s and the controller sees io.t at the scan period."""
+    import time
+
+    (tmp_path / "ctrl.py").write_text(
+        "import time\n"
+        "def step(io):\n"
+        "    io.memory.setdefault('scans', []).append((io.t, time.monotonic()))\n"
+        "    s = io.memory['scans']\n"
+        "    io.note('belt', n=len(s), t0=s[0][0], t1=s[-1][0], w0=s[0][1], w1=s[-1][1])\n")
+    p = Project.model_validate({"name": "c", "simulator": "mujoco", "controller": "ctrl.py",
+                                "physics": {"mujoco": {"timestep": 0.002, "scan": 0.004}},
+                                "elements": [{"id": "ground", "type": "ground"}, _gen("belt", "belt", length=1.0)]})
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": worker_payload(p, tmp_path)})
+        for n in (3, 1, 5, 1):  # 10 steps over four calls: 5 scans, at 4, 8, 12, 16 and 20 ms
+            notes = w.request({"op": "step", "n": n})["flow"]["units"]["belt"]["notes"]
+        assert notes["n"] == 5 and (notes["t0"], notes["t1"]) == (pytest.approx(0.004), pytest.approx(0.020))
+        t = time.monotonic()
+        r = w.request({"op": "step", "n": 100, "pace": {"wall": t, "speed": 1.0}})
+        took = time.monotonic() - t
+        notes = r["flow"]["units"]["belt"]["notes"]
+        assert r["timing"]["scans"] == 50 and notes["n"] == 55
+        assert 0.19 < took < 0.3, took  # 0.2 s of simulated time, in real time
+        # the last scan (simulated 0.22 s) ran when 0.2 s had passed since the call's start (simulated 0.02 s)
+        assert notes["w1"] - t == pytest.approx(0.2, abs=0.01)
+        r = w.request({"op": "step", "n": 100, "pace": {"wall": time.monotonic() - 10.0, "speed": 1.0}})
+        assert r["timing"]["wait_ms"] == 0.0  # behind the wall clock: nothing waits
+
+
+@needs_mujoco
 def test_polygon_belt_carries_along_its_travel():
     proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=30, pool=1, max_length=0.25, max_width=0.25),
                     _gen("feed", "belt", length=1.0, speed=0.5),

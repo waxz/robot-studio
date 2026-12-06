@@ -14,6 +14,7 @@ from studio import protocol
 class SimWorker(ABC):
     simulator: str = ""
     formats: set[str] = set()  # asset file types this simulator loads, e.g. {"urdf", "mjcf"}
+    PACES = False  # step() takes pace={"wall", "speed"} and runs its steps in real time (MuJoCo: the line's scans)
 
     @abstractmethod
     def version(self) -> str: ...
@@ -86,7 +87,9 @@ class SimWorker(ABC):
             return {"ok": True, "report": self.inspect(msg.get("mirror"), float(msg.get("gravity") or 9.81),
                                                        msg.get("efforts"))}
         if op == "step":
-            return {"ok": True, **self.step(int(msg.get("n", 1)), msg.get("hold"), msg.get("targets"))}
+            # a worker that paces its steps to the wall clock (MuJoCo's line scans) gets the schedule; others run them
+            pace = {"pace": msg["pace"]} if msg.get("pace") and self.PACES else {}
+            return {"ok": True, **self.step(int(msg.get("n", 1)), msg.get("hold"), msg.get("targets"), **pace)}
         if op == "physics":
             return {"ok": True, **self.physics(msg)}
         if op == "contact_free" and isinstance(self, ContactLimits):

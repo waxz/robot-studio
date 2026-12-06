@@ -165,6 +165,7 @@ def _flow_kinds() -> set:
 class MujocoWorker(SimWorker, ContactLimits):
     simulator = "mujoco"
     formats = {"urdf", "mjcf"}
+    PACES = True
 
     def __init__(self):
         self.m: mujoco.MjModel | None = None
@@ -183,6 +184,9 @@ class MujocoWorker(SimWorker, ContactLimits):
             world.option.timestep = float(opts["timestep"])
         if "gravity" in opts:
             world.option.gravity = opts["gravity"]
+        # the line's scan period (sources, sensors, controllers, the IO bridge to a PLC, robot states): whole steps
+        self.scan_steps = max(1, round(float(opts.get("scan", 0.004)) / float(world.option.timestep)))
+        self._since_scan = 0
         if "integrator" in opts:
             world.option.integrator = {"Euler": mujoco.mjtIntegrator.mjINT_EULER, "RK4": mujoco.mjtIntegrator.mjINT_RK4,
                                        "implicit": mujoco.mjtIntegrator.mjINT_IMPLICIT,
@@ -554,6 +558,7 @@ class MujocoWorker(SimWorker, ContactLimits):
         mujoco.mj_resetData(m, d)
         d.qpos[:] = self.qpos0
         self.targets = {}
+        self._since_scan = 0
         if getattr(self, "flow", None):
             self.flow.reset()
         mujoco.mj_forward(m, d)
@@ -596,7 +601,12 @@ class MujocoWorker(SimWorker, ContactLimits):
             m.opt.gravity[:] = settings["gravity"]
         return {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist()}
 
-    def step(self, n: int, hold: dict | None = None, targets: dict | None = None) -> dict:
+    def step(self, n: int, hold: dict | None = None, targets: dict | None = None, pace: dict | None = None) -> dict:
+        """n physics steps; the line's scan (sources, sensors, controllers, the IO bridge, robot states) every
+        `scan_steps` of them, counted across calls. pace {"wall": monotonic s, "speed": x}: the simulated time now is
+        due at that wall time; each scan waits until its own simulated time is due, so a PLC beside the simulator
+        sees its inputs at real-time intervals (a call runs as long as its steps take in real time), not a frame's
+        scans back to back. Without pace (as fast as it goes, a single step) nothing waits."""
         m, d = self._require()
         joints = self._scalar_joints()
         if not hasattr(self, "targets"):
@@ -619,22 +629,39 @@ class MujocoWorker(SimWorker, ContactLimits):
             qa_ = np.array([j[2] for j in joints])
             da_ = np.array([j[3] for j in joints])
             tgt = np.array([self.targets.setdefault((e, nm), float(d.qpos[qa])) for e, nm, qa, _ in joints])
+        dt = float(m.opt.timestep)
+        t_start = float(d.time)
+        t_after = t_wait = 0.0
+        scans = 0
+        k = max(1, int(getattr(self, "scan_steps", 1)))
         for _ in range(max(1, n)):
             t0 = clock()
             if flow:
-                flow.before_step(float(m.opt.timestep))
+                flow.before_step(dt)
             t1 = clock()
             d.qfrc_applied[:] = 0
             if hold and joints:  # PD on every joint towards its target (the value when it was first held, or as set)
                 d.qfrc_applied[da_] = kp * (tgt - d.qpos[qa_]) - kd * d.qvel[da_]
             mujoco.mj_step(m, d)
+            t2 = clock()
             t_flow += t1 - t0
-            t_phys += clock() - t1
-        t2 = clock()
-        if flow:
-            flow.after_steps()
-            mujoco.mj_kinematics(m, d)  # spawned or parked parcels where they are now
-        t_after = clock() - t2
+            t_phys += t2 - t1
+            self._since_scan = getattr(self, "_since_scan", 0) + 1
+            if self._since_scan >= k:
+                self._since_scan = 0
+                if pace:  # this scan's simulated time is due at this wall time
+                    wait = float(pace["wall"]) + (float(d.time) - t_start) / float(pace["speed"]) - time.monotonic()
+                    if wait > 1e-4:
+                        time.sleep(wait)
+                        t_wait += wait
+                t3 = clock()
+                if flow:
+                    flow.after_steps()
+                    mujoco.mj_kinematics(m, d)  # spawned or parked parcels where they are now
+                scans += 1
+                t_after += clock() - t3
+        if flow and self._since_scan:  # ended between scans: the robots on their references all the same
+            flow.settle()
         values: dict[str, dict[str, float]] = {}
         for element, name, qa, _ in joints:
             values.setdefault(element, {})[name] = float(d.qpos[qa])
@@ -649,13 +676,14 @@ class MujocoWorker(SimWorker, ContactLimits):
         unstable = bool(not np.all(np.isfinite(d.qpos))) or int(d.warning[bad].number) > resets0
         if unstable:  # the simulation blew up: back to the start rather than send NaN poses
             self.reset()
-        t3 = clock()
+        t4 = clock()
         out = {"poses": self._poses(), "time": float(d.time), "joints": values, "contacts": contacts,
                "unstable": unstable, "flow": flow.state() if flow else None}
-        # where the time went (ms): the traction and motors, MuJoCo's steps, the per-frame flow (sources, chutes,
-        # sensors, controllers), the poses and state sent back (tools/bench_flow.py)
+        # where the time went (ms): the traction and motors, MuJoCo's steps, the scans (sources, chutes, sensors,
+        # controllers), the waits for the wall clock (pace), the poses and state sent back (tools/bench_flow.py)
         out["timing"] = {"flow_ms": 1e3 * t_flow, "physics_ms": 1e3 * t_phys, "after_ms": 1e3 * t_after,
-                         "state_ms": 1e3 * (clock() - t3), "steps": max(1, n), "ncon": int(d.ncon)}
+                         "state_ms": 1e3 * (clock() - t4), "wait_ms": 1e3 * t_wait, "steps": max(1, n),
+                         "scans": scans, "ncon": int(d.ncon)}
         return out
 
     def _require(self):

@@ -125,6 +125,9 @@ class MujocoPhysics(_Strict):
     surface_friction: float = Field(0.001, ge=0)
     parcel_friction: float = Field(0.5, ge=0)  # parcels against everything else (walls, chutes, each other)
     gravity: Vec3 = (0.0, 0.0, -9.81)
+    # s of simulated time between the line's scans: sources, sensors, the controllers (the IO bridge to a PLC) and the
+    # robot programs' states run this often (whole timesteps), as a PLC's cycle
+    scan: float = Field(0.004, gt=0, le=0.1)
 
 
 class IsaacPhysics(_Strict):

@@ -3140,8 +3140,9 @@ class StudioApp:
                 "/contact_points", np.asarray(points, np.float32), colors=(230, 30, 30), point_size=0.03,
                 point_shape="circle")
 
-    def step_physics(self, n: int | None = None) -> dict:
-        """Advance the physics; n steps, or one frame's worth (FRAME x realtime)."""
+    def step_physics(self, n: int | None = None, pace: dict | None = None) -> dict:
+        """Advance the physics; n steps, or one frame's worth (FRAME x realtime). pace: the worker runs the steps in
+        real time (the loop's; mujoco_worker.step)."""
         dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
         speed = self.sim["realtime"] if self.sim["realtime"] > 0 else 1.0  # max: frames of 1 x, back to back
         if not n:  # a frame's worth; the fraction carried to the next (1/30 s at 4 ms is 8.33 steps: 8 lost 4 %)
@@ -3151,7 +3152,7 @@ class StudioApp:
         hold = {"kp": self.sim["kp"], "kd": self.sim["kd"]} if self.sim["hold"] else None
         targets, self._targets = self._targets, {}
         with self._move_lock:
-            r = self.worker.request({"op": "step", "n": n, "hold": hold, "targets": targets})
+            r = self.worker.request({"op": "step", "n": n, "hold": hold, "targets": targets, "pace": pace})
         self.set_poses(r["poses"])
         self.sim["time"] = r["time"]
         for element, values in r["joints"].items():
@@ -3171,11 +3172,14 @@ class StudioApp:
     def _loop(self) -> None:
         """Play, locked to the wall clock: the simulated time is due to be speed x the wall time since play (or since
         the speed last changed), so a controller running beside it (a PLC) sees simulated seconds as real ones. Each
-        frame runs the steps that bring the simulation to where it is due, up to CATCH_UP frames' worth: a slow
-        frame (a garbage collection, a busy browser) is made up in the next ones, not lost. Frames wake on absolute
-        deadlines (FRAME apart), so oversleeping does not add up. When the machine cannot keep up at all (behind by
-        more than MAX_LAG), the schedule restarts from now and the slip is counted. `actual` is the speed measured over
-        the last 2 s, `lag_ms` how far the simulated time is behind the wall clock."""
+        frame asks for the steps that bring the simulation to where it is due at the frame's end, up to CATCH_UP
+        frames' worth, and the worker paces them: each scan of the line (sensors, controllers, the IO bridge; every
+        physics.mujoco.scan s) waits for its own wall time, so a PLC gets its inputs every scan period in real time,
+        not a frame's worth at once. A slow frame (a garbage collection, a busy browser) is made up in the next ones,
+        not lost. Frames are FRAME apart on absolute deadlines, so oversleeping does not add up. When the machine
+        cannot keep up at all (behind by more than MAX_LAG), the schedule restarts from now and the slip is counted.
+        `actual` is the speed measured over the last 2 s, `lag_ms` how far the simulated time is behind the wall
+        clock."""
         import time
 
         dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
@@ -3196,15 +3200,18 @@ class StudioApp:
                     self.sim["slips"] += 1
                     base_wall, base_sim = now, float(self.sim["time"])
                     behind = 0.0
-                n = int(round(behind / dt))
+                self.sim["lag_ms"] = round(1000.0 * max(0.0, behind) / speed, 1)
+                n = int(round((behind + self.FRAME * speed) / dt))  # to where it is due at the end of this frame
                 n = min(n, max(1, int(self.CATCH_UP * self.FRAME * speed / dt)))
-                self.sim["lag_ms"] = round(1000.0 * max(0.0, behind - n * dt) / speed, 1)
+                # the simulated time now is due at this wall time (in the past when behind: no waiting then)
+                pace = {"wall": now - behind / speed, "speed": speed}
             else:  # as fast as it goes
                 n = max(1, int(round(self.FRAME / dt)))
                 self.sim["lag_ms"] = 0.0
+                pace = None
             if n > 0:
                 try:
-                    r = self.step_physics(n)
+                    r = self.step_physics(n, pace=pace)
                 except WorkerError as e:
                     self.sim["playing"] = False
                     self.emit("toast", kind="error", text=str(e))

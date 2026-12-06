@@ -6,7 +6,7 @@ A robot element with `control: external` is moved by a robot program, a separate
 controller moves it: the simulator executes joint commands and reports back; the program does the IK and the motion
 planning. Per robot `rid` there are four topics (`topic(rid, kind)`):
 
-  state   simulator -> program, after every frame
+  state   simulator -> program, after every scan (physics.mujoco.scan: 4 ms of simulated time by default)
           {"t": simulated s, "joints": {name: rad}, "velocities": {name: rad/s}, "tool": {"pos": [x, y, z],
            "quat": [w, x, y, z]} (world), "holding": bool, "paused": bool, "sync": "free" | "lockstep"}
   command program -> simulator, as often as it likes (each reply to a state, at least)
@@ -22,7 +22,7 @@ planning. Per robot `rid` there are four topics (`topic(rid, kind)`):
 
 The IO bridge (the inner controller studio/controllers/io_bridge.py) has two more, `topic(BRIDGE, ...)`:
 
-  inputs  simulator -> PLC, every frame: {"t", "units", "pallets", "parcels_on", "robots"} (the bridge's docstring)
+  inputs  simulator -> PLC, every scan: {"t", "units", "pallets", "parcels_on", "robots"} (the bridge's docstring)
   outputs PLC -> simulator: {"ack", "commands": [{"element", ...}], "notes": {id: {...}}}
 
 The task and status topics are an external controller's (a PLC program, studio/external_controller.py): each topic
@@ -71,7 +71,12 @@ class Writer:
     def send(self, msg: dict) -> bool:
         if self._pub is None:
             return False
-        data = json.dumps(msg, separators=(",", ":")).encode()
+        return self.send_json(json.dumps(msg, separators=(",", ":")).encode())
+
+    def send_json(self, data: bytes) -> bool:
+        """A message already encoded (JSON bytes): the IO bridge puts its inputs together from cached parts."""
+        if self._pub is None:
+            return False
         if len(data) > self.max_size:
             raise ValueError(f"{self.name}: a message of {len(data)} bytes (at most {self.max_size})")
         return self._pub.publish(data, timeout=0)

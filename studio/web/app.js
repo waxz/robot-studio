@@ -1069,6 +1069,8 @@ function renderPhysicsForm() {
   const set = (changes) => edit({ action: "physics", simulator: sim, changes });
   if (sim === "mujoco") {
     row("timestep s", numInput(ph.timestep, (v) => set({ timestep: v }), { step: 0.0005, min: 0.0001 }));
+    row(h("span", { title: "the line's scan period, like a PLC's cycle: sources, sensors, the inner controllers (the IO bridge to an external PLC) and the robots' states run this often, in whole timesteps; while playing each scan waits for its own time on the wall clock. Shorter reacts sooner and costs more" }, "scan s"),
+      numInput(ph.scan ?? 0.004, (v) => set({ scan: v }), { step: 0.001, min: 0.0005 }));
     row("integrator", h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
       ...["implicitfast", "implicit", "RK4", "Euler"].map((x) => h("option", { value: x, selected: x === ph.integrator }, x))));
     row(h("span", { title: "how conveyors carry parcels (each conveyor can choose its own: its traction). kinematic: a parcel takes the surface's velocity over the conveyor's catch-up time and stays upright: smooth and stable, as plc_simulator. friction: pulled by at most grip μ·m·g, so it slips on a hard start" }, "traction"),

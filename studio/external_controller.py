@@ -7,7 +7,7 @@ inner controller is, with the same io (studio/workers/controls.py), but its io r
 IO bridge (the inner controller studio:io_bridge.py, which the project must run) and the robots through their robot
 programs, over fastmq shared memory (studio/robot_link.py):
 
-  - each frame the bridge sends the inputs; step(io) runs on them (a PLC scan); its commands and notes go back;
+  - each scan (4 ms of simulated time by default) the bridge sends the inputs; step(io) runs on them (a PLC scan); its commands and notes go back;
   - io.robot(id).request("pick" | "place" | "home" | "stop", ...) sends a task to that robot's program; done(),
     failed(), status follow it (the program's status topic);
   - io.element(id), io.to_world(id, local): the project file's geometry;
