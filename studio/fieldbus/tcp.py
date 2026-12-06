@@ -22,10 +22,10 @@ not yet sent, so a slow client never holds up the simulation or another client (
 one that matters). TcpClient connects, and reconnects, in the background; both hand received frames to a callback or
 keep them for recv().
 
-An image's layout (Layout; plc_simulator's io_layout.py, the same packing) is its devices one after another, each one
-a block: its BITs first, eight to a byte, bit 0 first (the last byte padded with unused bits), then its values in
-order, unaligned, in the channel's byte order: BYTE 1, WORD 2, DWORD 4, LWORD 8 (unsigned), INT 2, DINT 4 (signed),
-REAL 4, LREAL 8 (IEEE 754). So each device's block is a PLC STRUCT with its BOOLs first. A field's path is
+An image's layout (Layout; as plc_simulator's io_layout.py packs a frame: every single bit first) is packed as a
+whole: every BIT of every device first, eight to a byte, bit 0 first (the last byte padded with unused bits), then
+the values grouped by type, unaligned, in the channel's byte order: BYTE 1, WORD 2, INT 2, DWORD 4, DINT 4, REAL 4,
+LWORD 8, LREAL 8 (unsigned, signed, IEEE 754); the "clock" device last. So no bit wastes a byte of its own. A field's path is
 "device/field" ("eye_1/blocked", "ws/steer[2]"). The fingerprint is a CRC-32 of every field's offset, bit, type and
 path: both ends compute it and compare it when they connect (LAYOUT_CHECK).
 
@@ -413,8 +413,15 @@ def _clip(t: str, v) -> int:
     return min(hi, max(lo, int(round(v))))
 
 
+CLOCK = "clock"   # the device that always comes last (its own bits, then its values, in its order)
+_VALUE_ORDER = ["BYTE", "WORD", "INT", "DWORD", "DINT", "REAL", "LWORD", "LREAL"]
+
+
 class Layout:
-    """A channel's image in one direction: devices [(id, kind, [Spec])], in order."""
+    """A channel's image in one direction: devices [(id, kind, [Spec])]. Packed as a whole, not device by device:
+    every BIT first (in device and field order, eight to a byte, bit 0 first, the last byte padded), then the values
+    grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL; in device and field order within a type), then
+    the "clock" device's (its BITs, then its values, as declared). No alignment. self.fields are in that order."""
 
     def __init__(self, devices: list[tuple[str, str, list[Spec]]], endian: str = "LE"):
         self.endian = "LE" if str(endian).upper() == "LE" else "BE"
@@ -423,35 +430,35 @@ class Layout:
             for s in specs:
                 if s.type not in TYPES:
                     raise ValueError(f"unknown type {s.type!r} ({', '.join(TYPES)})")
-        fields: list[Field] = []
-        fmt = ["<" if self.endian == "LE" else ">"]
-        plan = []  # per device: (id, [(bit name, is array, index)] per bit byte, [(value name, type, is array, index)])
-        off = 0
-        for dev, _kind, specs in self.devices:
-            bits = [(s.name, s.count is not None, i) for s in specs if s.type == "BIT" for i in range(s.count or 1)]
-            vals = [(s.name, s.type, s.count is not None, i) for s in specs if s.type != "BIT" for i in range(s.count or 1)]
-            for j, (n, arr, i) in enumerate(bits):
-                fields.append(Field(dev, f"{n}[{i}]" if arr else n, "BIT", off + j // 8, j % 8))
-            nbytes = (len(bits) + 7) // 8
-            fmt.append("B" * nbytes)
-            off += nbytes
-            for n, t, arr, i in vals:
-                fields.append(Field(dev, f"{n}[{i}]" if arr else n, t, off, None))
+        elems = [(dev, s.name, None if s.count is None else i, s.type)
+                 for dev, _k, specs in self.devices for s in specs for i in range(s.count or 1)]
+        main = [e for e in elems if e[0] != CLOCK]
+        tail = [e for e in elems if e[0] == CLOCK]
+        rank = {t: i for i, t in enumerate(_VALUE_ORDER)}
+        parts = [([e for e in main if e[3] == "BIT"], sorted((e for e in main if e[3] != "BIT"), key=lambda e: rank[e[3]])),
+                 ([e for e in tail if e[3] == "BIT"], [e for e in tail if e[3] != "BIT"])]
+        fields, keys, slots, fmt = [], [], [], ["<" if self.endian == "LE" else ">"]
+        off = k = 0  # byte offset, index in the struct's values
+        for bits, vals in parts:
+            for j, (dev, n, i, _t) in enumerate(bits):
+                fields.append(Field(dev, n if i is None else f"{n}[{i}]", "BIT", off + j // 8, j % 8))
+                keys.append((dev, n, i))
+                slots.append((k + j // 8, j % 8))
+            nb = (len(bits) + 7) // 8
+            fmt.append("B" * nb)
+            off, k = off + nb, k + nb
+            for dev, n, i, t in vals:
+                fields.append(Field(dev, n if i is None else f"{n}[{i}]", t, off, None))
+                keys.append((dev, n, i))
+                slots.append((k, None))
                 fmt.append(TYPES[t][0])
-                off += TYPES[t][1]
-            plan.append((dev, bits, vals))
+                off, k = off + TYPES[t][1], k + 1
         self.fields = fields
         self.size = off
         self._struct = struct.Struct("".join(fmt))
         assert self._struct.size == self.size
-        self._plan = plan
-        slots, k = [], 0  # per field: (index in the struct's values, bit or None)
-        for _dev, bits, vals in plan:
-            slots += [(k + j // 8, j % 8) for j in range(len(bits))]
-            k += (len(bits) + 7) // 8
-            slots += [(k + j, None) for j in range(len(vals))]
-            k += len(vals)
-        self._slots, self._nraw = slots, k
+        self._keys, self._slots, self._nraw = keys, slots, k
+        self._counts = {(dev, s.name): s.count for dev, _k, specs in self.devices for s in specs if s.count is not None}
         self._by_path = {f.path: f for f in fields}
         self.fingerprint = zlib.crc32(";".join(f"{f.byte}.{-1 if f.bit is None else f.bit}:{f.type}:{f.path}"
                                                for f in fields).encode())
@@ -459,52 +466,28 @@ class Layout:
     # ---- the simulator's side and the PLC's: a whole image ----------------------------------------------------------
     def pack(self, values: dict[str, dict]) -> bytes:
         """{device: {field: value}} -> the image; arrays as lists; what is missing is 0 (False)."""
-        args = []
-        for dev, bits, vals in self._plan:
-            d = values.get(dev) or {}
-            acc = 0
-            for j, (n, arr, i) in enumerate(bits):
-                v = d.get(n)
-                if arr:
-                    v = v[i] if v is not None and i < len(v) else False
-                if v:
-                    acc |= 1 << (j % 8)
-                if j % 8 == 7:
-                    args.append(acc)
-                    acc = 0
-            if len(bits) % 8:
-                args.append(acc)
-            for n, t, arr, i in vals:
-                v = d.get(n)
-                if arr:
-                    v = v[i] if v is not None and i < len(v) else 0
-                v = 0 if v is None else v
-                args.append(_clip(t, v) if t in _INTS else float(v))
-        return self._struct.pack(*args)
+        flat = []
+        for dev, n, i in self._keys:
+            v = (values.get(dev) or {}).get(n)
+            if i is not None:
+                v = v[i] if v is not None and i < len(v) else None
+            flat.append(v)
+        return self.pack_flat(flat)
 
     def unpack(self, buf) -> dict[str, dict]:
         """The image -> {device: {field: value}}; arrays as lists."""
         if len(buf) != self.size:
             raise ValueError(f"an image of {len(buf)} bytes, the layout has {self.size}")
-        raw = self._struct.unpack(buf)
-        out, k = {}, 0
-        for dev, bits, vals in self._plan:
-            d: dict = {}
-            nb = (len(bits) + 7) // 8
-            for j, (n, arr, i) in enumerate(bits):
-                b = bool(raw[k + j // 8] >> (j % 8) & 1)
-                if arr:
-                    d.setdefault(n, []).append(b)
-                else:
-                    d[n] = b
-            k += nb
-            for n, _t, arr, i in vals:
-                if arr:
-                    d.setdefault(n, []).append(raw[k])
-                else:
-                    d[n] = raw[k]
-                k += 1
-            out[dev] = d
+        out: dict[str, dict] = {dev: {} for dev, _k, _s in self.devices}
+        for (dev, n, i), v in zip(self._keys, self.flat(buf)):
+            d = out[dev]
+            if i is None:
+                d[n] = v
+            else:
+                arr = d.get(n)
+                if arr is None:
+                    arr = d[n] = [None] * self._counts[(dev, n)]
+                arr[i] = v
         return out
 
     # ---- flat: one value per field, in self.fields' order (the gateway maps fields between layouts) ---------------

@@ -297,8 +297,10 @@ node id, frame type, length, payload, magic again) carrying raw I/O images, so a
 byte offset with no parser. Each kind of device has its feedback (to the PLC) and its commands (from it):
 conveyors (running, speed; run, speed set point), diverters (push), elevators (level), wheel sorters (a steer angle
 per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, each beam, edges; a top
-curtain's measurement). A device is its BOOLs packed first, then its values unaligned (REAL, WORD, DWORD, ...),
-little-endian by default; the line's channel is its devices kind by kind, then the clock. The inner controller
+curtain's measurement). An image packs every BOOL of every device first (eight to a byte, the last byte padded),
+then the values grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), unaligned, the clock last,
+little-endian by default (plc_simulator's rule: all single bits first); the line's channel lists its devices kind by
+kind. The inner controller
 sends the whole line to the gateway (fastmq); the gateway gives each TCP client a channel of its own: a config file
 (`fieldbus.yaml`) lists each channel's port and the fields of its input and output images, in its order and under
 its names, and the client reads the same file (`studio/fieldbus/tcp.py`: the format; it is all a client needs).
@@ -325,7 +327,7 @@ gateway serves the whole line on `--port`, and plc_mock without one takes the ga
 `python -m studio.fieldbus.gateway examples/fieldbus_line --write-config all.yaml` writes a config of every signal
 to cut down.
 `python -m studio.fieldbus.report examples/fieldbus_line` checks the config against the line and writes an I/O map
-page beside it (`fieldbus.html`): per channel a byte and bit map of both images, each variable's offset, IEC address
+page beside it (`fieldbus.html`): per channel a bit map of both images (a cell per bit, four bytes a row), each variable's offset, IEC address
 (`%IX3.2`, `%QD12`) and type, the simulation's signal behind it, IEC 61131-3 declarations to paste, and the findings
 (a signal the line lacks, a value narrowed into a smaller type, an output two channels write); `--check` prints the
 findings only and exits 1 on an error. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).

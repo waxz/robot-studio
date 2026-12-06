@@ -1183,8 +1183,11 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     layouts as JSON), HOLD 13 (ours: the client's output image as the line is now, its first one). The parser drops a byte at a time to the next magic on anything that is not a frame. The
     server keeps per client a writer thread with the newest frame per (type, node): a slow client is skipped ahead,
     never queued behind, and never holds up the simulation. The client reconnects by itself.
-  - Image (tcp.py: Layout): a device's BITs first (bit 0 first, the last byte padded), then its values unaligned: BYTE,
-    WORD, DWORD, LWORD, INT, DINT, REAL, LREAL. One struct.Struct packs a whole image. The fingerprint is a CRC-32
+  - Image (tcp.py: Layout): packed as a whole, as plc_simulator packs a frame (paddng_component: every single bit
+    first): all BITs of all devices first (bit 0 first, the last byte padded), then the values unaligned, grouped by
+    type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL; declaration order within a type), the "clock" device
+    last. Packed device by device each one wasted a byte on a few bits (fieldbus_line's plc channel: 62 -> 57 B in,
+    43 -> 39 B out). One struct.Struct packs a whole image. The fingerprint is a CRC-32
     of every field's offset, bit, type and path; LAYOUT_CHECK carries both directions' fingerprint and size, the
     answer the server's and a verdict (1 match, 0 not, 2 no layout yet); plc_mock writes outputs only on 1.
   - Channel configs (tcp.py: channels): the gateway and each client read one file; a channel is a port (and node,
@@ -1208,7 +1211,7 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     first outputs, runs step(plc) on each image (or every --scan s) and answers with ack_ns when its channel has it.
     Two clients of one program in a project are two processes (external.py keys "use", "use#2", ...).
   - The I/O map (report.py): the config against the project's line (devices.py), drawn as one HTML page per config:
-    byte/bit maps, a table per direction with IEC addresses relative to the image, the source signal and a check
+    bit grids (a cell per bit, four bytes a row, a value spanning its bits), a table per direction with IEC addresses relative to the image, the source signal and a check
     (missing signal, BIT from a value, REAL rounded or an integer clipped into a smaller type, an output of two
     channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations. Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.

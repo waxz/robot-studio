@@ -1205,7 +1205,7 @@ async function fileGo() {
 }
 
 // ---------- material flow (MuJoCo): live equipment ----------
-const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "wheel_sorter", "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"]);
+const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"]);
 const BELTED = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "elevator"]);
 async function flowCmd(element, cmd) {
   const r = await api("/api/command", { element, ...cmd });
@@ -2564,6 +2564,18 @@ function externalRunning() {   // the project's external controllers whose proce
   const procs = ((st() || {}).external || {}).procs || {};
   return Object.values(procs).filter((p) => p.state === "running");
 }
+function flowSwitchOk(sim, label) {   // the material flow, its controllers and the external programs are MuJoCo's: say what stops
+  if (sim === "mujoco") return true;
+  const d = doc(), flow = d.elements.filter((e) => e.type === "generator" && FLOW_KINDS.has(e.kind));
+  const ctrls = d.controllers || [], inner = ctrls.filter((c) => c.enabled && c.type !== "external"), ext = ctrls.filter((c) => c.enabled && c.type === "external");
+  if (!flow.length && !inner.length && !ext.length) return true;
+  const what = [];
+  if (flow.length) what.push(`  • ${flow.length} conveyor${flow.length > 1 ? "s" : ""}, source${flow.length > 1 ? "s" : ""} and sensors (${flow.slice(0, 4).map((e) => e.id).join(", ")}${flow.length > 4 ? ", …" : ""}): they stand still and make no parcels`);
+  if (inner.length) what.push(`  • the inner controllers (${inner.map((c) => c.use).join(", ")}): they do not run`);
+  if (ext.length) what.push(`  • the external programs (${ext.map((c) => c.use).join(", ")}): they are stopped`);
+  return confirm(`“${d.name}” runs a material flow, which ${label} does not have yet (MuJoCo only):\n${what.join("\n")}\n\nThe project keeps them; switch back to MuJoCo to run the line. Switch to ${label} anyway?`);
+}
+
 function externalsOk(what = "Opening another project stops") {   // the running external controllers stop (or restart): ask first
   const run = externalRunning();
   if (!run.length) return true;
@@ -2919,7 +2931,8 @@ function wire() {
   $("#proj-name").addEventListener("change", (e) => { const v = e.target.value.trim(); if (v) edit({ action: "project", changes: { name: v } }); });
   $("#proj-desc").addEventListener("change", (e) => { if (e.target.value !== (doc().description || "")) edit({ action: "project", changes: { description: e.target.value.replace(/\s+$/, "") } }); });
   $$("#proj-sim button").forEach((b) => b.addEventListener("click", () => {
-    if (b.dataset.sim !== doc().simulator) { toast("info", `Starting ${b.textContent}…`); edit({ action: "project", changes: { simulator: b.dataset.sim } }); }
+    if (b.dataset.sim === doc().simulator || !flowSwitchOk(b.dataset.sim, b.textContent)) return;
+    toast("info", `Starting ${b.textContent}…`); edit({ action: "project", changes: { simulator: b.dataset.sim } });
   }));
   const addRobot = async () => { const a = $("#robot-asset").value.trim(); if (!a) return; const r = await edit({ action: "add", kind: "robot", asset: a }); if (r.ok) { hideLibrary(); $("#robot-asset").value = ""; } };
   $("#robot-go").addEventListener("click", addRobot);

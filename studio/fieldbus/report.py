@@ -124,15 +124,16 @@ SFMono-Regular,Menlo,monospace;font-size:12.5px}.chips{display:flex;flex-wrap:wr
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .card b{font-size:16px}.lvl{font-weight:600}.lvl.error{color:var(--err)}.lvl.warn{color:var(--warn)}
 .lvl.info{color:var(--info)}.lvl.ok{color:var(--ok)}ul.issues{margin:6px 0;padding-left:18px}
-.map{display:grid;grid-template-columns:52px repeat(16,minmax(0,1fr));gap:2px;font-size:11px;margin:4px 0 6px}
-.map .off{color:var(--mut);text-align:right;padding-right:6px;align-self:center;font-family:ui-monospace,monospace}
-.cell{min-height:34px;border-radius:4px;padding:2px 3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
-color:#111;position:relative}.cell.empty{background:transparent;border:1px dashed var(--line)}
-.bitbyte{min-height:34px;border-radius:4px;border:1px solid var(--line);padding:2px;overflow:hidden}.bits{display:grid;
-grid-template-columns:repeat(8,1fr);gap:1px;height:9px}.bit{border-radius:2px}.bit.unused{background:transparent;
-border:1px dashed var(--line)}.bitbyte .t{font-size:9.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-display:block;margin-top:2px}
-.cell.cont{border-top-left-radius:0;border-bottom-left-radius:0}.cell .t{font-size:9.5px;opacity:.75;display:block}
+.grid{display:grid;gap:2px;font-size:11px;margin:4px 0 6px;min-width:900px}
+.g-off{color:var(--mut);text-align:right;padding-right:6px;align-self:center;font-family:ui-monospace,monospace}
+.g-byte{text-align:center;color:var(--mut);font-family:ui-monospace,monospace;border-bottom:1px solid var(--line)}
+.g-bitno{text-align:center;color:var(--mut);font-size:9px;font-family:ui-monospace,monospace}
+.g-cell{min-height:30px;border-radius:3px;color:#111;overflow:hidden}.g-bit{min-height:96px}
+.g-bit span{display:block;writing-mode:vertical-rl;transform:rotate(180deg);font-size:10px;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis;max-height:92px;margin:2px auto}
+.g-val{padding:4px 6px;white-space:nowrap;text-overflow:ellipsis;font-size:11.5px}.g-val i{opacity:.7;font-style:normal;
+font-size:10px}.g-cont{opacity:.85}.g-pad{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--line) 4px 5px);
+border:1px dashed var(--line)}.mapwrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid
 var(--line);vertical-align:top}th{font-weight:600;color:var(--mut);font-size:12px;position:sticky;top:0;background:var(--bg)}
 td.sw{width:10px;padding:0}td.sw span{display:block;width:10px;height:20px;border-radius:3px}
@@ -140,7 +141,6 @@ td.sw{width:10px;padding:0}td.sw span{display:block;width:10px;height:20px;borde
 overflow-x:auto;font-size:12px}.legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;margin:4px 0 10px}
 .legend span i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 details summary{cursor:pointer;color:var(--mut);margin:8px 0}
-.mapwrap{overflow-x:auto}.mapwrap .map{min-width:760px}
 """
 _PALETTE = ["#9ecae1", "#fdd0a2", "#c7e9c0", "#dadaeb", "#fcbba1", "#d9d9d9", "#fde0ef", "#c6dbef", "#e5f5e0",
             "#fee6ce", "#bcbddc", "#a1d99b", "#fdae6b", "#9ebcda", "#f2d0a9", "#cfe8f3"]
@@ -154,10 +154,11 @@ def _colors(layout: tcp.Layout) -> dict[str, str]:
     return {d: _PALETTE[i % len(_PALETTE)] for i, (d, _k, _s) in enumerate(layout.devices)}
 
 
-def _byte_map(layout: tcp.Layout, direction: str, per_row: int = 16) -> str:
-    """Every byte of the image: a bit byte as its 8 bits, a value across its bytes; colored by device."""
+def _byte_map(layout: tcp.Layout, direction: str, per_row: int = 4) -> str:
+    """The image bit by bit: a row is per_row bytes (8 cells each, bit 0 first); a BIT is one cell, a value spans its
+    bytes' bits (on into the next row when it crosses one); colored by device, named, the address on hover."""
     col = _colors(layout)
-    cells: list[str] = [""] * layout.size
+    width = {t: s for t, (_c, s, _p) in tcp.TYPES.items()}
     bits: dict[int, dict[int, tcp.Field]] = {}
     starts: dict[int, tcp.Field] = {}
     for f in layout.fields:
@@ -165,39 +166,46 @@ def _byte_map(layout: tcp.Layout, direction: str, per_row: int = 16) -> str:
             bits.setdefault(f.byte, {})[f.bit] = f
         else:
             starts[f.byte] = f
-    width = {t: s for t, (_c, s, _p) in tcp.TYPES.items()}
     owner: dict[int, tuple[tcp.Field, int]] = {}
     for b, f in starts.items():
         for k in range(width[f.type]):
             owner[b + k] = (f, k)
-    for b in range(layout.size):
-        if b in bits:
-            parts = []
-            for i in range(8):
-                f = bits[b].get(i)
-                if f is None:
-                    parts.append('<div class="bit unused" title="unused"></div>')
-                else:
-                    tip = f"{address(direction, f)}  BOOL  {f.path}"
-                    parts.append(f'<div class="bit" style="background:{col[f.device]}" title="{_e(tip)}"></div>')
-            names = ", ".join(f"{i}:{f.name}" for i, f in sorted(bits[b].items()))
-            tip = "\n".join(f"{address(direction, f)}  BOOL  {f.path}" for _i, f in sorted(bits[b].items()))
-            cells[b] = (f'<div class="bitbyte" title="{_e(tip)}"><div class="bits">{"".join(parts)}</div>'
-                        f'<span class="t">{_e(names)}</span></div>')
-        elif b in owner:
-            f, k = owner[b]
-            tip = f"{address(direction, f)}  {tcp.TYPES[f.type][2]}  {f.path}  (byte {k + 1} of {width[f.type]})"
-            label = f'{_e(f.name)}<span class="t">{_e(f.type)}</span>' if k == 0 else "&nbsp;"
-            cells[b] = (f'<div class="cell{" cont" if k else ""}" style="background:{col[f.device]}" '
-                        f'title="{_e(tip)}">{label}</div>')
-        else:
-            cells[b] = '<div class="cell empty"></div>'
-    out = []
+    ncols = per_row * 8
+    head = ['<div class="g-off"></div>'] + [f'<div class="g-byte" style="grid-column:span 8">+{j}</div>'
+                                            for j in range(per_row)]
+    head += ['<div class="g-off"></div>'] + [f'<div class="g-bitno">{i}</div>' for _ in range(per_row) for i in range(8)]
+    rows = []
     for r in range(0, layout.size, per_row):
-        out.append(f'<div class="off">{r}</div>' + "".join(cells[r:r + per_row])
-                   + '<div></div>' * (per_row - len(cells[r:r + per_row])))
+        cells = [f'<div class="g-off">{r}</div>']
+        b, end = r, min(r + per_row, layout.size)
+        while b < end:
+            if b in bits:
+                for i in range(8):
+                    f = bits[b].get(i)
+                    if f is None:
+                        cells.append(f'<div class="g-cell g-pad" title="byte {b}, bit {i}: padding"></div>')
+                    else:
+                        tip = f"{address(direction, f)}  BOOL  {f.path}"
+                        cells.append(f'<div class="g-cell g-bit" style="background:{col[f.device]}" title="{_e(tip)}">'
+                                     f'<span>{_e(f.device)}/<b>{_e(f.name)}</b></span></div>')
+                b += 1
+            elif b in owner:
+                f, k = owner[b]
+                n = min(width[f.type] - k, end - b)  # this row's part of it
+                tip = (f"{address(direction, f)}  {tcp.TYPES[f.type][2]}  {f.path}  (bytes {f.byte}.."
+                       f"{f.byte + width[f.type] - 1})")
+                label = (f'{_e(f.device)}/<b>{_e(f.name)}</b> <i>{tcp.TYPES[f.type][2]}</i>' if k == 0
+                         else f'&#8627; {_e(f.name)}')
+                cells.append(f'<div class="g-cell g-val{" g-cont" if k else ""}" style="grid-column:span {8 * n};'
+                             f'background:{col[f.device]}" title="{_e(tip)}">{label}</div>')
+                b += n
+            else:
+                cells.append('<div class="g-cell g-pad" style="grid-column:span 8"></div>')
+                b += 1
+        rows.append("".join(cells))
     legend = "".join(f'<span><i style="background:{c}"></i>{_e(d)}</span>' for d, c in col.items())
-    return f'<div class="legend">{legend}</div><div class="mapwrap"><div class="map">{"".join(out)}</div></div>'
+    grid = f'<div class="grid" style="grid-template-columns:44px repeat({ncols},minmax(0,1fr))">{"".join(head + rows)}</div>'
+    return f'<div class="legend">{legend}</div><div class="mapwrap">{grid}</div>'
 
 
 def _table(side: dict, direction: str) -> str:
