@@ -1552,7 +1552,9 @@ function externalDetails(c, ext, setExt) {
       h("button", { class: "btn small", disabled: !p || p.state !== "running", onclick: () => act("stop") }, "■ Stop"),
       h("button", { class: "btn small", disabled: !p, onclick: () => act("restart") }, "↻ Restart"),
       h("span", { style: "flex:1" }),
-      h("button", { class: "btn small danger", title: "remove it from the project (it stops)", onclick: () => { S.extSel = null; setExt(ext.filter((_, j) => j !== k)); } }, "Remove"))];
+      h("button", { class: "btn small danger", title: "remove it from the project (it stops)", onclick: async () => {
+        if (!(await confirmBox({ title: `Remove ${extName(c)}?`, text: "It stops and leaves the project's list (its file stays).", ok: "Remove", danger: true }))) return;
+        S.extSel = null; setExt(ext.filter((_, j) => j !== k)); } }, "Remove"))];
   return out;
 }
 // ---------- the Fieldbus tab: TCP channels chosen from the line's signals (studio/fieldbus/editor.py) ----------
@@ -1649,7 +1651,7 @@ function renderFieldbusChannels() {
       h("input", { class: "text", type: "number", min: 0, max: 60, step: 0.1, value: ch.watchdog ?? 0.5, onchange: (e) => { ch.watchdog = Math.max(0, Math.min(60, parseFloat(e.target.value) || 0)); fbChanged(); } }),
       h("label", { title: "a PLC program (step(plc)) the studio runs on this channel with plc_mock; empty: a PLC or device of your own connects" }, "program"),
       h("span", { class: "xyz fb-prog" }, h("input", { class: "text", type: "text", value: ch.program || "", placeholder: "plc.py, or empty: your own PLC connects", spellcheck: "false", onchange: (e) => { ch.program = e.target.value.trim(); fbChanged(); } }),
-        h("button", { class: "btn small danger", title: "remove this channel", onclick: () => { if (!confirm(`Remove the channel ${ch.name}?`)) return; FBUS.model.channels.splice(FBUS.ch, 1); FBUS.ch = Math.max(0, FBUS.ch - 1); fbChanged(); } }, "Remove"))));
+        h("button", { class: "btn small danger", title: "remove this channel", onclick: async () => { if (!(await confirmBox({ title: `Remove the channel ${ch.name}?`, text: "Its signals are unassigned; nothing is written until you save.", ok: "Remove", danger: true }))) return; FBUS.model.channels.splice(FBUS.ch, 1); FBUS.ch = Math.max(0, FBUS.ch - 1); fbChanged(); } }, "Remove"))));
     out.push(h("div", { class: "fb-sizes hint" },
       h("span", {}, `inputs: ${fbCount(ch, "inputs")} signals${size ? ` · ${size.inputs[0]} B · ${size.inputs[1].toString(16).toUpperCase().padStart(8, "0")}` : ""}`),
       h("span", {}, `outputs: ${fbCount(ch, "outputs")} signals${size ? ` · ${size.outputs[0]} B · ${size.outputs[1].toString(16).toUpperCase().padStart(8, "0")}` : ""}`)));
@@ -1859,7 +1861,9 @@ function controllerDetails(c, k, ctrls, info, setAll) {
     c.use === "joint_hold" ? h("button", { class: "btn small", title: "every robot's joints back to the initial pose (and the physics to time 0)", onclick: () => api("/api/reset", {}) }, "⟲ Reset joints") : null,
     !builtin && info.kind !== "project" ? h("button", { class: "btn small", title: "copy the file into the project folder to change it; the copy replaces it here", onclick: () => copyController(c.use) }, "Copy to project") : null,
     h("span", { style: "flex:1" }),
-    h("button", { class: "btn small danger", title: "remove it from the project (the file stays)", onclick: () => { S.ctrlSel = null; setAll(ctrls.filter((_, j) => j !== k)); } }, "Remove")));
+    h("button", { class: "btn small danger", title: "remove it from the project (the file stays)", onclick: async () => {
+      if (!(await confirmBox({ title: `Remove the controller ${c.use}?`, text: "It leaves the project's list (its file stays).", ok: "Remove", danger: true }))) return;
+      S.ctrlSel = null; setAll(ctrls.filter((_, j) => j !== k)); } }, "Remove")));
   return out;
 }
 // a controller's own log: io.log / io.debug / io.info / io.warn / io.error, its errors; filtered by level (that level
