@@ -782,7 +782,21 @@ def test_the_watchdog_trips_when_the_plc_goes_quiet_or_away(monkeypatch):
 
         cli = tcp.TcpClient("127.0.0.1", g.port)
         assert cli.wait_connected(5)
+        cli.send(out.pack({"belt_2": {"run": True, "speed": 0.7}}), tcp.IO, 1)  # before its layout check: refused
+        f = cli.recv(5)
+        assert f.type == tcp.TEXT and b"LAYOUT_CHECK" in f.payload and not g._armed[0]
+        ins_lay, out_lay = g.router.layouts[0]
+        cli.send(tcp.check_layouts(ins_lay, out_lay, "LE", 0), tcp.LAYOUT_CHECK, 1, latest=False)
+        assert tcp.read_check(cli.recv(5).payload)[1] == 1
+        other = tcp.TcpClient("127.0.0.1", g.port)
+        assert other.wait_connected(5)
+        other.send(tcp.check_layouts(ins_lay, out_lay, "LE", 0), tcp.LAYOUT_CHECK, 1, latest=False)
+        assert tcp.read_check(other.recv(5).payload)[1] == 1
         plc_writes(cli)
+        other.send(out.pack({"belt_2": {"run": False, "speed": 0.7}}), tcp.IO, 1)  # a second writer: refused
+        f = other.recv(5)
+        assert f.type == tcp.TEXT and b"one writer" in f.payload and last() is None
+        other.close()
         # quiet, but the simulation paused (its time stands still): no trip
         g._io_at[0] = (time.monotonic() - 5.0, g.router._t)
         g._watch()

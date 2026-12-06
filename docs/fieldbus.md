@@ -77,6 +77,10 @@ grip stay, so nothing moves somewhere new. The gateway says so in a `TEXT` frame
 arms it again; after a reconnect HOLD gives the stopped line, so your program starts it again on purpose. If the
 gateway itself ends, the simulator does the same for every device a PLC commanded. Send every cycle (4, below).
 
+**Who may write**: the gateway takes an output image only from a connection whose LAYOUT_CHECK matched (verdict 1),
+with the channel's `node:` in its frames, and from one client a channel: the first to write, until it disconnects.
+Any other is refused with a `TEXT` frame saying why (a second PLC, a stale program, a reader that writes by mistake).
+
 **Reconnect**: after a reconnect do 2 and 3 again. **The simulation restarted** (`clock/t_ns` went back, when the
 channel has it): drop your memory and ask HOLD again. **Outputs no channel writes** stay where the line has them (the
 gateway holds them); an output belongs to one channel at most.

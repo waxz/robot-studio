@@ -23,6 +23,9 @@ to the safe state (devices.safe: conveyors, sorters and sources stopped, pushers
 angles kept) when that client disconnects, or when no output image came for `watchdog` seconds of both the wall clock
 and the simulation's time (a paused simulation never trips it). It is armed again by the next output image; a client
 that connects again asks HOLD and gets the stopped line.
+
+An output image is taken only from a client whose LAYOUT_CHECK on that connection matched, with the channel's node
+(a channel of a config), and from one client a channel: the first that writes, until it disconnects.
 """
 
 from __future__ import annotations
@@ -163,9 +166,11 @@ class Gateway:
         self.verbose = verbose
         self.router = Router(specs, speeds)
         self._lock = threading.Lock()
-        self.stats = {"images_in": 0, "images_out": 0, "rejected": 0, "watchdog": 0}
+        self.stats = {"images_in": 0, "images_out": 0, "rejected": 0, "refused": 0, "watchdog": 0}
         n = len(specs)
         self._armed, self._writer = [False] * n, [None] * n  # a client wrote the channel's outputs; which one
+        self._checked: list[set[int]] = [set() for _ in specs]  # the clients whose LAYOUT_CHECK matched
+        self._refusals: dict[tuple[int, int], int] = {}  # (channel, client): its output images refused
         self._io_at: list[tuple[float, int | None]] = [(0.0, None)] * n  # its last image: wall clock, simulated ns
         self._sim_r = rl.Reader(rl.topic("fieldbus", "inputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY, raw=True)
         self._sim_w = rl.Writer(rl.topic("fieldbus", "outputs"), rl.BRIDGE_SIZE, rl.BRIDGE_CAPACITY)
@@ -197,6 +202,8 @@ class Gateway:
 
     def _gone(self, c: int, conn: int) -> None:
         self._say(f"{self.router.specs[c].name}: client {conn} disconnected")
+        self._checked[c].discard(conn)
+        self._refusals.pop((c, conn), None)
         if self._armed[c] and self._writer[c] == conn:
             self._trip(c, f"its client {conn} disconnected")
 
@@ -230,10 +237,31 @@ class Gateway:
         if self.servers[c].clients:
             self.servers[c].send(msg.encode(), tcp.TEXT, 0)
 
+    def _refuse(self, c: int, f: tcp.Frame) -> str:
+        """Why a client's output image is not taken ("": it is): its layout not checked, another node, or the channel
+        written by another client that is still connected (one writer a channel; it goes when that one does)."""
+        spec = self.router.specs[c]
+        if f.conn not in self._checked[c]:
+            return "no matching LAYOUT_CHECK on this connection yet (send it first; verdict 1)"
+        if spec.inputs is not None and f.node != spec.node:
+            return f"node {f.node}, the channel's is {spec.node}"
+        w = self._writer[c]
+        if w is not None and w != f.conn and self.servers[c].peer(w) is not None:
+            return f"the channel's outputs are written by client {w} (one writer a channel)"
+        return ""
+
     # ---- TCP -> simulator ------------------------------------------------------------------------------------------
     def _from_client(self, c: int, f: tcp.Frame) -> None:
         srv, spec = self.servers[c], self.router.specs[c]
         if f.type == tcp.IO:
+            refused = self._refuse(c, f)
+            if refused:
+                self.stats["refused"] += 1
+                k = self._refusals[(c, f.conn)] = self._refusals.get((c, f.conn), 0) + 1
+                if k in (1, 10, 100) or k % 1000 == 0:  # told per connection, not every frame
+                    self._say(f"{spec.name}: client {f.conn} (node {f.node}): output image refused: {refused}")
+                    srv.send_to(f.conn, f"output image refused: {refused}".encode(), tcp.TEXT, latest=False)
+                return
             with self._lock:
                 img = self.router.outputs(c, f.payload)
                 lay, ready = self.router.layouts[c], self.router.out is not None
@@ -258,6 +286,7 @@ class Gateway:
                 return
             ins, outs = lay
             ok = (fi, si, fo, so) == (ins.fingerprint, ins.size, outs.fingerprint, outs.size)
+            (self._checked[c].add if ok else self._checked[c].discard)(f.conn)
             srv.send_to(f.conn, tcp.check_layouts(ins, outs, spec.endian, 1 if ok else 0), tcp.LAYOUT_CHECK, latest=False)
             self._say(f"{spec.name}: client {f.conn} (node {f.node}): layout check " + ("ok" if ok else
                       f"MISMATCH (its inputs {fi:08X}/{si} B, outputs {fo:08X}/{so} B; the channel's "
