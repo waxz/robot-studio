@@ -221,6 +221,8 @@ costs about 20 % less per step than `implicitfast` with the same results on a co
 long_line uses it), `solver: CG` about 13 % less but softer contacts (more tilt), and a larger timestep makes the
 scan longer too (the scan is whole steps) and lets parcels sink through each other above 4 ms with implicitfast.
 📈 plot next to it shows the last 2 minutes as a chart (speed, cycle budget, time per step and lag; CSV export).
+The browser is off the simulation's cycle: the next frame's steps go to the worker before the last frame is drawn,
+so the worker keeps scanning while the app updates the 3D view and the panel (before, it waited up to 7 ms a frame).
 
 Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
 of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an

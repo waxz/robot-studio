@@ -314,3 +314,23 @@ def test_torque_and_density_issues():
     cats = {(i["category"], i["severity"]) for i in rep["issues"]}
     assert ("torque", "error") in cats and ("mass", "error") in cats
     assert rep["links"][1]["density"] == pytest.approx(30000)
+
+
+def test_submit_collect_keeps_order(builtin):
+    """The play loop's pipeline (WorkerClient.submit/collect): a request() sent while a submitted one is still out
+    gets its own reply, and collect() still gets the submitted one's."""
+    w, _ = builtin
+    w.submit({"op": "ping"})
+    assert w.submitted
+    mid = w.request({"op": "ping"})
+    mid2 = w.request({"op": "ping"})  # a second one in between: the kept reply stays kept
+    got = w.collect()
+    assert mid["ok"] and mid2["ok"] and got["ok"] and not w.submitted
+    with pytest.raises(WorkerError):
+        w.collect()  # nothing out
+    w.submit({"op": "no_such_op"})
+    with pytest.raises(WorkerError):
+        w.submit({"op": "ping"})  # one at a time
+    with pytest.raises(WorkerError):
+        w.collect()  # the worker's error, raised here
+    assert w.request({"op": "ping"})["ok"]

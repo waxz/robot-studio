@@ -3149,10 +3149,17 @@ class StudioApp:
             self._step_debt = getattr(self, "_step_debt", 0.0) + self.FRAME * speed / dt
             n = max(1, int(self._step_debt))
             self._step_debt -= n
+        with self._move_lock:
+            r = self.worker.request(self._step_msg(n, pace))
+        return self._step_apply(r)
+
+    def _step_msg(self, n: int, pace: dict | None) -> dict:
         hold = {"kp": self.sim["kp"], "kd": self.sim["kd"]} if self.sim["hold"] else None
         targets, self._targets = self._targets, {}
-        with self._move_lock:
-            r = self.worker.request({"op": "step", "n": n, "hold": hold, "targets": targets, "pace": pace})
+        return {"op": "step", "n": n, "hold": hold, "targets": targets, "pace": pace}
+
+    def _step_apply(self, r: dict) -> dict:
+        """A step's reply into the app: the 3D view (poses, contacts), the joints, the flow."""
         self.set_poses(r["poses"])
         self.sim["time"] = r["time"]
         for element, values in r["joints"].items():
@@ -3175,9 +3182,11 @@ class StudioApp:
         frame asks for the steps that bring the simulation to where it is due at the frame's end, up to CATCH_UP
         frames' worth, and the worker paces them: each scan of the line (sensors, controllers, the IO bridge; every
         physics.mujoco.scan s) waits for its own wall time, so a PLC gets its inputs every scan period in real time,
-        not a frame's worth at once. A slow frame (a garbage collection, a busy browser) is made up in the next ones,
-        not lost. Frames are FRAME apart on absolute deadlines, so oversleeping does not add up. When the machine
-        cannot keep up at all (behind by more than MAX_LAG), the schedule restarts from now and the slip is counted.
+        not a frame's worth at once. A slow frame (a garbage collection) is made up in the next ones, not lost. The
+        next frame's steps are sent before the last one is drawn (WorkerClient.submit), so the 3D view, the contacts
+        and the panel are drawn while the worker runs: the browser's work is off the simulation's cycle. When the
+        machine cannot keep up at all (behind by more than MAX_LAG), the schedule restarts from now and the slip is
+        counted.
         `actual` is the speed measured over the last 2 s, `lag_ms` how far the simulated time is behind the wall
         clock."""
         import time
@@ -3188,62 +3197,75 @@ class StudioApp:
         self.sim.update(actual=0.0, lag_ms=0.0, slips=0, step_ms=None, steps_per_s=None, cycle_ms=None,
                         cycle_used_ms=None, budget=None)
         perf: list[tuple[float, float, int, int]] = []  # (wall, worker ms, steps, scans) per frame over the last 2 s
-        base_wall, base_sim, base_speed = time.monotonic(), float(self.sim["time"]), self.sim["realtime"]
-        deadline = base_wall
-        r = None
-        while self.sim["playing"]:
+        clock = {"wall": time.monotonic(), "sim": float(self.sim["time"]), "speed": self.sim["realtime"]}
+
+        def plan(sim_time: float) -> tuple[int, dict | None]:
+            """The next frame's steps from the simulated time it starts at: to where it is due at the frame's end."""
             now = time.monotonic()
             speed = self.sim["realtime"]
-            if speed != base_speed:  # a new speed: a new schedule from here
-                base_wall, base_sim, base_speed = now, float(self.sim["time"]), speed
-            if speed > 0:
-                behind = base_sim + speed * (now - base_wall) - float(self.sim["time"])  # simulated seconds
-                if behind > self.MAX_LAG * speed:  # cannot keep up: give the lost time up, count it
-                    self.sim["slips"] += 1
-                    base_wall, base_sim = now, float(self.sim["time"])
-                    behind = 0.0
-                self.sim["lag_ms"] = round(1000.0 * max(0.0, behind) / speed, 1)
-                n = int(round((behind + self.FRAME * speed) / dt))  # to where it is due at the end of this frame
-                n = min(n, max(1, int(self.CATCH_UP * self.FRAME * speed / dt)))
-                # the simulated time now is due at this wall time (in the past when behind: no waiting then)
-                pace = {"wall": now - behind / speed, "speed": speed}
-            else:  # as fast as it goes
-                n = max(1, int(round(self.FRAME / dt)))
+            if speed != clock["speed"]:  # a new speed: a new schedule from here
+                clock.update(wall=now, sim=sim_time, speed=speed)
+            if speed <= 0:  # as fast as it goes
                 self.sim["lag_ms"] = 0.0
-                pace = None
-            if n > 0:
-                try:
-                    r = self.step_physics(n, pace=pace)
-                except WorkerError as e:
-                    self.sim["playing"] = False
-                    self.emit("toast", kind="error", text=str(e))
+                return max(1, int(round(self.FRAME / dt))), None
+            behind = clock["sim"] + speed * (now - clock["wall"]) - sim_time  # simulated seconds
+            if behind > self.MAX_LAG * speed:  # cannot keep up: give the lost time up, count it
+                self.sim["slips"] += 1
+                clock.update(wall=now, sim=sim_time)
+                behind = 0.0
+            self.sim["lag_ms"] = round(1000.0 * max(0.0, behind) / speed, 1)
+            n = int(round((behind + self.FRAME * speed) / dt))
+            n = min(n, max(1, int(self.CATCH_UP * self.FRAME * speed / dt)))
+            # the simulated time now is due at this wall time (in the past when behind: no waiting then)
+            return n, {"wall": now - behind / speed, "speed": speed}
+
+        def submit(sim_time: float) -> bool:
+            n, pace = plan(sim_time)
+            if n <= 0:  # ahead of the wall clock (a speed lowered): nothing this frame
+                return False
+            self.worker.submit(self._step_msg(n, pace))
+            return True
+
+        # Pipelined: the next frame's steps are sent before this one is drawn, so the worker keeps scanning while
+        # the app moves the 3D view, the contacts and the panel (a browser's work is off the simulation's cycle).
+        # The worker paces the scans to the wall clock; a frame is as long as its steps take in real time.
+        pending = submit(float(self.sim["time"]))
+        while True:
+            if not pending:
+                if not self.sim["playing"]:
                     break
+                time.sleep(self.FRAME)
+                pending = submit(float(self.sim["time"]))
+                continue
+            try:
+                r = self.worker.collect()
+            except WorkerError as e:
+                self.sim["playing"] = False
+                self.emit("toast", kind="error", text=str(e))
+                break
+            pending = self.sim["playing"] and not r.get("unstable") and submit(float(r["time"]))
+            self._step_apply(r)  # (pauses itself when unstable)
             t1 = time.monotonic()
-            if n > 0 and r is not None and "timing" in r:
+            if "timing" in r:
                 tm = r["timing"]
                 perf.append((t1, tm["flow_ms"] + tm["physics_ms"] + tm["after_ms"] + tm["state_ms"],
                              int(tm["steps"]), int(tm.get("scans", 0))))
                 while len(perf) > 2 and t1 - perf[0][0] > 2.0:
                     perf.pop(0)
-                self._perf(perf, speed, dt)
+                self._perf(perf, self.sim["realtime"], dt)
             window.append((t1, float(self.sim["time"])))
             while len(window) > 2 and t1 - window[0][0] > 2.0:
                 window.pop(0)
             if len(window) > 1 and window[-1][0] > window[0][0]:
                 self.sim["actual"] = round((window[-1][1] - window[0][1]) / (window[-1][0] - window[0][0]), 3)
-            if t1 - last_emit > 0.1 and r is not None:  # the panel: about 10 updates a second
+            if t1 - last_emit > 0.1:  # the panel: about 10 updates a second
                 last_emit = t1
                 self.emit("sim", sim=self.sim, ncontacts=len(r["contacts"]),
                           values=[{"element": e, "name": n_, "value": v} for (e, n_), v in self.q.items()])
                 if self.flow is not None:
                     self.emit("flow", flow=self.flow)
-            if speed > 0:  # the next frame's deadline, absolute; a missed one is not waited for
-                deadline += self.FRAME
-                late = time.monotonic() - deadline
-                if late > 0:
-                    deadline = time.monotonic() if late > self.FRAME else deadline
-                else:
-                    time.sleep(-late)
+            if not pending and not self.sim["playing"]:
+                break
         self.sim.update(actual=0.0, lag_ms=0.0)
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
 

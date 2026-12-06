@@ -926,6 +926,23 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   and every answer applied at the next scan. What is left is MuJoCo's collision (about 970 contacts: broad phase
   0.23 ms, narrow 0.14, building the constraints 0.2-0.35 ms a step); next would be parked parcels (in a full chute,
   on a stopped belt) out of the broad phase.
+- The browser and the simulation's cycle. The TCP gateway and the PLC are processes of their own; the browser's
+  work was not: each frame the app sent the worker a frame's steps, waited for the reply, then drew it (the poses
+  into viser, the contacts, the panel's events) before sending the next, and the worker sat idle meanwhile, its next
+  scans late by that much and then run back to back. Measured on fieldbus_line at 1x (40 s, 86 parcels in view):
+  the worker idle between frames p50 0.6 / p95 1.9 / max 3.2 ms without a browser, 0.8 / 3.6 / 7.4 ms with one.
+  Now the loop is pipelined (`WorkerClient.submit` / `collect`): the next frame's steps go out as soon as a reply is
+  read, before it is drawn, so the worker never waits for the app (idle 0.02 ms p95, max 0.04, either way); a
+  request from the panel meanwhile keeps the submitted reply aside. Targets dragged in the panel reach the worker
+  one frame later (33 ms). What remains is contention: a browser rendering the 3D view on the same machine takes
+  CPU from the worker (headless Chromium renders WebGL in software: the worker's compute per frame 14 to 23 ms,
+  the cycle budget 43 to 73 %; a GPU browser costs less).
+- fastmq for the web side, evaluated: the worker's reply is 37 KiB a frame (poses as float32 arrays 33 KiB, the
+  flow 4 KiB), 0.05 ms to pickle and 0.07 to unpickle, and with the pipeline it is off the cycle; the browser cannot
+  read shared memory, its links are viser's websocket and the panel's events (7 KiB of flow JSON 10 times a second,
+  0.2-0.3 ms). Shared memory would save about 0.1 ms a frame, nothing the cycle sees. It would matter for a viewer
+  in a process of its own (several browsers, a remote one, a recorder) reading the newest state without the app;
+  not needed now.
 - The PLC test bed (tools/bench_plc.py): the long line filled (60 s, 182 parcels), then played in the real app with
   the IO bridge and a PLC process that answers each edge of eye_lap with a note; the round trip is the simulated time
   from the inputs showing the edge to the inputs showing the note. Profiled there (per 4 ms step, one scan each):

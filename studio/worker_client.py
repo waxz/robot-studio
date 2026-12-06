@@ -34,6 +34,8 @@ class WorkerClient:
         self.python = str(Path(python).expanduser())
         self.log = LOG_DIR / f"{simulator}.log"
         self._lock = threading.Lock()
+        self._submitted: dict | None = None  # a request sent by submit(), its reply not read yet
+        self._kept: dict | None = None       # its reply, read by a request() that came in between
         self._env = env or {}
         self._start(start_timeout)
 
@@ -87,16 +89,60 @@ class WorkerClient:
 
     def request(self, msg: dict, timeout: float = 300.0) -> dict:
         with self._lock:
-            if self.proc.poll() is not None:
-                raise WorkerError(f"{self.simulator} worker is not running (exit code {self.proc.returncode})",
-                                  self.log_tail())
+            self._take_submitted(timeout)  # the worker answers in order: a submitted request's reply comes first
+            self._send(msg)
+            reply = self._recv(msg, timeout)
+        return self._checked(reply)
+
+    def submit(self, msg: dict) -> None:
+        """Send a request and return at once; collect() takes its reply. One at a time. The play loop sends the next
+        frame's steps this way before it draws the last one, so the worker is never idle while the app updates the
+        browser. A request() meanwhile keeps the submitted one's reply aside for collect()."""
+        with self._lock:
+            if self._submitted is not None:
+                raise WorkerError("a submitted request is still waiting to be collected")
+            self._send(msg)
+            self._submitted, self._kept = msg, None
+
+    def collect(self, timeout: float = 300.0) -> dict:
+        with self._lock:
+            if self._submitted is None:
+                raise WorkerError("nothing submitted to collect")
+            self._take_submitted(timeout)
+            reply, self._submitted, self._kept = self._kept, None, None
+        return self._checked(reply)
+
+    @property
+    def submitted(self) -> bool:
+        return self._submitted is not None
+
+    def _take_submitted(self, timeout: float) -> None:
+        """Read the submitted request's reply off the connection, once, into _kept (collect() hands it over)."""
+        if self._submitted is not None and self._kept is None:
             try:
-                self.conn.send(msg)
-                if not self.conn.poll(timeout):
-                    raise WorkerError(f"{self.simulator} worker did not answer '{msg.get('op')}' in {timeout:.0f} s")
-                reply = self.conn.recv()
-            except (EOFError, OSError) as e:
-                raise WorkerError(f"{self.simulator} worker connection lost: {e}", self.log_tail()) from e
+                self._kept = self._recv(self._submitted, timeout)
+            except WorkerError as e:
+                self._kept = {"ok": False, "error": str(e), "traceback": e.detail}
+
+    def _send(self, msg: dict) -> None:
+        if self.proc.poll() is not None:
+            raise WorkerError(f"{self.simulator} worker is not running (exit code {self.proc.returncode})",
+                              self.log_tail())
+        try:
+            self.conn.send(msg)
+        except (EOFError, OSError) as e:
+            raise WorkerError(f"{self.simulator} worker connection lost: {e}", self.log_tail()) from e
+
+    def _recv(self, msg: dict, timeout: float) -> dict:
+        try:
+            if not self.conn.poll(timeout):
+                raise WorkerError(f"{self.simulator} worker did not answer '{msg.get('op')}' in {timeout:.0f} s")
+            return self.conn.recv()
+        except (EOFError, OSError) as e:
+            raise WorkerError(f"{self.simulator} worker connection lost: {e}", self.log_tail()) from e
+
+    @staticmethod
+    def _checked(reply: dict) -> dict:
         if not reply.get("ok"):
             raise WorkerError(reply.get("error", "unknown worker error"), reply.get("traceback", ""))
         return reply
