@@ -285,6 +285,27 @@ runs on with the clock.
 
 ![A merge line: two inductions zipper-merging, the wheel deck sorting, the controller's log of measured parcels](docs/images/merge_line.jpg)
 
+**A PLC over TCP (the fieldbus, `studio/fieldbus`).** plc_simulator's protocol: framed TCP (magic `12 34 56 78`,
+node id, frame type, length, payload, magic again) carrying raw I/O images, so a PLC reads each signal at a fixed
+byte offset with no parser. Each kind of device has its feedback (to the PLC) and its commands (from it):
+conveyors (running, speed; run, speed set point), diverters (push), elevators (level), wheel sorters (a steer angle
+per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, each beam, edges; a top
+curtain's measurement). A device is its BOOLs packed first, then its values unaligned (REAL, WORD, DWORD, ...),
+little-endian by default; the line's channel is its devices kind by kind, then the clock. The PLC computes the same
+layout from the project file and both check its CRC-32 fingerprint when it connects. Three pieces, any order:
+
+    controllers:
+      - {use: "studio:fieldbus.py"}                                   # inner: the images, every scan (4 ms)
+      - {use: "studio:fieldbus_gateway", type: external, args: "--port 5001"}            # fastmq <-> TCP server
+      - {use: "studio:plc_mock", type: external, args: "--port 5001 --program my_plc.py"}  # or your PLC
+
+`python -m studio.fieldbus.plc_mock examples/conveyor_line --print-layout` prints every signal's offset and PLC type
+for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
+= False`. The PLC copies the inputs' clock into its outputs: at 1x its answer is applied at the next scan (4.0 ms of
+simulated time, every scan, measured through fastmq, TCP and a Python PLC). The same frames and layouts connect two
+programs without the simulator: a robot cell as a TCP server with its `Robot` channel (start, program, target in;
+ready, busy, task done, joints, tool out), a PLC as its client (`studio/fieldbus/tcp.py`, `devices.py`).
+
 ### Projects, workspaces and the robot library
 
 A workspace is a folder of projects; switch between them from the project name in the top bar, or create one. The

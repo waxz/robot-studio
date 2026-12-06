@@ -3,6 +3,8 @@ any command), started and stopped by the studio, their output kept as a log (the
 
 An entry `{use, type: external, args, enabled}` runs as
   studio:robot_program      python -m studio.robot_program PROJECT ARGS          (args: --robot ID ...)
+  studio:fieldbus_gateway   python -m studio.fieldbus.gateway PROJECT ARGS       (args: --port 5001 --host ...)
+  studio:plc_mock           python -m studio.fieldbus.plc_mock PROJECT ARGS      (args: --port 5001 --program F)
   a .py file with step(io)  python -m studio.external_controller FILE --project PROJECT ARGS   (a PLC: via the IO bridge)
   another .py file          python FILE ARGS
   anything else             the command itself, ARGS after it (a C++ program speaking fastmq ...)
@@ -41,7 +43,7 @@ STUDIO_ROOT = Path(__file__).resolve().parents[1]
 LINE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s+(DEBUG|INFO|WARN|ERROR)\s+(.*)$")
 
 
-BUILTIN_PROGRAMS = ("studio:robot_program", "studio:robot_program.py")  # the studio's own: no approval needed
+BUILTIN_PROGRAMS = ("studio:robot_program", "studio:robot_program.py", "studio:fieldbus_gateway", "studio:plc_mock")  # the studio's own: no approval needed
 
 
 def _trust_file() -> Path:
@@ -112,6 +114,8 @@ def command_of(use: str, args: str, project: Path) -> list[str]:
     py = sys.executable
     if use in ("studio:robot_program", "studio:robot_program.py"):
         return [py, "-m", "studio.robot_program", str(project), *extra]
+    if use in ("studio:fieldbus_gateway", "studio:plc_mock"):  # the fieldbus on TCP (studio/fieldbus)
+        return [py, "-m", "studio.fieldbus." + use.split(":")[1], str(project), *extra]
     if use.endswith(".py"):
         path = resolve_controller(use, project.parent)
         if _has_step(path):

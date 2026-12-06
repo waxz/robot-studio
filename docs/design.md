@@ -1104,6 +1104,26 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
 - Polygon belts: an edges table (length, angle; carry along the edge either way, which sets `travel_deg`; a guide rail
   on it, which sets `frame_edges`). Rails stand `frame` above the belt (from under the slab), as guides, where a
   straight belt's side frame hangs from just above the belt down.
+- The fieldbus (studio/fieldbus), after plc_simulator (tcp_framed_transport.py, io_layout.py, device_kinds.py):
+  - Wire: magic 12 34 56 78, node id, frame type, payload length (the channel's byte order, LE by default), payload,
+    the magic again; frame types IO 1, LAYOUT_CHECK 7, TEXT 9 (plc_simulator's numbers), LAYOUT_JSON 12 (ours: the
+    layouts as JSON). The parser drops a byte at a time to the next magic on anything that is not a frame. The
+    server keeps per client a writer thread with the newest frame per (type, node): a slow client is skipped ahead,
+    never queued behind, and never holds up the simulation. The client reconnects by itself.
+  - Image (layout.py): a device's BITs first (bit 0 first, the last byte padded), then its values unaligned: BYTE,
+    WORD, DWORD, LWORD, INT, DINT, REAL, LREAL. One struct.Struct packs a whole image. The fingerprint is a CRC-32
+    of every field's offset, bit, type and path; LAYOUT_CHECK carries both directions' fingerprint and size, the
+    answer the server's and a verdict (1 match, 0 not, 2 no layout yet); plc_mock writes no outputs on 0.
+  - Channels (devices.py): a Kind per device family with feedback and command fields (arrays sized per instance:
+    beams, rows). The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
+    scan in; ack_ns, scan out), computed both from the project (the PLC) and from the unit states (the simulator).
+    Commands act when they change (a PLC writes its whole image every cycle), pulses on a rising edge. A Robot kind
+    is a robot cell's own channel for a cell program serving TCP to a PLC (tested; not yet in robot_program.py).
+  - Processes: the inner controller studio:fieldbus.py sends b"L" + the layouts (at start, once a second) and b"I" +
+    the input image on fastmq every scan, and applies the newest output image; studio:fieldbus_gateway (no project
+    needed: the simulator tells it the layout) is the TCP server; studio:plc_mock computes the channel from the
+    project, checks it, runs step(plc) on each image (or every --scan s) and answers with ack_ns. Measured
+    (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 
 ## 4. Configuration
 
