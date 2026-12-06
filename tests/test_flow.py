@@ -790,3 +790,25 @@ def test_pallet_without_a_robot_refill_and_a_full_stack():
         assert u["bin"]["stacked"] == 0 and not u["bin"]["full"]
         u = w.request({"op": "command", "command": {"element": "pal", "refill": True}})["flow"]["units"]
         assert u["pal"]["pallets"] == 2
+
+
+def test_chute_walls_can_be_left_out():
+    """A chute with walls of 0 height is a table (no zero-size boxes); open_side leaves one wall out to pick from."""
+    walls = lambda **p: [q for q in expand(_gen("c", "chute", **p)) if "/wall" in q["name"]]  # noqa: E731
+    assert len(walls()) == 4 and walls(wall=0.0) == []
+    three = walls(open_side="left")
+    assert len(three) == 3 and all(q["pos"][1] < 0.3 for q in three)  # no wall at +y
+    assert len(walls(open_side="entry", slide=0.5)) == 3  # the slide's end is open anyway: entry adds nothing
+    assert all(min(q["size"]) > 0 for q in expand(_gen("c", "chute", wall=0.0, height=0.6)) if q["type"] == "box")
+
+
+@needs_mujoco
+def test_a_chute_without_walls_builds_and_counts():
+    proj = _project(_gen("src", "source", pos=(0.1, 0, 0), interval=1.5, jitter=0.0, pool=4, max_length=0.3, max_width=0.3),
+                    _gen("belt", "belt", length=2.0, speed=0.8, accel=4.0),
+                    _gen("table", "chute", pos=(2.05, 0, 0), length=1.2, width=1.0, height=0.6, wall=0.0, mode="keep"),
+                    _gen("bin", "chute", pos=(2.05, 3, 0), wall=0.3, open_side="far"))
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        w.request({"op": "build", "project": proj})
+        u = _run(w, 6.0)["flow"]["units"]
+        assert u["table"]["count"] >= 1 and u["table"]["inside"] >= 1  # landed on the table and counted there

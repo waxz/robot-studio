@@ -956,7 +956,8 @@ const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "t
   refill: "an empty pallet is replaced after this long (0: only with Refill)",
   spare: "boxes beyond one pallet's: out on the line while the next pallet is loaded", pallet_height: "the pallet's own height",
   stack: "keep mode: none (they pile up) or pallet (stacked on a pallet in rows and layers, no robot)", stack_height: "the stack's highest, above the pallet" };
-const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" } };
+const PARAM_HELP_KIND = { polygon_belt: { frame: "guide rail height above the belt, on the frame edges" },
+  chute: { wall: "wall height (0: no walls, a table)", open_side: "a side without a wall, to pick parcels from: entry (the slide's end, x = 0), far, left (+y), right" } };
 const PARAM_UNITS_MORE = { catch_up: "s", traction: "", radius: "m", start_deg: "°", end_deg: "°", speed: "m/s", accel: "m/s²", push_speed: "m/s", reach: "m", every: "", delay: "s",
   hold: "s", steer_rate: "°/s", lift_speed: "m/s", interval: "s", jitter: "s", min_length: "m", max_length: "m", min_width: "m", max_width: "m",
   min_height: "m", max_height: "m", min_mass: "kg", max_mass: "kg", yaw_jitter_deg: "°", pool: "", seed: "", wall: "m", capacity: "",

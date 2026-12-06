@@ -760,7 +760,9 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   broad phase keeps a per-body mask compiled from the geoms: setting only the geom left parcels falling through).
 - Chutes: a parcel's centre inside the bin counts it; `delete` returns it to the pool, `keep` leaves it and the chute
   is full at `capacity` until emptied. Each keeps the times it counted: its rates per minute and per hour (averaged
-  since counting started) and the count of the last minute, reset with its count.
+  since counting started) and the count of the last minute, reset with its count. `wall: 0` leaves the walls out (a
+  table: it counts parcels up to 0.4 m above its floor); `open_side` (none, entry, far, left, right) leaves one wall out
+  to pick parcels from. A box part of size 0 is never built (MuJoCo refuses it).
 - Held parcels: out of the pool but held still by the code, not the physics (no contacts, gravity compensated, no
   velocity): on a pallet's stack, at a robot's tool, gliding onto a stack. They are out of the traction, the chutes'
   counts, the sources' area checks and the robot's place check.

@@ -427,9 +427,12 @@ def _equipment(kind: str, p: dict) -> list[dict]:
         color = (0.86, 0.36, 0.30) if p.get("mode") == "delete" else (0.36, 0.55, 0.86)
         t = 0.03
         parts = [_box([length, width, t], [length / 2, 0, h + t / 2], color, name="floor")]
-        parts += [_box([length, t, wall], [length / 2, y, h + wall / 2], color, name="wall") for y in (-width / 2, width / 2)]
-        slide = p["slide"]
-        parts += [_box([t, width, wall], [x, 0, h + wall / 2], color, name="wall") for x in (0, length) if not (x == 0 and slide > 0)]
+        slide, gap = p["slide"], chute_open_side(p)  # walls: none at 0 height (a table); an open side to pick from
+        if wall > 0.001:
+            parts += [_box([length, t, wall], [length / 2, y, h + wall / 2], color, name="wall")
+                      for y, side in ((-width / 2, "right"), (width / 2, "left")) if side != gap]
+            parts += [_box([t, width, wall], [x, 0, h + wall / 2], color, name="wall")
+                      for x, side in ((0, "entry"), (length, "far")) if side != gap and not (x == 0 and slide > 0)]
         if slide > 0:  # a slide from the conveyor's height down into the bin, on its -x side: no drop, no bump
             top, bottom = p["entry_height"] - 0.02, h + t + (p["pallet_height"] if chute_stacks(p) else 0.0)  # onto the pallet
             rise = max(top - bottom, 0.0)
@@ -529,6 +532,21 @@ def banner_beams(n) -> int:
     return next((b for b in BANNER_BEAMS if b >= n), BANNER_BEAMS[-1])
 
 
+CHUTE_SIDES = ("none", "entry", "far", "left", "right")  # entry: x = 0 (the slide's side); left: +y
+
+
+def chute_open_side(p: dict) -> str:
+    """A chute's side without a wall (to pick parcels from): none, entry (x = 0), far (x = length), left (+y), right."""
+    s = str(p.get("open_side", "none"))
+    return s if s in CHUTE_SIDES else "none"
+
+
+def chute_catch_height(p: dict) -> float:
+    """How high above its floor a chute counts a parcel as in it: its walls, at least a parcel's height (a chute
+    without walls is a table)."""
+    return max(float(p["wall"]), 0.4)
+
+
 def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
     """A sensor's beams in its element's frame: [(start, end)], across the belt (along y)."""
     span = p["span"]
@@ -565,7 +583,7 @@ EQUIPMENT_DEFAULTS = {
     "source": {"length": 0.8, "width": 0.6, "height": 0.75, "interval": 2.0, "jitter": 0.5, "min_length": 0.2,
                "max_length": 0.5, "min_width": 0.15, "max_width": 0.4, "min_height": 0.1, "max_height": 0.3,
                "min_mass": 0.5, "max_mass": 5.0, "yaw_jitter_deg": 10.0, "pool": 20, "seed": 1},
-    "chute": {"length": 1.0, "width": 0.8, "height": 0.0, "wall": 0.4, "capacity": 10, "mode": "delete", "slide": 0.0,
+    "chute": {"length": 1.0, "width": 0.8, "height": 0.0, "wall": 0.4, "open_side": "none", "capacity": 10, "mode": "delete", "slide": 0.0,
               "entry_height": 0.75, "stack": "none", "pallet_height": 0.144, "stack_height": 1.2},
     # a loaded pallet (a depalletizing source): boxes in layers, until a robot's gripper takes them (a controller
     # asks the robot's program: io.pallet, io.robot). An empty pallet is replaced after `refill` seconds (0: only by
@@ -577,7 +595,7 @@ EQUIPMENT_DEFAULTS = {
 }
 # parameters that are words: a choice of values, or (None) free text such as another element's id
 _SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
-GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"], "stack": ["none", "pallet"]}, "wheel_sorter": {"open_side": _SIDES},
+GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"], "stack": ["none", "pallet"], "open_side": list(CHUTE_SIDES)}, "wheel_sorter": {"open_side": _SIDES},
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
                      "polygon_belt": {"outline": None, "frame_edges": None},
                      "laser_banner": {"mount": ["side", "top"], "beams": list(BANNER_BEAMS)}}
@@ -701,6 +719,8 @@ def expand(el: dict) -> list[dict]:
                      for size, centre, q in el.get("boxes") or []]
         else:
             parts = _parts(el["kind"], {**GENERATOR_DEFAULTS[el["kind"]], **(el.get("params") or {})})
+        # a part set to 0 (a wall, a rail) is left out: MuJoCo refuses a box with a size of 0
+        parts = [q for q in parts if q["type"] != "box" or min(q["size"]) > 1e-6]
         out = []
         for k, part in enumerate(parts):  # the element's colour where a part has none (a conveyor's frame)
             c = part["rgba"]

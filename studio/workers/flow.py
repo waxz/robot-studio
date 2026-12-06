@@ -45,7 +45,8 @@ import numpy as np
 import mujoco
 
 from studio.workers.shapes import (CONVEYORS, FLOW_KINDS, GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, chute_stacks, pallet_grid,
-                                   pusher_geometry, rpy_quat, sensor_beams)
+                                   pusher_geometry, rpy_quat, sensor_beams,
+                                   chute_catch_height)
 
 _ACTIVE = operator.itemgetter("active")  # a pool slot's flag
 POOLED = ("source", "pallet")  # the kinds that have parcels of their own
@@ -1180,12 +1181,12 @@ class Flow:
         u.now = float(self.d.time)
         if len(u.times) > 20000:  # an hour of a busy chute is plenty for the rates
             del u.times[:-20000]
-        L, W, h, wall = p["length"], p["width"], p["height"], p["wall"]
+        L, W, h = p["length"], p["width"], p["height"]
         stacks = chute_stacks(p)
         t = float(self.d.time)
         if u.glides:
             self._glide(u, t)
-        top = h + wall + 0.02 + (p["pallet_height"] if stacks else 0.0)
+        top = h + chute_catch_height(p) + 0.02 + (p["pallet_height"] if stacks else 0.0)
         # the free parcels (not parked, not held: on a stack, this one's or another's, or at a robot's tool) inside the
         # chute's box, all at once; only the ones that just came in (and every one inside, deleting) one by one
         free, X = self._free()
