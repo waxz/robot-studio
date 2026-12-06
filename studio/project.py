@@ -76,7 +76,7 @@ class GeneratorElement(_Strict):
     note: str = ""  # free text: what it is, why it is here (kept when the project is saved)
     type: Literal["generator"] = "generator"
     kind: Literal["stairs", "ramp", "wall", "curved_wall", "belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter",
-                  "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"] = "stairs"
+                  "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner", "control_panel"] = "stairs"
     params: dict[str, float | str] = Field(default_factory=dict)  # numbers; a few are words (GENERATOR_CHOICES)
     pose: Pose = Field(default_factory=Pose)
     color: Vec3 = (0.72, 0.70, 0.66)

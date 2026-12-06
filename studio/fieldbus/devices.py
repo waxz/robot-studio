@@ -111,6 +111,11 @@ register(Kind("LaserBanner", ("laser_banner",),
               "a light curtain (16, 24 or 32 beams): each beam; hung over the conveyor it measures each parcel",
               {**_SENSOR_FIELDS, "beam": "each beam: blocked", "width": "m: the last parcel's width",
                "length": "m: the last parcel's length", "measured": "parcels measured"}))
+register(Kind("ControlPanel", ("control_panel",),
+              lambda i: [Spec("BIT", b) for b in i.get("buttons", [])],
+              lambda i: [Spec("BIT", n) for n in i.get("leds", [])],
+              "an operator's panel: its push buttons in (pressed), its lamps out (lit); their names and number are the "
+              "panel's own (its buttons and leds)"))
 register(Kind("Robot", ("robot",),
               lambda i: [Spec("BIT", n) for n in ("ready", "busy", "holding", "in_position", "at_home", "fault",
                                                   "connected")]
@@ -161,7 +166,7 @@ class Channel:
 
 def channel_of_project(project, endian: str = "LE") -> Channel:
     """The line's channel from the project file (what a PLC program computes; studio/fieldbus/plc_mock.py)."""
-    from studio.workers.shapes import sensor_beams
+    from studio.workers.shapes import panel_items, sensor_beams
 
     devices = []
     for e in project.elements:
@@ -175,6 +180,9 @@ def channel_of_project(project, endian: str = "LE") -> Channel:
         if e.kind == "laser_banner":
             info["beams"] = len(sensor_beams(e.kind, p))
             info["top"] = e.kind == "laser_banner" and p.get("mount") == "top"
+        if e.kind == "control_panel":
+            info["buttons"] = [n for n, _c in panel_items(p["buttons"])]
+            info["leds"] = [n for n, _c in panel_items(p["leds"], "lamp")]
         devices.append((e.id, k, info))
     return Channel(devices, endian)
 
@@ -192,6 +200,8 @@ def channel_of_states(states: dict[str, dict], endian: str = "LE") -> Channel:
         if st["kind"] == "laser_banner":
             info["beams"] = len(st.get("beams") or [])
             info["top"] = "measured" in st
+        if st["kind"] == "control_panel":
+            info["buttons"], info["leds"] = list(st.get("buttons") or {}), list(st.get("leds") or {})
         devices.append((uid, k, info))
     return Channel(devices, endian)
 
@@ -230,6 +240,8 @@ def feedback(kind: Kind, st: dict) -> dict:
         m = st.get("measured")
         if m:
             out.update(width=float(m.get("width", 0.0)), length=float(m.get("length", 0.0)), measured=int(m.get("count", 0)))
+    elif n == "ControlPanel":
+        out.update({b: bool(v) for b, v in (st.get("buttons") or {}).items()})
     return out
 
 
@@ -266,6 +278,8 @@ def commands(kind: Kind, new: dict, old: dict | None) -> list[dict]:
         out.append({"refill": True})
     elif n == "Chute" and rose("empty"):
         out.append({"empty": True})
+    elif n == "ControlPanel":
+        out += [{"led": k, "lit": bool(v)} for k, v in new.items() if changed(k)]
     return out
 
 
@@ -295,9 +309,11 @@ SAFE_OFF = ("run", "push", "on", "refill", "empty", "start")  # de-energized whe
 
 def safe(kind: Kind, cmd: dict) -> dict:
     """The command block a device falls to when its PLC is lost (the watchdog): stopped and de-energized (a conveyor or
-    sorter stopped, a pusher home, a source off, no pulse), and otherwise where it is: its set speed, an elevator's
+    sorter stopped, a pusher home, a source off, no pulse, a panel's lamps dark), and otherwise where it is: its set speed, an elevator's
     level and a sorter's wheel angles stay (nothing moves to a new place), a robot holds and keeps its grip."""
     out = {k: (False if k in SAFE_OFF else v) for k, v in cmd.items()}
+    if kind.name == "ControlPanel":  # its lamps go dark
+        out = {k: False for k in cmd}
     if kind.name == "Robot":
         out["hold"] = True
     return out

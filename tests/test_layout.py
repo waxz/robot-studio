@@ -130,7 +130,8 @@ def _parts(kind, **params):
 
 
 @pytest.mark.parametrize("kind", sorted(set(EQUIPMENT_DEFAULTS) - {"curved_belt", "curved_roller", "polygon_belt", "source",
-                                                                     "pallet", "chute", "ir_sensor", "laser_banner"}))
+                                                                     "pallet", "chute", "ir_sensor", "laser_banner",
+                                                                     "control_panel"}))
 def test_equipment_kinds(kind):
     parts = _parts(kind)
     assert parts and all(p["dynamic"] is False for p in parts)
@@ -146,7 +147,7 @@ def test_equipment_kinds(kind):
 
 
 @pytest.mark.parametrize("kind", ["curved_belt", "curved_roller", "polygon_belt", "source", "pallet", "chute", "ir_sensor",
-                                  "laser_banner"])
+                                  "laser_banner", "control_panel"])
 def test_flow_kinds_stand_on_the_floor(kind):
     parts = _parts(kind)
     assert parts
@@ -155,7 +156,7 @@ def test_flow_kinds_stand_on_the_floor(kind):
         assert part["pos"][2] - half_z >= -1e-9
     drawn = {part["collide"] for part in parts}
     assert drawn == ({False} if kind in ("source", "ir_sensor", "laser_banner") else
-                     {True, False} if kind == "curved_roller" else {True})  # rollers: drawn only, a flat surface collides
+                     {True, False} if kind in ("curved_roller", "control_panel") else {True})  # rollers, a panel's buttons: drawn only
 
 
 def test_equipment_parameters():

@@ -724,7 +724,7 @@ cylinders (`studio/workers/shapes.py`), the element's colour on the frame:
 | `elevator` | length, width, height, levels, level_height, platform (level, 0 .. levels - 1) | four masts, top beams, a carriage with a roller deck at the platform's height, level marks |
 
 Also: `curved_belt` and `curved_roller` (origin at the circle's centre; radius of the centre line, width, start_deg,
-end_deg: larger end turns counter-clockwise), `source`, `chute`, `ir_sensor`, `laser_banner` (section 3.16). The
+end_deg: larger end turns counter-clockwise), `source`, `chute`, `ir_sensor`, `laser_banner`, `control_panel` (section 3.16). The
 built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 
 ### 3.16 Material flow in MuJoCo
@@ -1030,6 +1030,18 @@ convex shapes (built-in: FCL convex hull; MuJoCo: a mesh geom, its hull; Isaac: 
 demo's induction ends where its first side corner reaches the main belt's edge, and a triangle fills the rest flush
 along that edge; its branch starts with a wedge flush against the deck's open side: 90 s, 75 parcels, none lost.
 
+Control panels (`control_panel`): an operator's post with push buttons and lamps. `buttons` and `leds` are lists of
+"name:colour" ("start:green, stop:red, reset:yellow"; colours green, red, yellow, amber, blue, white, black, gray;
+names start with a letter, then letters, digits, _), as many as wanted, in rows of `columns` on a face tilted
+`tilt_deg` towards +x at `height`; lamps in the top rows. Its state: `buttons` (name: held), `leds` (name: lit),
+`presses` (counts). Commands: `press` (+ `seconds`; the panel's `press_time` when not given, 0 held until `release`),
+`release`, `led` + `lit`, `leds` {name: lit}. A controller reads `io.state(id)["buttons"]` and lights
+`io.command(id, led="running", lit=True)`; on the fieldbus each button is a BIT input and each lamp a BIT output.
+Pressed by hand: a click on a button in the 3D view (pressed for press_time) or Explore (held while the mouse button
+is down; a lamp button there lights or puts out a lamp, a lamp test). The 3D view draws the buttons and lamps as
+nodes of their own, their colour and depth changed in place (an Explore click and the sim loop redraw them from two
+threads: re-adding the nodes raced, viser superseding a node mid-creation).
+
 ### 3.17 The Designer tab: sketch, place, snap, views (formerly the Layout tab)
 
 Explicit modes (View, Sketch, Place); a tool is a click handler on viser's scene click (a ray met with the floor),
@@ -1206,7 +1218,8 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     standard library only (PyYAML for YAML), so a client needs no other file of the studio; plc_mock imports only it.
   - Channels (devices.py): a Kind per device family with feedback and command fields (arrays sized per instance:
     beams, rows) and a line on what each field is (the Fieldbus tab shows it). A PhotoEye (ir_sensor) has blocked and
-    count (parcels that passed); a LaserBanner each beam too, and width, length, measured when it hangs on top. The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
+    count (parcels that passed); a LaserBanner each beam too, and width, length, measured when it hangs on top. A
+    ControlPanel: a BIT input per button (held), a BIT output per lamp (off when the link drops). The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
     scan in; ack_ns, scan out), computed both from the project (the PLC) and from the unit states (the simulator).
     Commands act when they change (a PLC writes its whole image every cycle), pulses on a rising edge. A Robot kind
     is a robot cell's own channel for a cell program serving TCP to a PLC (tested; not yet in robot_program.py).
@@ -1342,7 +1355,7 @@ Element types:
 |---|---|
 | `robot` | URDF/MJCF/USD asset, pose, fixed or floating base, initial joint angles |
 | `prop` | primitive (box: full extents; sphere: radius; cylinder, capsule: radius and length along z); static or dynamic; mass; colour; friction. Meshes later |
-| `generator` | shape described by a few numbers. Terrain: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness), curved_wall (radius, start_deg, end_deg, height, thickness). Equipment (3.15, 3.16): belt, roller, curved_belt, curved_roller, polygon_belt (an outline, its travel, guide rails), diverter, wheel_sorter, elevator, source, chute, ir_sensor, laser_banner. The numbers stay in the file; the parts are generated when the scene is built |
+| `generator` | shape described by a few numbers. Terrain: stairs (steps, rise, run, width), ramp (length, width, angle_deg, thickness), wall (length, height, thickness), curved_wall (radius, start_deg, end_deg, height, thickness). Equipment (3.15, 3.16): belt, roller, curved_belt, curved_roller, polygon_belt (an outline, its travel, guide rails), diverter, wheel_sorter, elevator, source, chute, ir_sensor, laser_banner, control_panel. The numbers stay in the file; the parts are generated when the scene is built |
 | `layout` | a 2D drawing on the floor. Imported (DXF; DWG with the ODA File Converter): file, units (auto from `$INSUNITS`), origin (lower-left corner or the drawing's 0,0), crop (a rectangle of it, 3.17), pose, hidden layers, skipped entity types, walls (layer -> height) and their thickness (3.15). A sketch drawn in the studio: no file, `lines` and `arcs` (3.17) |
 | `ground` | plane (heightfield later) |
 

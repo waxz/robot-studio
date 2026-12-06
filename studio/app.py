@@ -412,6 +412,8 @@ class StudioApp:
         self.poses = self.scene["poses"]
         self.flow, self._beam_state = None, {}  # the material flow's live state (MuJoCo), the beams as drawn
         self._beam_nodes: dict = {}  # sensor id -> its beams' node (hidden when another element is isolated)
+        self._panel_nodes: dict = {}  # control panel id -> {button_<n>/led_<n>: its cylinder}
+        self._panel_lock = threading.RLock()
         self._read_layouts(payload)
         self.sel, self.free, self.last_limit, self.report = None, {}, None, None
         self.isolate = False
@@ -2380,11 +2382,76 @@ class StudioApp:
             node.visible = self._element_shown(sid)
             self._beam_nodes[sid] = node
 
+    def _draw_panels(self) -> None:
+        """Each control panel's buttons and lamps (MuJoCo): a lamp lit bright or dark, a button sunk in while it is
+        pressed; a click on a button presses it (for the panel's press_time). Redrawn only when that changes."""
+        from studio.workers.shapes import PANEL_BUTTON_R, PANEL_COLORS, PANEL_LED_R
+
+        info = (self.scene or {}).get("flow") or {}
+        units = (self.flow or {}).get("units", {})
+        sc = self.server.scene
+        rgb = lambda c, k=1.0: tuple(int(255 * min(1.0, v * k)) for v in PANEL_COLORS[c])  # noqa: E731
+        for pid, pan in (info.get("panels") or {}).items():
+            u = units.get(pid) or {}
+            down, lit = u.get("buttons") or {}, u.get("leds") or {}
+            state = ("panel", tuple(sorted(k for k, v in down.items() if v)), tuple(sorted(k for k, v in lit.items() if v)))
+            if self._beam_state.get(pid) == state:
+                continue
+            with self._panel_lock:  # an Explore click (HTTP thread) and the sim loop redraw it at once
+                first = pid not in self._beam_state or pid not in self._panel_nodes
+                self._beam_state[pid] = state
+                n = np.asarray(pan["normal"], float)
+                if first:
+                    axis, ang = np.array([-n[1], n[0], 0.0]), float(np.arccos(np.clip(n[2], -1, 1)))
+                    axis = axis / np.linalg.norm(axis) if np.linalg.norm(axis) > 1e-9 else np.array([1.0, 0.0, 0.0])
+                    wxyz = (float(np.cos(ang / 2)), *(axis * np.sin(ang / 2)).tolist())  # z (viser's cylinder) to the normal
+                    self._beam_nodes[pid] = sc.add_frame(f"/flow/{pid}", show_axes=False)
+                    self._beam_nodes[pid].visible = self._element_shown(pid)
+                    nodes = self._panel_nodes[pid] = {}
+                    for b in pan["buttons"]:
+                        h = sc.add_cylinder(f"/flow/{pid}/button_{b['name']}", radius=PANEL_BUTTON_R * 1.05, height=0.02,
+                                            color=rgb(b["color"]), wxyz=wxyz, position=tuple(b["pos"]))
+                        h.on_click(lambda _e, _p=pid, _b=b["name"]: self._press(_p, _b, _e))
+                        nodes["button_" + b["name"]] = h
+                    for led in pan["leds"]:
+                        nodes["led_" + led["name"]] = sc.add_cylinder(
+                            f"/flow/{pid}/led_{led['name']}", radius=PANEL_LED_R * 1.1, height=0.016, color=rgb(led["color"]),
+                            wxyz=wxyz, position=tuple(np.asarray(led["pos"]) + n * 0.004))
+                nodes = self._panel_nodes[pid]
+                try:
+                    self._set_panel(pan, nodes, n, down, lit, rgb)
+                except RuntimeError:  # its nodes went with a scene rebuild meanwhile: drawn anew next time
+                    self._panel_nodes.pop(pid, None)
+                    self._beam_state.pop(pid, None)
+
+    def _set_panel(self, pan: dict, nodes: dict, n, down: dict, lit: dict, rgb) -> None:
+        """A drawn panel's buttons (sunk in, brighter while pressed) and lamps (bright when lit): the same nodes,
+        their colour and position changed."""
+        with self.server.atomic():
+            for b in pan["buttons"]:
+                pressed = bool(down.get(b["name"]))
+                h = nodes["button_" + b["name"]]
+                h.color = rgb(b["color"], 1.25 if pressed else 1.0)
+                h.position = tuple(np.asarray(b["pos"]) + n * (-0.004 if pressed else 0.006))
+            for led in pan["leds"]:
+                c = rgb(led["color"])
+                nodes["led_" + led["name"]].color = rgb(led["color"], 1.3) if lit.get(led["name"]) else \
+                    tuple(int(0.3 * v + 20) for v in c)
+
+    def _press(self, panel: str, button: str, event=None) -> None:
+        """A click on a control panel's button in the 3D view: pressed for the panel's press_time."""
+        self._note_client(event)
+        try:
+            self.command({"element": panel, "press": button})
+        except Exception as e:  # not running, or the button is gone (an edit): said, not raised in viser's thread
+            self.emit("toast", kind="error", text=f"{panel}/{button}: {e}")
+
     def _flow_update(self, flow: dict | None, emit: bool = True) -> None:
         if flow is None:
             return
         self.flow = flow
         self._draw_beams()
+        self._draw_panels()
         if emit:
             self.emit("flow", flow=flow)
 
@@ -2436,8 +2503,9 @@ class StudioApp:
                         position=(p["pos"][0] + (x0 + x1) / 2, p["pos"][1] + (y0 + y1) / 2, p["pos"][2]),
                         wxyz=tuple(p["quat"]))
         self._draw_layouts()
-        self._beam_state, self._beam_nodes = {}, {}
+        self._beam_state, self._beam_nodes, self._panel_nodes = {}, {}, {}
         self._draw_beams()
+        self._draw_panels()
         self._draw_tool()
         self._draw_sketch_selection()
         self._draw_parcels(scene)

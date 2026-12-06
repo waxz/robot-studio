@@ -13,7 +13,7 @@ import numpy as np
 
 # the generator kinds the material flow drives (studio/workers/flow.py; MuJoCo only)
 CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
-FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner"}
+FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner", "control_panel"}
 
 GENERATOR_DEFAULTS = {
     "stairs": {"steps": 6, "rise": 0.15, "run": 0.30, "width": 1.5},
@@ -472,6 +472,22 @@ def _equipment(kind: str, p: dict) -> list[dict]:
                 bottom = p["beam_bottom"]
                 parts.append(_box([0.05, 0.04, top - bottom + 0.06], [0, y, (top + bottom) / 2], color, name="head", collide=False))
         return parts
+    if kind == "control_panel":  # a post and a tilted face: lamps above, push buttons below (live: studio/app.py)
+        lay = panel_layout(p)
+        h, q, (fw, fh) = p["height"], lay["quat"], lay["face"]
+        parts = [_box([0.06, 0.06, h - 0.05], [0, 0, (h - 0.05) / 2], LEG, name="post"),
+                 _box([0.3, 0.3, 0.02], [0, 0, 0.01], LEG, name="foot"),
+                 _box([PANEL_DEPTH, fw, fh], lay["centre"], DARK, q=q, name="housing")]
+        for item in lay["buttons"]:
+            parts.append(_box([0.012, 2 * PANEL_BUTTON_R + 0.012, 2 * PANEL_BUTTON_R + 0.012], item["base"], LEG, q=q,
+                              name="bezel", collide=False))
+            parts.append(_cyl(PANEL_BUTTON_R, 0.016, item["pos"], q=lay["cap_quat"], rgba=PANEL_COLORS[item["color"]],
+                              name=f"button_{item['name']}", collide=False))
+        for item in lay["leds"]:
+            dim = tuple(0.35 * c + 0.1 for c in PANEL_COLORS[item["color"]])  # off; lit: drawn live
+            parts.append(_cyl(PANEL_LED_R, 0.012, item["pos"], q=lay["cap_quat"], rgba=dim, name=f"led_{item['name']}",
+                              collide=False))
+        return parts
     raise ValueError(f"unknown generator '{kind}'")
 
 
@@ -560,6 +576,61 @@ def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
     return [([0.0, -span / 2, float(z)], [0.0, span / 2, float(z)]) for z in zs]
 
 
+# ---- an operator's control panel: push buttons (in) and lamps (out), named in its params -------------------------
+PANEL_COLORS = {"green": (0.13, 0.70, 0.30), "red": (0.86, 0.15, 0.15), "yellow": (0.96, 0.80, 0.10),
+                "amber": (0.98, 0.60, 0.05), "blue": (0.15, 0.40, 0.90), "white": (0.93, 0.93, 0.93),
+                "black": (0.08, 0.08, 0.09), "gray": (0.55, 0.57, 0.60)}
+PANEL_DEPTH, PANEL_PITCH, PANEL_BUTTON_R, PANEL_LED_R = 0.06, 0.09, 0.022, 0.014
+
+
+def panel_items(text: str, what: str = "button") -> list[tuple[str, str]]:
+    """ "start:green, stop:red, reset" -> [("start", "green"), ("stop", "red"), ("reset", "green")]: names (letters,
+    digits and _, starting with a letter; each once), each with a colour of PANEL_COLORS (green when left out)."""
+    out, seen = [], set()
+    for item in str(text or "").replace(";", ",").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, _, color = (x.strip() for x in item.partition(":"))
+        color = (color or "green").lower()
+        if not (name[:1].isalpha() and name.replace("_", "a").isalnum()):
+            raise ValueError(f"a {what}'s name is letters, digits and _ (starting with a letter), not {name!r}")
+        if name.lower() in seen:
+            raise ValueError(f"two {what}s named {name!r}")
+        if color not in PANEL_COLORS:
+            raise ValueError(f"{what} {name}: colour {color!r} is not one of {', '.join(PANEL_COLORS)}")
+        seen.add(name.lower())
+        out.append((name, color))
+    return out
+
+
+def panel_layout(p: dict) -> dict:
+    """Where a control panel's lamps and buttons are, in its element's frame: a face tilted back by tilt_deg at
+    `height`, facing +x (the operator stands at +x); lamps in rows on top, then buttons, `columns` to a row."""
+    buttons, leds = panel_items(p["buttons"]), panel_items(p["leds"], "lamp")
+    cols = max(1, int(p["columns"]))
+    rows_l, rows_b = -(-len(leds) // cols), -(-len(buttons) // cols)
+    wide = max(1, min(cols, max(len(buttons), len(leds), 1)))
+    fw, fh = wide * PANEL_PITCH + 0.06, max(1, rows_l + rows_b) * PANEL_PITCH + 0.06
+    tilt = float(p["tilt_deg"])
+    q = rpy_quat([0, -tilt, 0])  # the face's normal (x) tilted up
+    n, up, side = _quat_rot(q, [1, 0, 0]), _quat_rot(q, [0, 0, 1]), np.array([0.0, 1.0, 0.0])
+    centre = np.array([0.0, 0.0, float(p["height"])])
+    rows = [("led", leds[i:i + cols]) for i in range(0, len(leds), cols)] + \
+           [("button", buttons[i:i + cols]) for i in range(0, len(buttons), cols)]
+    out: dict = {"buttons": [], "leds": [], "face": (fw, fh), "centre": centre.tolist(), "quat": q,
+                 "cap_quat": _quat_mul(q, X_AXIS), "normal": n.tolist()}
+    for r, (what, items) in enumerate(rows):
+        z = fh / 2 - 0.03 - (r + 0.5) * PANEL_PITCH
+        for c, (name, color) in enumerate(items):
+            y = -(len(items) - 1) * PANEL_PITCH / 2 + c * PANEL_PITCH  # centred; the first one on the left (-y)
+            on_face = centre + side * y + up * z
+            front = on_face + n * (PANEL_DEPTH / 2)
+            item = {"name": name, "color": color, "pos": (front + n * 0.008).tolist(), "base": (front + n * 0.002).tolist()}
+            out["leds" if what == "led" else "buttons"].append(item)
+    return out
+
+
 TERRAIN = ("stairs", "ramp", "wall", "curved_wall")
 # Numbers: metres, m/s, m/s², degrees, seconds, kg. `speed` is a motor's set speed when the simulation starts
 # (negative: reverse); the motors are changed live with commands (studio/workers/flow.py).
@@ -592,13 +663,18 @@ EQUIPMENT_DEFAULTS = {
                "box_height": 0.25, "layers": 3, "mass": 5.0, "refill": 5.0, "spare": 24},
     "ir_sensor": {"span": 0.9, "beam_height": 0.85},
     "laser_banner": {"span": 0.9, "beams": 16, "beam_bottom": 0.8, "beam_top": 1.1, "mount": "side"},
+    # an operator's panel: push buttons (the PLC's inputs) and lamps (its outputs), "name:colour" each, any number;
+    # press_time: s a click in the 3D view holds a button down
+    "control_panel": {"buttons": "start:green, stop:red, reset:yellow", "leds": "running:green, fault:red",
+                      "columns": 4, "height": 1.1, "tilt_deg": 30.0, "press_time": 0.5},
 }
 # parameters that are words: a choice of values, or (None) free text such as another element's id
 _SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
 GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"], "stack": ["none", "pallet"], "open_side": list(CHUTE_SIDES)}, "wheel_sorter": {"open_side": _SIDES},
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
                      "polygon_belt": {"outline": None, "frame_edges": None},
-                     "laser_banner": {"mount": ["side", "top"], "beams": list(BANNER_BEAMS)}}
+                     "laser_banner": {"mount": ["side", "top"], "beams": list(BANNER_BEAMS)},
+                     "control_panel": {"buttons": None, "leds": None}}
 # how a conveyor carries (studio/workers/flow.py): the project's choice, or its own
 TRACTIONS = ["project", "kinematic", "friction"]
 for _k in ("belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"):

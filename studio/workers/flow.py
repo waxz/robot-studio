@@ -45,7 +45,7 @@ import numpy as np
 import mujoco
 
 from studio.workers.shapes import (CONVEYORS, FLOW_KINDS, GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, chute_stacks, pallet_grid,
-                                   pusher_geometry, rpy_quat, sensor_beams,
+                                   panel_layout, pusher_geometry, rpy_quat, sensor_beams,
                                    chute_catch_height)
 
 _ACTIVE = operator.itemgetter("active")  # a pool slot's flag
@@ -140,6 +140,10 @@ class Unit:
                 for j in range(self.cols):
                     self.motors[f"wheel{i}_{j}"] = Motor(p["speed"], p["accel"], actual=0.0)
             del self.motors["belt"]
+        if self.kind == "control_panel":
+            lay = panel_layout(p)
+            self.buttons = [b["name"] for b in lay["buttons"]]
+            self.leds = [b["name"] for b in lay["leds"]]
         if self.kind in ("curved_belt", "curved_roller"):
             self.a0, self.sweep, self.sign = arc_sweep(p)
             self.rc = max(p["radius"], p["width"] / 2 + 0.05)
@@ -196,6 +200,9 @@ class Unit:
         self.stack_full = False
         self.picked = self.pallets = 0            # a pallet: boxes taken off, pallets loaded
         self.refill_at: float | None = None
+        self.held: dict[str, float] = {}          # a control panel: buttons down, until (s; inf: until released)
+        self.presses = {b: 0 for b in getattr(self, "buttons", ())}   # ... how often each was pressed
+        self.lit = {n: False for n in getattr(self, "leds", ())}      # ... its lamps
 
     # ---- frames ------------------------------------------------------------------------------------------------
     def local(self, x: np.ndarray) -> np.ndarray:
@@ -319,6 +326,8 @@ class Unit:
             out.update(blocked=any(self.beam_state), beams=list(self.beam_state), edges=self.edges)
         if self.kind == "laser_banner" and self.p["mount"] == "top":
             out.update(measured=self.measure)
+        if self.kind == "control_panel":
+            out.update(buttons={b: b in self.held for b in self.buttons}, leds=dict(self.lit), presses=dict(self.presses))
         if self.notes:
             out["notes"] = dict(self.notes)
         return out
@@ -1131,6 +1140,8 @@ class Flow:
             elif u.kind == "ir_sensor" or (u.kind == "laser_banner" and u.p["mount"] != "top"):
                 if any(u.beam_state) or self._near(u):  # nothing near and nothing seen: the beams stay clear
                     self._sense(u)
+            elif u.kind == "control_panel" and u.held:  # a click's press ends after press_time
+                u.held = {b: until for b, until in u.held.items() if until > t}
         self.io._due()  # commands the controller asked for earlier
         for c in self.ctrls:  # the controllers' scan, after the sensors
             self._call(c, "step")
@@ -1299,7 +1310,8 @@ class Flow:
     # ---- commands and state ------------------------------------------------------------------------------------------
     def command(self, msg: dict) -> None:
         """{"element": id, ...}: speed, run, stroke / push, level, steer (+ row), wheel_speed (+ row), on, interval,
-        empty, refill (a pallet), reset_count; with no element: {"clear": true} parks every parcel (pallets reload)."""
+        empty, refill (a pallet), reset_count, a control panel's press (+ seconds; 0 held until release) / release
+        and led + lit (or leds: {name: lit}); with no element: {"clear": true} parks every parcel (pallets reload)."""
         eid = msg.get("element")
         if not eid:
             if "clear_log" in msg:  # a controller's log emptied (its file; "*": every one)
@@ -1366,6 +1378,20 @@ class Flow:
             for k in u.stack:
                 self._park(self.parcels[k])
             self._load_pallet(u)
+        if u.kind == "control_panel":  # press: a button down (seconds: for so long, 0 until release); led + lit
+            t = float(self.d.time)
+            if "press" in msg:
+                b = self._panel_name(u, msg["press"], u.buttons, "button")
+                s = float(msg.get("seconds", u.p["press_time"]))
+                if b not in u.held:
+                    u.presses[b] += 1
+                u.held[b] = t + s if s > 0 else float("inf")
+            if "release" in msg:
+                u.held.pop(self._panel_name(u, msg["release"], u.buttons, "button"), None)
+            if "led" in msg:
+                u.lit[self._panel_name(u, msg["led"], u.leds, "lamp")] = bool(msg.get("lit", True))
+            for n, v in (msg.get("leds") or {}).items():
+                u.lit[self._panel_name(u, n, u.leds, "lamp")] = bool(v)
         if msg.get("reset_count") and u.kind in ("chute", "ir_sensor", "laser_banner", "source", "pallet"):
             u.count = u.edges = u.spawned = u.picked = u.pallets = 0
             u.times, u.since, u.trimmed = [], float(self.d.time), 0
@@ -1377,11 +1403,25 @@ class Flow:
             if "grip" in msg:
                 u.mu = max(0.0, float(msg["grip"]))
 
+    @staticmethod
+    def _panel_name(u: Unit, name, names: list[str], what: str) -> str:
+        if name not in names:
+            raise ValueError(f"{u.id} has no {what} {name!r} ({', '.join(names) or 'none'})")
+        return name
+
     def scene_info(self) -> dict:
-        """What the app draws once: each sensor's beams in the world."""
+        """What the app draws once: each sensor's beams, each control panel's buttons and lamps, in the world."""
+        panels = {}
+        for u in self.order:
+            if u.kind == "control_panel":
+                lay = panel_layout(u.p)
+                world = lambda x: (u.t + u.R @ np.asarray(x)).tolist()  # noqa: E731
+                panels[u.id] = {"normal": (u.R @ np.asarray(lay["normal"])).tolist(),
+                                "buttons": [{**b, "pos": world(b["pos"])} for b in lay["buttons"]],
+                                "leds": [{**b, "pos": world(b["pos"])} for b in lay["leds"]]}
         return {"sensors": {u.id: [[p0.tolist(), (p0 + v).tolist()] for p0, v in u.beams]
                             for u in self.order if u.kind in ("ir_sensor", "laser_banner")},
-                "units": {u.id: u.kind for u in self.order}}
+                "panels": panels, "units": {u.id: u.kind for u in self.order}}
 
     def state(self) -> dict:
         return {"time": float(self.d.time), "parcels": sum(s["active"] for s in self.parcels),

@@ -909,3 +909,37 @@ def test_the_gateway_gone_puts_the_plcs_outputs_to_the_safe_state():
     mod._safe(io)
     assert ("belt_2", {"run": False}) in io.sent and ("diverter_1", {"push": False}) in io.sent
     assert io.memory["last"]["belt_2"] == {"run": False, "speed": 0.6} and io.warned
+
+
+def test_a_control_panel_on_the_fieldbus():
+    """A control panel's buttons are BIT inputs and its lamps BIT outputs, named and counted as the panel has them;
+    the lamps follow the PLC's outputs and go dark on the watchdog; the ST has ControlPanelIn / ControlPanelOut."""
+    from studio.fieldbus import st_export as st
+    from studio.fieldbus.devices import KINDS, channel_of_project, channel_of_states, commands, feedback, safe
+    from studio.project import Project
+    from studio.workers.shapes import panel_items, panel_layout, GENERATOR_DEFAULTS
+
+    assert panel_items("start:green, stop:red; reset") == [("start", "green"), ("stop", "red"), ("reset", "green")]
+    for bad, msg in (("a b", "letters"), ("x, X", "two buttons"), ("go:pink", "colour")):
+        with pytest.raises(ValueError, match=msg):
+            panel_items(bad)
+    lay = panel_layout({**GENERATOR_DEFAULTS["control_panel"], "buttons": "a, b, c, d, e", "columns": 2})
+    assert [b["name"] for b in lay["buttons"]] == list("abcde") and len({round(b["pos"][2], 3) for b in lay["buttons"]}) == 3
+    proj = Project.model_validate({"name": "p", "elements": [
+        {"id": "op_1", "type": "generator", "kind": "control_panel", "params": {"buttons": "start, stop:red", "leds": "run, fault:red"}}]})
+    ch = channel_of_project(proj)
+    fb = {d: [s.name for s in sp] for d, _k, sp in ch.inputs.devices}
+    cmd = {d: [s.name for s in sp] for d, _k, sp in ch.outputs.devices}
+    assert fb["op_1"] == ["start", "stop"] and cmd["op_1"] == ["run", "fault"]
+    st_ = {"kind": "control_panel", "buttons": {"start": True, "stop": False}, "leds": {"run": False, "fault": False}}
+    same = channel_of_states({"op_1": st_})
+    assert (same.inputs.fingerprint, same.outputs.fingerprint) == (ch.inputs.fingerprint, ch.outputs.fingerprint)
+    k = KINDS["ControlPanel"]
+    assert feedback(k, st_) == {"start": True, "stop": False}
+    assert commands(k, {"run": True, "fault": False}, None) == [{"led": "run", "lit": True}, {"led": "fault", "lit": False}]
+    assert commands(k, {"run": True, "fault": True}, {"run": True, "fault": False}) == [{"led": "fault", "lit": True}]
+    assert safe(k, {"run": True, "fault": True}) == {"run": False, "fault": False}
+    cfg = tcp.channels({"channels": {"plc": {"port": 1, "inputs": {"op_1": {"type": "ControlPanel", "fields": ["BIT start", "BIT stop"]}},
+                                             "outputs": {"op_1": {"type": "ControlPanel", "fields": ["BIT run", "BIT fault"]}}}}})[0]
+    text = st.generate(cfg)
+    assert "op_1 : ControlPanelIn;" in text and "op_1 : ControlPanelOut;" in text and "value.op_1.run" in text

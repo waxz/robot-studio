@@ -917,3 +917,84 @@ def test_an_edit_redraws_only_what_changed(tmp_path):
         app.server.stop()
         if app.worker:
             app.worker.close()
+
+
+@needs_mujoco
+def test_control_panel_buttons_and_lamps(tmp_path):
+    """A control panel: a press holds a button for press_time (or until released), a controller reads the buttons
+    and lights the lamps (start latches running, stop drops it), the app gets each button's and lamp's place."""
+    (tmp_path / "ctrl.py").write_text(
+        "def step(io):\n"
+        "    b = io.state('panel')['buttons']\n"
+        "    if b['start']: io.memory['run'] = True\n"
+        "    if b['stop']: io.memory['run'] = False\n"
+        "    io.command('panel', led='running', lit=io.memory.get('run', False))\n")
+    p = Project.model_validate({"name": "c", "simulator": "mujoco", "controller": "ctrl.py", "elements": [
+        {"id": "ground", "type": "ground"},
+        _gen("panel", "control_panel", pos=(1, 0, 0), buttons="start:green, stop:red, e_stop:red", leds="running, fault:red",
+             press_time=0.2)]})
+    with WorkerClient("mujoco", MUJOCO_PY) as w:
+        scene = w.request({"op": "build", "project": worker_payload(p, tmp_path)})["scene"]
+        pan = scene["flow"]["panels"]["panel"]
+        assert [b["name"] for b in pan["buttons"]] == ["start", "stop", "e_stop"] and [b["name"] for b in pan["leds"]] == ["running", "fault"]
+        assert all(0.9 < b["pos"][0] < 1.2 and b["pos"][2] > 0.9 for b in pan["buttons"])  # on its face, in the world
+        u = _run(w, 0.1)["flow"]["units"]["panel"]
+        assert u["buttons"] == {"start": False, "stop": False, "e_stop": False} and u["leds"] == {"running": False, "fault": False}
+        u = w.request({"op": "command", "command": {"element": "panel", "press": "start"}})["flow"]["units"]["panel"]
+        assert u["buttons"]["start"] and u["presses"]["start"] == 1
+        u = _run(w, 0.1)["flow"]["units"]["panel"]
+        assert u["buttons"]["start"] and u["leds"]["running"]
+        u = _run(w, 0.3)["flow"]["units"]["panel"]
+        assert not u["buttons"]["start"] and u["leds"]["running"]  # released after press_time; the lamp stays (latched)
+        w.request({"op": "command", "command": {"element": "panel", "press": "stop", "seconds": 0}})
+        u = _run(w, 1.0)["flow"]["units"]["panel"]
+        assert u["buttons"]["stop"] and not u["leds"]["running"]  # held until released
+        w.request({"op": "command", "command": {"element": "panel", "release": "stop"}})
+        u = w.request({"op": "command", "command": {"element": "panel", "led": "fault"}})["flow"]["units"]["panel"]
+        assert not u["buttons"]["stop"] and u["leds"]["fault"]
+        from studio.worker_client import WorkerError
+
+        with pytest.raises(WorkerError, match="no button 'nope'"):
+            w.request({"op": "command", "command": {"element": "panel", "press": "nope"}})
+
+
+@needs_mujoco
+def test_control_panel_in_the_3d_view(tmp_path):
+    """The 3D view draws a control panel's buttons and lamps as nodes of their own: a click on a button (_press)
+    presses it (sunk in), a lamp lit from Explore turns bright; the same nodes, changed in place."""
+    import shutil
+    import socket
+    import sys
+
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "conveyor_line", tmp_path / "line")
+    path = tmp_path / "line" / "project.yaml"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(python=str(MUJOCO_PY)),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=port, verbose=False)
+    try:
+        app.load()
+        app.edit({"action": "add", "kind": "control_panel", "pos": [0.0, -2.0, 0.0]})
+        assert app.error is None
+        pid = next(e.id for e in app.project.elements if getattr(e, "kind", None) == "control_panel")
+        nodes = app._panel_nodes[pid]
+        assert set(nodes) == {"button_start", "button_stop", "button_reset", "led_running", "led_fault"}
+        start, fault = nodes["button_start"], nodes["led_fault"]
+        up, dark = np.array(start.position), tuple(fault.color)
+        app._press(pid, "start")
+        assert app.flow["units"][pid]["buttons"]["start"] and app.flow["units"][pid]["presses"]["start"] == 1
+        assert app._panel_nodes[pid]["button_start"] is start and np.array(start.position)[2] != up[2]
+        app.command({"element": pid, "led": "fault", "lit": True})
+        assert app._panel_nodes[pid]["led_fault"] is fault and tuple(fault.color) != dark
+        app._press(pid, "nope")  # said as a toast, not raised in viser's thread
+    finally:
+        app.external.close()
+        app.server.stop()
+        if app.worker:
+            app.worker.close()

@@ -125,14 +125,14 @@ function currentRobot() {
   return S.robot;
 }
 // the equipment's categories (the Explore filter, the Designer list)
-const EQ_CATS = [["conveyor", "Conveyors"], ["flow", "Sources and chutes"], ["sensor", "Sensors"], ["shape", "Shapes"], ["layout", "Layouts"]];
+const EQ_CATS = [["conveyor", "Conveyors"], ["flow", "Sources and chutes"], ["sensor", "Sensors"], ["panel", "Operator panels"], ["shape", "Shapes"], ["layout", "Layouts"]];
 const CONVEYOR_SET = new Set(["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"]);
 function categoryOf(id) {
   const d = docEl(id) || {};
   if (d.type === "robot") return "robot";
   if (d.type === "layout") return "layout";
   if (d.type === "generator") return CONVEYOR_SET.has(d.kind) ? "conveyor" : ["source", "pallet", "chute"].includes(d.kind) ? "flow"
-    : ["ir_sensor", "laser_banner"].includes(d.kind) ? "sensor" : "shape";
+    : ["ir_sensor", "laser_banner"].includes(d.kind) ? "sensor" : d.kind === "control_panel" ? "panel" : "shape";
   return "shape";
 }
 const kindOf = (id) => { const d = docEl(id) || {}; return d.type === "prop" ? d.shape : d.type === "generator" ? d.kind : d.type || ""; };
@@ -940,13 +940,18 @@ const ADD = [
   ["polygon_belt", "⬠", "Polygon belt"],
   ["diverter", "⇥", "Diverter"], ["wheel_sorter", "⁘", "Wheel sorter"], ["elevator", "⇕", "Elevator"],
   ["source", "⊕", "Source"], ["pallet", "▤", "Pallet"], ["chute", "⊔", "Chute"], ["ir_sensor", "⦿", "IR sensor"], ["laser_banner", "⫼", "Laser banner"],
+  ["control_panel", "⊞", "Control panel"],
 ];
 const TERRAIN = [["stairs", "stairs"], ["ramp", "ramp"], ["wall", "wall"], ["curved_wall", "curved wall"]];
 const EQUIPMENT = [["belt", "belt"], ["roller", "roller"], ["curved_belt", "curved"], ["curved_roller", "curved rollers"], ["polygon_belt", "polygon"], ["diverter", "diverter"], ["wheel_sorter", "wheels"], ["elevator", "elevator"]];
 const FLOWPARTS = [["source", "source"], ["pallet", "pallet"], ["chute", "chute"], ["ir_sensor", "IR sensor"], ["laser_banner", "laser banner"]];
+const PANELS = [["control_panel", "control panel"]];
 const INTEGER_PARAMS = new Set(["steps", "rows", "columns", "levels", "every", "pool", "seed", "capacity", "beams", "layers", "spare"]);
 const SIGNED_PARAMS = new Set(["side", "steer_deg", "start_deg", "end_deg", "speed", "travel_deg"]);
-const PARAM_HELP = { height: "the belt / roller top above the floor", stroke: "the push plate: 0 home at the belt edge … 1 across",
+const PARAM_HELP = { buttons: "its push buttons, name:colour each, comma separated (start:green, stop:red, reset:yellow): add, rename or remove them here; colours green red yellow amber blue white black gray. Each is a BIT in to the PLC",
+  leds: "its lamps, name:colour each (running:green, fault:red): each a BIT the PLC (or a controller) lights", columns: "buttons and lamps to a row",
+  tilt_deg: "the face tilted back from upright", press_time: "s a click in the 3D view holds a button down (in Explore: as long as you hold it)",
+  height: "the belt / roller top above the floor (a control panel: its face's centre)", stroke: "the push plate: 0 home at the belt edge … 1 across",
   reach: "where a full push leaves the plate: m past the belt's far edge (0: at the edge, the parcel pushed all the way off; negative: short of it)",
   side: "+1 pushes to the left (+y), −1 to the right", steer_deg: "where the wheels point: 0 straight on", platform: "the platform's level: 0 … levels − 1",
   pitch: "roller spacing", leg_pitch: "a pair of legs every …", frame: "side frame height", level_height: "between two levels",
@@ -1082,7 +1087,7 @@ function renderElementForm(id) {
     if (e.dynamic) row("mass kg", numInput(e.mass, (v) => update(e.id, { mass: v }), { step: 0.1, min: 0.001 }));
   }
   if (e.type === "generator") {
-    const group = [TERRAIN, EQUIPMENT, FLOWPARTS].find((g) => g.some(([k]) => k === e.kind)) || EQUIPMENT;
+    const group = [TERRAIN, EQUIPMENT, FLOWPARTS, PANELS].find((g) => g.some(([k]) => k === e.kind)) || EQUIPMENT;
     row("kind", seg(group, e.kind, (v) => update(e.id, { kind: v })));
     const defs = st().project.generator_defaults[e.kind];
     const choices = (st().project.generator_choices || {})[e.kind] || {};
@@ -1233,7 +1238,7 @@ async function fileGo() {
 }
 
 // ---------- material flow (MuJoCo): live equipment ----------
-const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner"]);
+const FLOW_KINDS = new Set(["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator", "source", "pallet", "chute", "ir_sensor", "laser_banner", "control_panel"]);
 const BELTED = new Set(["belt", "roller", "curved_belt", "curved_roller", "diverter", "elevator"]);
 async function flowCmd(element, cmd) {
   const r = await api("/api/command", { element, ...cmd });
@@ -1277,6 +1282,21 @@ function flowBlock(eid, d) {
         onclick: () => { const u = st().flow.units[eid] || {}; update(eid, { params: { ...d.params, traction: u.traction, catch_up: u.catch_up }, friction: u.grip }); } }, "Keep"));
   }
   if (d.kind === "ir_sensor" || d.kind === "laser_banner") row("", btn("Reset count", { reset_count: true }));
+  if (d.kind === "control_panel") {   // hold a button as long as the mouse is down; click a lamp to light it (a lamp test)
+    const items = (s) => String(s || "").split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((x) => x.split(":").map((y) => y.trim()));
+    const hold = (name) => {
+      let down = false;
+      const up = () => { if (down) { down = false; flowCmd(eid, { release: name }); } };
+      return h("button", { class: "btn small panel-btn", "data-button": name, title: "held while the mouse button is down: the PLC sees it pressed",
+        onpointerdown: (e) => { e.preventDefault(); down = true; flowCmd(eid, { press: name, seconds: 0 });
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) { /* no capture: pointerup on the button still releases */ } },
+        onpointerup: up, onpointercancel: up, onlostpointercapture: up }, name);
+    };
+    row("buttons", ...items(p.buttons).map(([n]) => hold(n)));
+    row("lamps", ...items(p.leds).map(([n, c]) => h("button", { class: "btn small panel-led", "data-led": n, "data-color": c || "green",
+      title: "light it or put it out (a lamp test; the PLC writes it again when its output changes)",
+      onclick: () => { const u = ((st().flow || {}).units || {})[eid] || {}; flowCmd(eid, { led: n, lit: !((u.leds || {})[n]) }); } }, h("i", { class: "lamp" }), n)));
+  }
   setTimeout(updateFlowLive, 0);
   return h("div", {}, h("div", { class: "h" }, "Live"), h("div", { id: "flow-live", "data-el": eid, class: "flow-live" }),
     h("div", { class: "form", style: "margin-top:6px" }, ...rows));
@@ -1323,6 +1343,17 @@ function updateFlowLive() {
   }
   if (u.traction) out.push(["traction", `${u.traction}${u.traction === "project" ? ` (${((doc().physics || {}).mujoco || {}).traction || "kinematic"})` : ""}`, `catch-up ${Number(u.catch_up).toFixed(2)} s · grip μ ${Number(u.grip).toFixed(2)}`]);
   if (u.kind === "ir_sensor" || u.kind === "laser_banner") out.push(["beam", pillOf(u.blocked, "blocked", "clear"), `${u.edges} parcels${u.beams.length > 1 ? " · " + u.beams.map((b) => (b ? "●" : "○")).join("") : ""}`]);
+  if (u.kind === "control_panel") {
+    const dot = (on, c) => h("i", { class: "lamp" + (on ? " on" : ""), "data-color": c });
+    const colors = (key) => Object.fromEntries(String(((docEl(box.dataset.el) || {}).params || {})[key] ?? (st().project.generator_defaults.control_panel || {})[key] ?? "")
+      .split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((x) => { const [n, c] = x.split(":").map((y) => y.trim()); return [n, c || "green"]; }));
+    const lc = colors("leds");
+    out.push(["buttons", h("span", { class: "panel-live" }, ...Object.entries(u.buttons || {}).map(([n, v]) => h("span", { class: "pill " + (v ? "good" : "neutral") }, n))),
+      `${Object.values(u.presses || {}).reduce((a, b) => a + b, 0)} presses`]);
+    out.push(["lamps", h("span", { class: "panel-live" }, ...Object.entries(u.leds || {}).map(([n, v]) => h("span", { class: "lamp-item" }, dot(v, lc[n] || "green"), n))), ""]);
+    for (const b of document.querySelectorAll("#flow-live ~ .form .panel-btn")) b.classList.toggle("on", !!(u.buttons || {})[b.dataset.button]);
+    for (const b of document.querySelectorAll("#flow-live ~ .form .panel-led")) b.querySelector(".lamp").classList.toggle("on", !!(u.leds || {})[b.dataset.led]);
+  }
   if (u.measured) out.push(["measured", `${(u.measured.length * 1000).toFixed(0)} × ${(u.measured.width * 1000).toFixed(0)} mm`, `length × width, parcel ${u.measured.count} · ±${(u.measured.pitch * 1000).toFixed(0)} mm across`]);
   for (const [k, v] of Object.entries(u.notes || {})) out.push([k, typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v), "controller"]);
   box.replaceChildren(h("table", { class: "t" }, h("tbody", {}, ...out.map(([k, v, x]) => h("tr", {}, h("td", { class: "hint" }, k), h("td", { class: "mono" }, v), h("td", {}, x || ""))))));
@@ -1949,7 +1980,7 @@ const LINEAR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter", "sta
 const CURVED_KINDS = new Set(["curved_belt", "curved_roller", "curved_wall"]);
 const CONVEYOR_KINDS = new Set(["belt", "roller", "diverter", "wheel_sorter"]);
 const PLACEABLE = ["belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator",
-  "source", "pallet", "chute", "ir_sensor", "laser_banner", "box", "cylinder", "sphere", "capsule", "wall", "curved_wall", "stairs", "ramp"];
+  "source", "pallet", "chute", "ir_sensor", "laser_banner", "control_panel", "box", "cylinder", "sphere", "capsule", "wall", "curved_wall", "stairs", "ramp"];
 S.placeFrom = "clicks";
 const SNAP_NAMES = [["endpoint", "endpoints"], ["midpoint", "midpoints"], ["center", "centres"], ["intersection", "intersections"], ["nearest", "on a line"],
   ["align", "align (tracking)"], ["polar", "polar 15°"], ["grid", "grid"]];
