@@ -926,6 +926,24 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   and every answer applied at the next scan. What is left is MuJoCo's collision (about 970 contacts: broad phase
   0.23 ms, narrow 0.14, building the constraints 0.2-0.35 ms a step); next would be parked parcels (in a full chute,
   on a stopped belt) out of the broad phase.
+  Measured again with the loop full (90 s in, about 190 parcels, 970 contacts) a step cost 2.0-3.6 ms in the app,
+  50-90 % of the budget, sometimes over: the lag grows while it is over 100 % and a slip comes at 500 ms. The scan's
+  own work was 0.79 ms of it: a source waiting for its area to clear tested every parcel slot in Python each scan,
+  and the loop's source always waits (the PLC keeps it on below 200 parcels; the loop is dense enough that its area
+  is rarely clear, so it stays near 182). Now one array test, and the free parcels' positions are gathered once per
+  simulated instant for every source, chute and sensor (cleared when a parcel is activated, parked or held), the
+  beams' directions once: the scan's work 0.31-0.41 ms, a step 1.5-1.7 ms in the worker (x2.2-2.6 real time).
+  In the app (150 s at 1x, the gateway and the PLC running): a step 1.8-2.0 ms, 45-50 % of the budget, peaks of
+  3.0-3.3 ms (75-81 %; not yet explained), no slips. The history plot sits in the panel under the simulation bar,
+  four charts (the lag on its own, with the 500 ms slip line).
+- MuJoCo on the GPU, evaluated (the filled fieldbus_line exported: 205 parcels, about 1000 contacts, 1944 dof;
+  MuJoCo Warp 4.1 on the RTX 3070, a CUDA graph per step): one world takes 4.1 ms a step, 5.5x the CPU's 0.74 ms and
+  more than the 4 ms timestep, so it could not even keep real time; 4.4 ms with the state copied to the CPU and
+  back each step, as the flow (traction, sensors, chutes, the PLC's commands) needs. A GPU wins on many worlds at
+  once: 16 worlds 0.43 ms per world-step, 128 worlds 0.15 ms (5x the CPU's throughput); 512 do not fit in 8 GB.
+  That is for batch work (many copies of a line for tuning or RL), not one line in real time with a PLC. Found on
+  the way: MuJoCo 4.1 on the CPU steps the same state in 0.72-0.75 ms against 3.11's 1.04-1.07 (with 968 contacts
+  against 1035: its collisions changed), a 30 % gain worth an upgrade once checked.
 - The browser and the simulation's cycle. The TCP gateway and the PLC are processes of their own; the browser's
   work was not: each frame the app sent the worker a frame's steps, waited for the reply, then drew it (the poses
   into viser, the contacts, the panel's events) before sending the next, and the worker sat idle meanwhile, its next

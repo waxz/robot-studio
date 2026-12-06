@@ -790,23 +790,23 @@ function simHistoryCsv() {
 function renderSimHistory() {
   if (!SH.open) return;
   const box = $("#sh-charts");
-  const W = 580, H = 92, L = 44, R = 8, T = 16, B = 14;
+  const W = 580, H = 70, L = 40, R = 6, T = 15, B = 6, AX = 14;  // 4 panels, the time axis under the last
   const now = performance.now() / 1000;
   const kept = SH.pts.filter((p) => p.w >= now - SH.window);
   const span = Math.max(10, Math.min(SH.window, kept.length ? now - kept[0].w : 0));  // the axis grows to 2 min
   const x0 = now - span, pts = kept.filter((p) => p.w >= x0);
   const X = (w) => L + (w - x0) / span * (W - L - R);
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H * 3}` });
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H * 4 + AX}` });
   const last = pts[pts.length - 1] || {};
   const fmt = (v, d = 2) => v == null || Number.isNaN(v) ? "–" : Number(v).toFixed(d);
   const panel = (k, title, series, opts) => {
     const g = svg("g", { transform: `translate(0 ${k * H})` });
     const vals = series.flatMap((s) => pts.map((p) => s.get(p))).filter((v) => v != null && Number.isFinite(v));
-    let lo = opts.min ?? Math.min(0, ...vals), hi = Math.max(opts.floorMax ?? 1e-9, ...vals, ...(opts.refs || []).map((r) => r * 1.05));
+    let lo = opts.min ?? Math.min(0, ...vals), hi = Math.max(opts.floorMax ?? 1e-9, ...vals, ...(opts.fitRefs === false ? [] : (opts.refs || []).map((r) => r * 1.05)));
     if (!vals.length) hi = opts.floorMax ?? 1;
     const Y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
     g.append(svg("line", { x1: L, x2: W - R, y1: Y(lo), y2: Y(lo), class: "sh-axis" }));
-    for (const r of opts.refs || []) {
+    for (const r of (opts.refs || []).filter((r) => r <= hi)) {  // a reference line out of the range: not drawn
       g.append(svg("line", { x1: L, x2: W - R, y1: Y(r), y2: Y(r), class: "sh-ref" }));
       const tk = svg("text", { x: L - 4, y: Y(r) + 3, "text-anchor": "end", class: "sh-tick" }); tk.textContent = `${r}`; g.append(tk);
     }
@@ -830,14 +830,15 @@ function renderSimHistory() {
     t.textContent = title + "   " + series.map((s) => `${s.name} ${fmt(s.get(last), s.digits ?? 2)}${s.unit || ""}`).join(" · ");
     g.append(t);
     const step = span > 60 ? 30 : span > 30 ? 10 : span > 15 ? 5 : 2;
-    if (k === 2) for (let sec = Math.floor(span / step) * step; sec >= 0; sec -= step) {
-      const lx = svg("text", { x: X(now - sec), y: H - 2, "text-anchor": "middle", class: "sh-tick" }); lx.textContent = sec ? `-${sec}s` : "now"; g.append(lx);
+    if (k === 3) for (let sec = Math.floor(span / step) * step; sec >= 0; sec -= step) {
+      const lx = svg("text", { x: X(now - sec), y: H + AX - 3, "text-anchor": "middle", class: "sh-tick" }); lx.textContent = sec ? `-${sec}s` : "now"; g.append(lx);
     }
     root.append(g);
   };
   panel(0, "speed (×)", [{ name: "actual", get: (p) => p.actual, cls: "sh-a" }, { name: "asked", get: (p) => p.want || null, cls: "sh-want" }], { min: 0, floorMax: 1 });
   panel(1, "cycle budget (%)", [{ name: "used", get: (p) => p.budget, cls: "sh-a", digits: 0, unit: " %" }], { min: 0, refs: [70, 100], floorMax: 100, over: 100 });
-  panel(2, "time", [{ name: "per step", get: (p) => p.step, cls: "sh-a", digits: 3, unit: " ms" }, { name: "lag", get: (p) => p.lag, cls: "sh-b", digits: 0, unit: " ms" }], { min: 0, floorMax: 1 });
+  panel(2, "compute per step (ms)", [{ name: "", get: (p) => p.step, cls: "sh-a", digits: 3, unit: " ms" }], { min: 0, floorMax: 1 });
+  panel(3, "lag behind the wall clock (ms; 500: a slip)", [{ name: "", get: (p) => p.lag, cls: "sh-b", digits: 0, unit: " ms" }], { min: 0, floorMax: 20, refs: [500], fitRefs: false, over: 500 });
   box.replaceChildren(root);
   if (!pts.length) { const e = document.createElement("div"); e.className = "hint"; e.textContent = "Play to record."; box.append(e); }
 }

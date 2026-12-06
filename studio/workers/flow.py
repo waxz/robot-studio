@@ -658,6 +658,7 @@ class Flow:
         self.p_body = np.array([s_["body"] for s_ in self.parcels], np.int64)  # per parcel: its body, its velocity's
         self.p_v = np.array([s_["v"] for s_ in self.parcels], np.int64)        # first index in qvel, active or not
         self.p_active = np.zeros(len(self.parcels), bool)
+        self._free_at = None
         self.p_qz = np.array([s_["q"] + 2 for s_ in self.parcels], np.int64)  # per parcel: its height in qpos
         self.geomgroup = np.zeros(6, np.uint8)
         self.geomgroup[PARCEL_GROUP] = 1
@@ -782,6 +783,7 @@ class Flow:
         s["held"] = False
         if hasattr(self, "p_active"):
             self.p_active[s["i"]] = False
+            self._free_at = None  # the sensors' gathered positions: out of date
 
     def _collide(self, s: dict, on: int) -> None:
         """Contacts on or off; the broad phase also keeps a per-body mask, made from the geoms when compiled."""
@@ -800,6 +802,7 @@ class Flow:
         s["active"] = True
         s["held"] = False
         self.p_active[s["i"]] = True
+        self._free_at = None  # the sensors' gathered positions: out of date
 
     def _hold(self, s: dict, pos, quat) -> None:
         """Out of the pool but held still where it is put: on a pallet's stack, at a robot's tool, gliding onto a
@@ -813,6 +816,7 @@ class Flow:
         d.xfrc_applied[s["body"]] = 0
         s["active"] = s["held"] = True
         self.p_active[s["i"]] = False
+        self._free_at = None  # the sensors' gathered positions: out of date
 
     # ---- pallets: loaded, unloaded by a robot; stacked in a chute -------------------------------------------------------
     def _load_pallet(self, u: Unit) -> None:
@@ -1151,17 +1155,16 @@ class Flow:
         for arm in self.arms.values():
             arm.carry()
 
-    def _in_box(self, u: Unit, x, x0, x1, y0, y1, z0, z1) -> bool:
-        lx = u.local(x)
-        return x0 <= lx[0] <= x1 and y0 <= lx[1] <= y1 and z0 <= lx[2] <= z1
-
     def _spawn(self, u: Unit, t: float) -> None:
         p = u.p
         if not u.on or t < u.next:
             return
         L, W, h = p["length"], p["width"], p["height"]
-        u.blocked = any(s["active"] and not s["held"] and self._in_box(u, self.d.xipos[s["body"]], -0.05, L + 0.05, -W / 2 - 0.05, W / 2 + 0.05,
-                                                     h - 0.15, h + p["max_height"] + 0.6) for s in self.parcels)
+        # any free parcel (active, not held) in the area above the source, all at once (each row: u.local): a source
+        # waiting for its area to clear tries every scan, and a dense line keeps it waiting (a loop the PLC tops up)
+        lx = (self._free()[1] - u.t) @ u.R
+        u.blocked = bool(np.any((lx[:, 0] >= -0.05) & (lx[:, 0] <= L + 0.05) & (np.abs(lx[:, 1]) <= W / 2 + 0.05)
+                                & (lx[:, 2] >= h - 0.15) & (lx[:, 2] <= h + p["max_height"] + 0.6)))
         if u.blocked:
             return  # the area is not clear: try again next frame
         free = [s for s in u.slots if not s["active"]]
@@ -1187,8 +1190,8 @@ class Flow:
         top = h + wall + 0.02 + (p["pallet_height"] if stacks else 0.0)
         # the free parcels (not parked, not held: on a stack, this one's or another's, or at a robot's tool) inside the
         # chute's box, all at once; only the ones that just came in (and every one inside, deleting) one by one
-        free = np.flatnonzero(self.p_active)
-        lx = (self.d.xipos[self.p_body[free]] - u.t) @ u.R  # each row: u.local
+        free, X = self._free()
+        lx = (X - u.t) @ u.R  # each row: u.local
         ins = free[(lx[:, 0] >= 0) & (lx[:, 0] <= L) & (np.abs(lx[:, 1]) <= W / 2) & (lx[:, 2] >= h - 0.02)
                    & (lx[:, 2] <= top)].tolist()
         u.inside &= set(ins)  # left, parked or held: out
@@ -1231,18 +1234,29 @@ class Flow:
             pts = np.array([np.asarray(p, float) + k * np.asarray(v, float) for p, v in u.beams for k in (0.0, 1.0)])
             r = self._reach()
             u.sense_box = box = (pts.min(axis=0) - r, pts.max(axis=0) + r)
-        if not len(self.p_body):
-            return False
-        X = self.d.xipos[self.p_body]
-        return bool(np.any(np.all((X >= box[0]) & (X <= box[1]), axis=1) & self.p_active))
+        X = self._free()[1]
+        return bool(len(X)) and bool(np.any(np.all((X >= box[0]) & (X <= box[1]), axis=1)))
+
+    def _free(self) -> tuple[np.ndarray, np.ndarray]:
+        """The free parcels (active, not held): their indices and centres, gathered once per simulated instant for
+        the sources, chutes and sensors (cleared when a parcel is activated, parked or held)."""
+        t = float(self.d.time)
+        c = self._free_at
+        if c is None or c[0] != t:
+            idx = np.flatnonzero(self.p_active) if len(self.p_body) else np.zeros(0, int)
+            c = self._free_at = (t, idx, self.d.xipos[self.p_body[idx]] if len(idx) else np.zeros((0, 3)))
+        return c[1], c[2]
 
     def _sense(self, u: Unit) -> None:
         gid = np.array([-1], np.int32)
         was = any(u.beam_state)
         state, hit = [], []
-        for p0, v in u.beams:
-            length = float(np.linalg.norm(v))
-            dist = mujoco.mj_ray(self.m, self.d, p0, v / length, self.geomgroup, 0, -1, gid)
+        rays = getattr(u, "_rays", None)
+        if rays is None or rays[0] is not u.beams:  # each beam's start, unit direction and length, once
+            rays = u._rays = (u.beams, [(np.asarray(p0, float), np.asarray(v, float) / float(np.linalg.norm(v)),
+                                         float(np.linalg.norm(v))) for p0, v in u.beams])
+        for p0, unit, length in rays[1]:
+            dist = mujoco.mj_ray(self.m, self.d, p0, unit, self.geomgroup, 0, -1, gid)
             state.append(bool(0 <= dist <= length))
             if state[-1]:
                 hit.append(int(gid[0]))

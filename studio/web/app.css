@@ -60,10 +60,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); }
 .switch.mini span::after { width: 9px; height: 9px; }
 .switch.mini input:checked + span::after { left: 13px; }
 .simbar.off { opacity: .55; }
-.sim-history { position: fixed; right: 12px; top: 104px; z-index: 40; width: min(600px, calc(100vw - 24px));
-  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12);
-  padding: 8px 10px; }
-.sim-history .sh-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; }
+.sim-history { margin: 0; padding: 6px 12px 4px; border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0; }
+.sim-history .sh-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; font-size: 13px; }
 .sim-history .sh-actions { margin-left: auto; display: flex; gap: 4px; }
 .sim-history svg { width: 100%; height: auto; display: block; font-family: var(--mono); font-size: 10px; }
 .sim-history .sh-title { fill: var(--text); font-weight: 600; }

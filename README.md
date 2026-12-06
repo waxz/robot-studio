@@ -220,7 +220,10 @@ is the frame, not the cycle, that takes 10-14 ms. The physics options trade spee
 costs about 20 % less per step than `implicitfast` with the same results on a conveyor line (no joint damping;
 long_line uses it), `solver: CG` about 13 % less but softer contacts (more tilt), and a larger timestep makes the
 scan longer too (the scan is whole steps) and lets parcels sink through each other above 4 ms with implicitfast.
-📈 plot next to it shows the last 2 minutes as a chart (speed, cycle budget, time per step and lag; CSV export).
+📈 plot next to it opens the last 2 minutes under the bar (speed, cycle budget, compute per step, lag; CSV export).
+The lag is how far the simulated time is behind the wall clock: it grows while the budget is over 100 % and shrinks
+when it is back under; at 500 ms the clock is given up (a slip). A GPU does not help here: MuJoCo Warp on the RTX
+3070 takes 4.1 ms for one step of the full fieldbus_line (the CPU 0.74 ms); it pays off only for many worlds at once.
 The browser is off the simulation's cycle: the next frame's steps go to the worker before the last frame is drawn,
 so the worker keeps scanning while the app updates the 3D view and the panel (before, it waited up to 7 ms a frame).
 
@@ -304,8 +307,8 @@ layout from the project file and both check its CRC-32 fingerprint when it conne
 
 `examples/fieldbus_line` runs these three (`~/.venv-studio/bin/studio serve examples --project fieldbus_line`, then
 Play; a PLC of your own can connect to port 5001 beside the mock). Beside the line it has a 120 m loop the PLC keeps
-at 200 parcels (4 ms Euler steps, as long_line): at 1x with the gateway and the PLC the cycle uses about 60 % of its
-budget on w1. A sensor is read only while a parcel is near it and a motor's parts move only when it moves, so idle
+at 200 parcels (4 ms Euler steps, as long_line): at 1x with the gateway and the PLC the cycle uses 45-50 % of its
+budget on w1 when the loop is full (peaks near 80 %). A sensor is read only while a parcel is near it and a motor's parts move only when it moves, so idle
 equipment costs almost nothing; the rest is MuJoCo's contacts.
 `python -m studio.fieldbus.plc_mock examples/fieldbus_line --print-layout` prints every signal's offset and PLC type
 for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
@@ -410,7 +413,7 @@ above.
 - `examples/fieldbus_line`: conveyor_line run by a PLC over TCP: the fieldbus inner controller, the gateway (a TCP
   server on port 5001) and `plc.py`, the line's logic as a PLC program on raw I/O images (edge counters, timers, a
   photo eye at the lift's deck end), run by plc_mock, and a 120 m loop of 200 parcels. Measured at 1x: every answer
-  applied at the next 4 ms scan, 60 % of the cycle budget used.
+  applied at the next 4 ms scan, 45-50 % of the cycle budget used.
 - `examples/robots`: the shared robot library they use.
 
 ## Documentation
