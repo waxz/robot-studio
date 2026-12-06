@@ -602,7 +602,7 @@ def test_external_controllers_stop_all_and_close(tmp_path):
         ext.action("a.py", "start")
         assert ext.state()["procs"]["a.py"]["state"] == "running"
         ext.close("the project did not build")
-        assert ext.state() == {"note": "the project did not build", "procs": {}, "pending": {}}
+        assert ext.state() == {"note": "the project did not build", "procs": {}, "pending": {}, "inner_pending": {}}
     finally:
         ext.close()
 
@@ -825,3 +825,43 @@ def test_chute_rates_keep_counting_past_the_kept_times():
     r = subprocess.run([str(MUJOCO_PY), "-c", code], capture_output=True, text=True, timeout=120,
                        cwd=Path(__file__).resolve().parents[1])
     assert r.returncode == 0, r.stderr
+
+
+def test_a_projects_own_python_waits_for_approval_too(tmp_path):
+    """An inner controller file of the project, and a PLC mock running a program file, are asked about like any
+    command; the studio's own (studio:fieldbus.py, the gateway, a PLC mock without a program) are not. Listing the
+    IK solvers reads their files without running them."""
+    from studio import ik_plugins
+    from studio.external import ExternalControllers
+
+    proj_file = tmp_path / "project.yaml"
+    proj_file.write_text("schema_version: 1\nname: x\n")
+    (tmp_path / "logic.py").write_text("def step(io):\n    pass\n")
+    project = Project.model_validate({"name": "x", "controllers": [
+        {"use": "logic.py"}, {"use": "studio:fieldbus.py"},
+        {"use": "studio:plc_mock", "type": "external", "args": "--config f.yaml --channel plc --program plc.py", "enabled": False}]})
+    ext = ExternalControllers(trust_file=tmp_path / "trusted.json")
+    try:
+        assert ext.untrusted_inner(project, proj_file) == ["logic.py"]
+        assert ext.state()["inner_pending"]["logic.py"]["file"] == str(tmp_path / "logic.py")
+        ext.action("logic.py", "approve")
+        assert ext.untrusted_inner(project, proj_file) == [] and ext.state()["inner_pending"] == {}
+        moved = tmp_path / "copy" / "project.yaml"  # the same files elsewhere (a download): asked again
+        assert ext.untrusted_inner(project, moved) == ["logic.py"]
+        plc = project.controllers[2]
+        assert not ext._is_trusted(proj_file, plc)
+        assert ext._is_trusted(proj_file, plc.model_copy(update={"args": "--config f.yaml --channel plc"}))
+        ext.trust(proj_file, plc.use, plc.args)  # saved in the Fieldbus tab: allowed
+        assert ext._is_trusted(proj_file, plc)
+    finally:
+        ext.close()
+
+    solvers = tmp_path / "ik_solvers"
+    solvers.mkdir()
+    marker = tmp_path / "ran"
+    (solvers / "mine.py").write_text(f'NAME = "Mine"\nDESCRIPTION = ("two " "parts")\nopen({str(marker)!r}, "w")\n'
+                                     "def solve(problem):\n    return None\n")
+    (solvers / "broken.py").write_text("def solve(:\n")
+    got = {e["name"]: e for e in ik_plugins.discover([solvers])}
+    assert got["Mine"]["description"] == "two parts" and got["Mine"]["error"] is None and not marker.exists()
+    assert got["broken"]["error"].startswith("SyntaxError")

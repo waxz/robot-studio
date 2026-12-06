@@ -73,18 +73,35 @@ def discover(dirs: list[Path]) -> list[dict]:
                      "kind": "example" if d == BUILTIN_DIR else "yours", "name": f.stem, "description": "",
                      "error": None}
             try:
-                mod = load(f)
-                entry["name"] = getattr(mod, "NAME", f.stem)
-                entry["description"] = getattr(mod, "DESCRIPTION", "")
+                meta = _read_meta(f)
+                entry["name"] = meta.get("NAME", f.stem)
+                entry["description"] = meta.get("DESCRIPTION", "")
                 if d == BUILTIN_DIR:
-                    entry["kind"] = getattr(mod, "KIND", "example")
-                    if getattr(mod, "ID", None):
-                        entry["id"] = mod.ID
-                if not callable(getattr(mod, "solve", None)):
+                    entry["kind"] = meta.get("KIND", "example")
+                    if meta.get("ID"):
+                        entry["id"] = meta["ID"]
+                if not meta.get("solve"):
                     entry["error"] = "no solve(problem) function"
-            except Exception as e:  # listed with its error: fix the file, it is reloaded
+            except (SyntaxError, ValueError, OSError) as e:  # listed with its error: fix the file
                 entry["error"] = f"{type(e).__name__}: {e}"
             out.append(entry)
+    return out
+
+
+def _read_meta(path: Path) -> dict:
+    """A solver file's NAME, DESCRIPTION, KIND, ID (plain string constants) and whether it defines solve(), read
+    without running it: listing the solvers runs none of their code (a file of a project from elsewhere)."""
+    import ast
+
+    tree = ast.parse(Path(path).read_text(), filename=str(path))
+    out: dict = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "solve":
+            out["solve"] = True
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id in ("NAME", "DESCRIPTION", "KIND", "ID"):
+                    out[t.id] = node.value.value
     return out
 
 

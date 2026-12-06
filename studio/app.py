@@ -388,6 +388,13 @@ class StudioApp:
                 self.worker = WorkerClient.from_config(self.cfg, self.project.simulator)
             payload = worker_payload(self.project, self._project_dir(), self.cfg.ros.package_paths,
                                      library=self.library_dirs())
+            held = self.external.untrusted_inner(self.project, self.project_path)
+            if held:  # Python files of the project not allowed yet: built without them (the Project tab asks)
+                from studio.project import resolve_controller
+
+                drop = {str(resolve_controller(u, self._project_dir())) for u in held}
+                payload["controller_files"] = [f for f in payload["controller_files"] if f not in drop]
+                payload["controller_params"] = {k: v for k, v in payload["controller_params"].items() if k not in drop}
             reply = self.worker.request({"op": "build", "project": payload})
         except (WorkerError, OSError, ValueError, RuntimeError) as e:  # also: a ROS package or a xacro that fails
             self.scene = None
@@ -453,6 +460,9 @@ class StudioApp:
     def external_action(self, use: str | None, action: str) -> dict:
         if action == "stop_all":  # every running one (kept as stopped)
             self.external.stop_all()
+        elif action == "approve" and use in self.external.inner_pending:  # an inner file allowed: built with it
+            self.external.action(use, action)
+            self.load()
         else:
             self.external.action(use, action)
         return self.external.state()
@@ -505,6 +515,9 @@ class StudioApp:
             if wired:  # the project file is written only when its controllers change (a save writes all of it)
                 self.edit({"action": "project", "changes": {"controllers": ctrls}})
                 self.save()
+            for c in ctrls:  # set up here by the user: allowed (a PLC mock's program runs without asking again)
+                if c["use"] in (editor.GATEWAY, editor.PLC_MOCK) and self.project_path:
+                    self.external.trust(self.project_path, c["use"], c.get("args", ""))
             restarted = []
             for key, proc in list(self.external.procs.items()):  # they read the config only when they start
                 if proc.use in (editor.GATEWAY, editor.PLC_MOCK):

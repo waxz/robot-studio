@@ -1329,6 +1329,7 @@ function ctrlLive(use, info) {   // the worker's state of a controller file (MuJ
   const file = info && info.file;
   return fl.find((c) => (file && c.file === file) || c.file.endsWith("/" + use.replace(/^(\.\/|studio:)/, "")));
 }
+const innerPending = (use) => (((st() || {}).external || {}).inner_pending || {})[use];
 function ctrlStatus(c, info) {   // [label, pill class, detail]
   if (info && info.error && !(info.kind === "builtin")) return ["unavailable", "bad", info.error];
   if (!c.enabled) return ["off", "neutral", "switched off: not run"];
@@ -1339,6 +1340,7 @@ function ctrlStatus(c, info) {   // [label, pill class, detail]
     return sim.playing ? ["holding", "good", "driving the joints to their targets"] : ["ready", "good", "holds the joints while the physics plays"];
   }
   if (doc().simulator !== "mujoco") return ["MuJoCo only", "mid", "a line's logic runs in MuJoCo: switch the simulator above"];
+  if (innerPending(c.use)) return ["needs approval", "mid", "it runs Python code in the simulation: check it, then Allow"];
   const l = ctrlLive(c.use, info);
   if (!l) return ["runs on Play", "neutral", "loaded when the simulation starts"];
   if (l.error) return ["error", "bad", "stopped by an error (below); fix the file, then Reload"];
@@ -1833,6 +1835,9 @@ function controllerDetails(c, k, ctrls, info, setAll) {
       h("label", {}, "robots"), h("span", { class: "hint" }, robots.length ? robots.map((r) => `${r.id} (${r.njoint} joints)`).join(", ") : "none in the scene")),
       h("div", { class: "hint" }, "Changing these, or switching it on or off, does not restart the simulation."));
   }
+  if (innerPending(c.use)) out.push(h("div", { class: "alert warning" },
+    h("div", {}, `This project wants to run ${innerPending(c.use).file} in the simulation (Python, on this machine). Allow it only if you trust the project; you are asked once for it.`),
+    h("div", { class: "form-actions" }, h("button", { class: "btn small primary", onclick: () => extAct(c.use, "approve") }, "Allow and build"))));
   if (live && live.error) out.push(h("div", { class: "h" }, "Error"), h("pre", { class: "log err" }, live.error));
   if (info.error && !builtin) out.push(h("div", { class: "alert warning" }, info.error));
   if (!builtin) out.push(h("div", { id: "ctrl-log" }, controllerLog(c.use, live)));

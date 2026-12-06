@@ -18,7 +18,10 @@ other lines at info (a traceback, "Error" lines: error), at seconds since the pr
 
 They run commands on this machine, so a project's entries start only once the user has allowed them: each entry
 (the project file, its `use` and `args`) is asked about once in the Project tab and remembered in
-~/.config/robot_studio/trusted_controllers.json. The studio's own robot program needs no approval. A process runs in
+~/.config/robot_studio/trusted_controllers.json. The studio's own programs need no approval (the robot program, the
+fieldbus gateway, the PLC mock without a --program); a PLC mock running a program file does, and so does an inner
+controller file of the project (Python run in the simulation: the build leaves it out until it is allowed). The
+Fieldbus tab's own entries are allowed by saving them there. A process runs in
 a process group of its own, which Stop ends as a whole (what it started too), and it dies with the studio
 (studio/_launch.py sets the parent-death signal, then runs the command).
 """
@@ -235,6 +238,8 @@ class ExternalControllers:
         self.ask = ask
         self.trust_file = trust_file or _trust_file()
         self.pending: dict[str, dict] = {}  # entries waiting for the user's approval: key -> {use, args, cmd}
+        self.inner_pending: dict[str, dict] = {}  # inner controller files waiting for it: use -> {use, file}
+        self._inner_where = Path.cwd() / "(unsaved)"  # the project file they were asked about for
         self._last = None  # the last sync's arguments: approving an entry syncs again
         import atexit
 
@@ -268,9 +273,31 @@ class ExternalControllers:
             return set()
 
     def _is_trusted(self, project_path: Path, c) -> bool:
-        if not self.ask or c.use in BUILTIN_PROGRAMS:
+        if not self.ask:
             return True
+        if c.use in BUILTIN_PROGRAMS and not (c.use == "studio:plc_mock" and "--program" in (c.args or "")):
+            return True  # the studio's own code (a PLC mock's --program file is not)
         return self._entry_id(project_path, c.use, c.args) in self._trusted_ids()
+
+    def trust(self, project_path: Path, use: str, args: str = "") -> None:
+        """Allow an entry the user made in the studio itself (the Fieldbus tab's): it starts without asking."""
+        if self.ask:
+            self._trust(project_path, use, args)
+
+    def untrusted_inner(self, project, project_path: Path | None) -> list[str]:
+        """The project's enabled inner controller files (not the studio's own) not allowed yet; kept as pending."""
+        self.inner_pending = {}
+        if not self.ask:
+            return []
+        where = self._inner_where = Path(project_path) if project_path else Path.cwd() / "(unsaved)"
+        ids = self._trusted_ids()
+        for use in project.controller_files():
+            if use.startswith("studio:") or self._entry_id(where, "inner:" + use, "") in ids:
+                continue
+            from studio.project import resolve_controller
+
+            self.inner_pending[use] = {"use": use, "file": str(resolve_controller(use, where.parent))}
+        return list(self.inner_pending)
 
     def _trust(self, project_path: Path, use: str, args: str) -> None:
         ids = self._trusted_ids() | {self._entry_id(project_path, use, args)}
@@ -328,6 +355,10 @@ class ExternalControllers:
 
     def action(self, use: str, what: str) -> None:
         key = self.key(use)
+        if what == "approve" and use in self.inner_pending:  # an inner file: remembered; the caller builds again
+            self._trust(self._inner_where, "inner:" + use, "")
+            del self.inner_pending[use]
+            return
         if what == "approve":  # the user allows this entry: remembered, then started
             entry, last = self.pending.get(key), self._last
             if entry is None or last is None:
@@ -354,7 +385,7 @@ class ExternalControllers:
 
     def state(self) -> dict:
         return {"note": self.note, "procs": {k: p.info() for k, p in self.procs.items()},
-                "pending": dict(self.pending)}
+                "pending": dict(self.pending), "inner_pending": dict(self.inner_pending)}
 
     @staticmethod
     def _stop_each(procs) -> None:

@@ -266,8 +266,11 @@ A project's controllers are of two types (Project tab, `controllers:` with `type
 
   A project's external controllers run commands on your machine, so each one starts only after you allow it once in
   the Project tab ("Allow and start", which shows the exact command); the studio remembers it for that project
-  (`~/.config/robot_studio/trusted_controllers.json`). The studio's own robot program needs no approval. Stop ends
-  the process and everything it started.
+  (`~/.config/robot_studio/trusted_controllers.json`). The studio's own programs need no approval (the robot program,
+  the fieldbus gateway, a PLC mock without a program). A PLC mock running a program file is asked about too (saving
+  it in the Fieldbus tab allows it), and so is an inner controller file of the project: Python run in the
+  simulation, left out of the build until you "Allow and build" it. Listing the IK solvers reads their files without
+  running them. Stop ends the process and everything it started.
 
 The panel's API takes requests only from the studio's own page: a token per session, and checks of the Host and
 Origin headers, so another website open in your browser cannot drive the studio, nor frame it. Only a request from
