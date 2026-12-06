@@ -25,16 +25,22 @@ GATEWAY, PLC_MOCK, INNER = "studio:fieldbus_gateway", "studio:plc_mock", "studio
 
 
 def catalog(project) -> dict:
-    """The line's devices and every signal they have: {"devices": [{id, kind, inputs, outputs}]} with fields as
-    [type, name, count]; inputs are what a client reads (feedback), outputs what it writes (commands)."""
-    from studio.fieldbus.devices import channel_of_project
+    """The line's devices and every signal they have: {"devices": [{id, kind, equipment, doc, inputs, outputs}]} with
+    fields as [type, name, count, what it is]; inputs are what a client reads (feedback), outputs what it writes
+    (commands). kind: the fieldbus kind (devices.KINDS: PhotoEye, Conveyor ...), equipment: the project's kind."""
+    from studio.fieldbus.devices import CLOCK_FIELDS, KINDS, channel_of_project
 
     line = channel_of_project(project)
     outs = {d: specs for d, _k, specs in line.outputs.devices}
+    equipment = {e.id: getattr(e, "kind", "") for e in project.elements}
     devs = []
     for d, kind, specs in line.inputs.devices:
-        devs.append({"id": d, "kind": kind, "inputs": [[s.type, s.name, s.count] for s in specs],
-                     "outputs": [[s.type, s.name, s.count] for s in outs.get(d, [])]})
+        k = KINDS.get(kind)
+        docs = k.fields if k else CLOCK_FIELDS if d == "clock" else {}
+        row = lambda s: [s.type, s.name, s.count, docs.get(s.name, "")]  # noqa: E731
+        devs.append({"id": d, "kind": kind, "equipment": equipment.get(d, ""),
+                     "doc": k.doc if k else "the simulation's clock: its time in, the round trip out" if d == "clock" else "",
+                     "inputs": [row(s) for s in specs], "outputs": [row(s) for s in outs.get(d, [])]})
     return {"devices": devs, "types": list(tcp.TYPES)}
 
 

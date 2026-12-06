@@ -19,10 +19,10 @@ LOOP_FILL = 200     # parcels kept on the loop
 
 
 def rising(plc, eye: str) -> int:
-    """New rising edges of a sensor since the last cycle (its edge counter)."""
-    e = plc.inputs[eye]["edges"]
-    last = plc.memory.setdefault("edges", {}).get(eye, e)
-    plc.memory["edges"][eye] = e
+    """Parcels a sensor saw since the last cycle (its count: each blocking counts one)."""
+    e = plc.inputs[eye]["count"]
+    last = plc.memory.setdefault("counts", {}).get(eye, e)
+    plc.memory["counts"][eye] = e
     return max(0, e - last)
 
 

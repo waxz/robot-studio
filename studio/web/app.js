@@ -1650,7 +1650,7 @@ function renderFieldbusSignals() {
     if (only && !nin && !nout) continue;
     const open = FBUS.open.has(dev.id) || dev.id === picked;
     const head = h("div", { class: "fb-dev-row", onclick: () => { if (dev.id === picked) return; open ? FBUS.open.delete(dev.id) : FBUS.open.add(dev.id); renderFieldbusSignals(); } },
-      h("span", { class: "tw" }, open ? "▾" : "▸"), h("span", { class: "id" }, dev.id), h("span", { class: "hint" }, dev.kind),
+      h("span", { class: "tw" }, open ? "▾" : "▸"), h("span", { class: "id" }, dev.id), h("span", { class: "hint", title: dev.doc || "" }, dev.kind + (dev.equipment ? ` · ${dev.equipment.replace(/_/g, " ")}` : "")),
       docEl(dev.id) && dev.id !== picked ? h("button", { class: "btn small fb-locate", title: "select it in the 3D view (the list then shows it alone)", onclick: (e) => { e.stopPropagation(); select(selRobot(dev.id)); } }, "◎") : null,
       h("span", { class: "cnt" }, h("span", { class: "pill " + (nin ? "good" : "neutral"), title: "inputs chosen (it reads)" }, `in ${nin}/${dev.inputs.length}`),
         dev.outputs.length ? h("span", { class: "pill " + (nout ? "good" : "neutral"), title: "outputs chosen (it writes)" }, `out ${nout}/${dev.outputs.length}`) : null));
@@ -1658,6 +1658,7 @@ function renderFieldbusSignals() {
     if (open) {
       const body = [];
       const entry = fbEntry(ch, "inputs", dev.id) || fbEntry(ch, "outputs", dev.id);
+      if (dev.doc) body.push(h("div", { class: "hint fb-doc" }, dev.doc));
       if (entry) body.push(h("div", { class: "fb-alias" }, h("span", { class: "hint", title: "the device's name on this channel (its STRUCT member on the PLC); the simulation's stays " + dev.id }, "name on the channel"),
         h("input", { class: "text", type: "text", value: entry.dev, spellcheck: "false", onchange: (e) => { const v = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_") || dev.id; for (const s of ["inputs", "outputs"]) { const d = fbEntry(ch, s, dev.id); if (d) d.dev = v; } fbChanged(); } })));
       for (const side of ["inputs", "outputs"]) {
@@ -1668,12 +1669,12 @@ function renderFieldbusSignals() {
         for (const s of dev[side]) {
           const f = fbField(ch, side, dev.id, s[1]), other = side === "outputs" ? taken[`${dev.id}/${s[1]}`] : null;
           const label = `${s[1]}${s[2] ? `[${s[2]}]` : ""}`;
-          body.push(h("div", { class: "fb-sig" + (other && !f ? " taken" : ""), title: other ? `channel ${other} writes it: an output has one writer` : `the simulation's ${dev.id}/${label}, ${s[0]}` },
+          body.push(h("div", { class: "fb-sig" + (other && !f ? " taken" : ""), title: other ? `channel ${other} writes it: an output has one writer` : `the simulation's ${dev.id}/${label}, ${s[0]}${s[3] ? ": " + s[3] : ""}` },
             h("input", { type: "checkbox", checked: !!f, disabled: !!other && !f, onchange: (e) => { fbToggle(side, dev, s, e.target.checked); fbChanged(); } }),
             h("span", { class: "nm" }, label, other && !f ? h("span", { class: "hint" }, ` · ${other}`) : null),
             f ? h("select", { title: "its type on the channel (the value is converted: a REAL into a WORD is rounded)", onchange: (e) => { f.type = e.target.value; fbChanged(); } },
               ...FBUS.data.types.map((t) => h("option", { value: t, selected: t === f.type }, t))) : h("span", { class: "hint" }, s[0]),
-            f ? h("input", { class: "text", type: "text", value: f.name, spellcheck: "false", title: "its name on the channel", onchange: (e) => { f.name = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_") || s[1]; fbChanged(); } }) : h("span")));
+            f ? h("input", { class: "text", type: "text", value: f.name, spellcheck: "false", title: "its name on the channel", onchange: (e) => { f.name = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_") || s[1]; fbChanged(); } }) : h("span", { class: "hint fb-what" }, s[3] || "")));
         }
       }
       parts.push(h("div", { class: "fb-dev-body" }, ...body));

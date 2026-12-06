@@ -13,11 +13,11 @@ channels:
     port: 5001
     node: 1
     inputs:
-      eye_2: [BIT blocked, DWORD edges]
-      eye_div: [BIT blocked, DWORD edges]
-      eye_lift: [BIT blocked, DWORD edges]
-      eye_3: [BIT blocked, DWORD edges]
-      eye_loop: [BIT blocked, DWORD edges]
+      eye_2: [BIT blocked, DWORD count]
+      eye_div: [BIT blocked, DWORD count]
+      eye_lift: [BIT blocked, DWORD count]
+      eye_3: [BIT blocked, DWORD count]
+      eye_loop: [BIT blocked, DWORD count]
       lift_1: [REAL level, WORD on_deck]
       scan_1: [DWORD measured, REAL length, REAL width]
       loop_src: [WORD active]

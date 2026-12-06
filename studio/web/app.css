@@ -465,3 +465,5 @@ textarea.notes { width: 100%; font: inherit; font-size: 12px; resize: vertical; 
 .fb-dev-row .fb-locate { padding: 0 6px; line-height: 16px; margin-left: 4px; }
 .fb-genchan { font-weight: 600; font-size: 12px; }
 pre.fb-code { max-height: 420px; overflow: auto; white-space: pre; font-size: 11px; }
+.fb-doc { margin: 2px 0 4px; }
+.fb-sig .fb-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

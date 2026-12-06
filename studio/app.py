@@ -401,6 +401,7 @@ class StudioApp:
         self.scene = reply["scene"]
         self.poses = self.scene["poses"]
         self.flow, self._beam_state = None, {}  # the material flow's live state (MuJoCo), the beams as drawn
+        self._beam_nodes: dict = {}  # sensor id -> its beams' node (hidden when another element is isolated)
         self._read_layouts(payload)
         self.sel, self.free, self.last_limit, self.report = None, {}, None, None
         self.isolate = False
@@ -799,6 +800,7 @@ class StudioApp:
 
     def _draw_layouts(self) -> None:
         sc = self.server.scene
+        self._layout_nodes = {}
         for el in self.project.elements:
             d = self._layouts.get(el.id) if el.type == "layout" else None
             if d is None or isinstance(d, Exception):
@@ -816,6 +818,8 @@ class StudioApp:
             h = sc.add_line_segments(f"/layout/{el.id}", points=pts, colors=colors, thickness=1.5 if el.file else 2.5,
                                      thickness_units="screen",
                                      position=tuple(T[:3, 3] + [0, 0, 0.004]), wxyz=tuple(rpy_quat(el.pose.rpy_deg)))
+            h.visible = self._element_shown(el.id)
+            self._layout_nodes[el.id] = h
             try:
                 h.on_click(lambda _e, _id=el.id: self.select(("robot", _id)))
             except Exception:  # not clickable in this viser version: select it in the panel
@@ -2329,8 +2333,10 @@ class StudioApp:
             self._beam_state[sid] = state
             pts = np.asarray(beams, np.float32)
             colors = np.array([[(230, 40, 40) if b else (40, 200, 90)] * 2 for b in state], np.uint8)
-            self.server.scene.add_line_segments(f"/flow/{sid}", points=pts, colors=colors, thickness=3.0,
-                                                thickness_units="screen", position=(0.0, 0.0, 0.0))
+            node = self.server.scene.add_line_segments(f"/flow/{sid}", points=pts, colors=colors, thickness=3.0,
+                                                       thickness_units="screen", position=(0.0, 0.0, 0.0))
+            node.visible = self._element_shown(sid)
+            self._beam_nodes[sid] = node
 
     def _flow_update(self, flow: dict | None, emit: bool = True) -> None:
         if flow is None:
@@ -2375,7 +2381,7 @@ class StudioApp:
                         position=(p["pos"][0] + (x0 + x1) / 2, p["pos"][1] + (y0 + y1) / 2, p["pos"][2]),
                         wxyz=tuple(p["quat"]))
         self._draw_layouts()
-        self._beam_state = {}
+        self._beam_state, self._beam_nodes = {}, {}
         self._draw_beams()
         self._draw_tool()
         self._draw_sketch_selection()
@@ -2420,6 +2426,7 @@ class StudioApp:
             batched_wxyzs=quat[self._parcel_bodies].astype(np.float32),
             batched_positions=pos[self._parcel_bodies].astype(np.float32),
             batched_scales=self._parcel_scales(pos), batched_colors=colors, lod="off")
+        self._parcel_node.visible = self.isolated() is None
 
     def _parcel_scales(self, pos) -> np.ndarray:
         out = self._parcel_sizes.copy()
@@ -2473,12 +2480,23 @@ class StudioApp:
         iso = self.isolated()
         return shown and (iso is None or body in iso)
 
+    def _element_shown(self, element: str) -> bool:
+        """An element's extra nodes (a sensor's beams): shown unless another element is isolated."""
+        iso = self.isolated()
+        if iso is None or (self.sel and self.sel[0] == "robot" and self.sel[1] == element):
+            return True
+        return any(self.scene["bodies"][b]["element"] == element for b in iso)
+
     def _apply_visibility(self) -> None:
         with self.server.atomic():
             for handles in self.meshes.values():
                 for h in handles:
                     kind, body = self._mesh_body[id(h)]
                     h.visible = self._visible(kind, body)
+            for sid, node in [*self._beam_nodes.items(), *getattr(self, "_layout_nodes", {}).items()]:
+                node.visible = self._element_shown(sid)  # beams, drawings, parcels: nodes of their own, not meshes
+            if getattr(self, "_parcel_node", None) is not None:
+                self._parcel_node.visible = self.isolated() is None
 
     def group(self, body: int) -> set[int]:
         """The rigid part a link belongs to (links welded to it)."""

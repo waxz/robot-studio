@@ -1197,7 +1197,8 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     "= field" or "= device/field" for the simulation's, {from: device} for a device named otherwise). tcp.py is the
     standard library only (PyYAML for YAML), so a client needs no other file of the studio; plc_mock imports only it.
   - Channels (devices.py): a Kind per device family with feedback and command fields (arrays sized per instance:
-    beams, rows). The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
+    beams, rows) and a line on what each field is (the Fieldbus tab shows it). A PhotoEye (ir_sensor) has blocked and
+    count (parcels that passed); a LaserBanner each beam too, and width, length, measured when it hangs on top. The line's channel: kind by kind in KINDS' order, natural id order within, then the clock (t_ns,
     scan in; ack_ns, scan out), computed both from the project (the PLC) and from the unit states (the simulator).
     Commands act when they change (a PLC writes its whole image every cycle), pulses on a rising edge. A Robot kind
     is a robot cell's own channel for a cell program serving TCP to a PLC (tested; not yet in robot_program.py).

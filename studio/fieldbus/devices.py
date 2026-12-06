@@ -34,6 +34,7 @@ class Kind:
     feedback: Callable[[dict], list[Spec]]   # instance info -> fields (sizes of arrays: beams, rows)
     commands: Callable[[dict], list[Spec]]
     doc: str = ""
+    fields: dict = field(default_factory=dict)   # field name -> what it is (the web UI's Fieldbus tab shows it)
 
 
 def _conveyor_fb(_):
@@ -52,40 +53,64 @@ def register(k: Kind) -> Kind:
     return k
 
 
+_CONVEYOR_FIELDS = {"running": "it is told to run", "moving": "its belt or rollers turn", "speed": "m/s: its speed "
+                    "(feedback: actual; command: the set point, negative reverses)", "speed_set": "m/s: its set point",
+                    "run": "run it (at speed)"}
 register(Kind("Conveyor", CONVEYOR_KINDS, _conveyor_fb, _conveyor_cmd,
-              "a belt or roller conveyor: run and its speed (m/s) set point; its actual speed back"))
+              "a belt or roller conveyor: run and its speed (m/s) set point; its actual speed back", _CONVEYOR_FIELDS))
 register(Kind("Diverter", ("diverter",),
               lambda _: _conveyor_fb(_) + [Spec("BIT", "pushed"), Spec("BIT", "home"), Spec("REAL", "stroke")],
               lambda _: _conveyor_cmd(_) + [Spec("BIT", "push")],
-              "a belt with a paddle pusher: push sweeps it across (stroke 0 home .. 1 across)"))
+              "a belt with a paddle pusher: push sweeps it across (stroke 0 home .. 1 across)",
+              {**_CONVEYOR_FIELDS, "pushed": "the paddle is across", "home": "the paddle is home",
+               "stroke": "0 home .. 1 across", "push": "sweep the paddle across (back when off)"}))
 register(Kind("Elevator", ("elevator",),
               lambda _: _conveyor_fb(_) + [Spec("BIT", "at_level"), Spec("REAL", "level"), Spec("WORD", "level_set"),
                                            Spec("WORD", "on_deck")],
               lambda _: _conveyor_cmd(_) + [Spec("WORD", "level")],
-              "a lift with a belt deck: the level to go to (0 the bottom)"))
+              "a lift with a belt deck: the level to go to (0 the bottom)",
+              {**_CONVEYOR_FIELDS, "at_level": "the deck is at its set level", "level": "the deck's level (feedback: "
+               "where it is, fractional; command: where to go, 0 the bottom)", "level_set": "the level it goes to",
+               "on_deck": "parcels on the deck"}))
 register(Kind("WheelSorter", ("wheel_sorter",),
               lambda i: [Spec("BIT", "running"), Spec("REAL", "wheel_speed"), Spec("REAL", "steer", i["rows"]),
                          Spec("REAL", "steer_set", i["rows"])],
               lambda i: [Spec("BIT", "run"), Spec("REAL", "wheel_speed"), Spec("REAL", "steer", i["rows"])],
-              "pop-up steerable wheels: a steer angle (deg, -60..60) per row"))
+              "pop-up steerable wheels: a steer angle (deg, -60..60) per row",
+              {"running": "its wheels are told to run", "run": "run its wheels", "wheel_speed": "m/s at the wheels' rim",
+               "steer": "deg per row, -60..60 (feedback: actual; command: set point)", "steer_set": "deg per row: set point"}))
 register(Kind("Source", ("source",),
               lambda _: [Spec("BIT", "on"), Spec("BIT", "blocked"), Spec("DWORD", "spawned"), Spec("WORD", "active")],
               lambda _: [Spec("BIT", "on")],
-              "parcels in: on releases them"))
+              "parcels in: on releases them",
+              {"on": "it releases parcels", "blocked": "the next parcel waits: no room", "spawned": "parcels released",
+               "active": "its parcels on the line now"}))
 register(Kind("Pallet", ("pallet",),
               lambda _: [Spec("BIT", "on"), Spec("BIT", "empty"), Spec("WORD", "on_pallet"), Spec("DWORD", "picked")],
               lambda _: [Spec("BIT", "on"), Spec("BIT", "refill")],
-              "a loaded pallet: refill (a rising edge) replaces an empty one"))
+              "a loaded pallet: refill (a rising edge) replaces an empty one",
+              {"on": "it has boxes to take", "empty": "no box left", "on_pallet": "boxes left", "picked": "boxes taken",
+               "refill": "a rising edge: a new loaded pallet"}))
 register(Kind("Chute", ("chute",),
               lambda _: [Spec("BIT", "full"), Spec("BIT", "stack_full"), Spec("DWORD", "count"), Spec("WORD", "inside"),
                          Spec("WORD", "stacked")],
               lambda _: [Spec("BIT", "empty")],
-              "parcels out: empty (a rising edge) takes them (and a stacking chute's pallet) away"))
-register(Kind("Sensor", ("ir_sensor", "laser_banner"),
-              lambda i: [Spec("BIT", "blocked"), Spec("BIT", "beam", i["beams"]), Spec("DWORD", "edges")]
+              "parcels out: empty (a rising edge) takes them (and a stacking chute's pallet) away",
+              {"full": "it holds as many as it takes", "stack_full": "its pallet stack is full", "count": "parcels in, "
+               "all told", "inside": "parcels in it now", "stacked": "parcels on its pallet",
+               "empty": "a rising edge: take them away"}))
+_SENSOR_FIELDS = {"blocked": "a parcel is in the beam (a banner: in any beam)",
+                  "count": "parcels that passed (each blocking counts one; Reset count in the studio)"}
+register(Kind("PhotoEye", ("ir_sensor",),
+              lambda _: [Spec("BIT", "blocked"), Spec("DWORD", "count")], lambda _: [],
+              "an IR photo eye: one beam across the conveyor", _SENSOR_FIELDS))
+register(Kind("LaserBanner", ("laser_banner",),
+              lambda i: [Spec("BIT", "blocked"), Spec("BIT", "beam", i["beams"]), Spec("DWORD", "count")]
               + ([Spec("REAL", "width"), Spec("REAL", "length"), Spec("DWORD", "measured")] if i.get("top") else []),
               lambda _: [],
-              "a photo eye or a light curtain: blocked, each beam, rising edges counted; a top curtain measures"))
+              "a light curtain (16, 24 or 32 beams): each beam; hung over the conveyor it measures each parcel",
+              {**_SENSOR_FIELDS, "beam": "each beam: blocked", "width": "m: the last parcel's width",
+               "length": "m: the last parcel's length", "measured": "parcels measured"}))
 register(Kind("Robot", ("robot",),
               lambda i: [Spec("BIT", n) for n in ("ready", "busy", "holding", "in_position", "at_home", "fault",
                                                   "connected")]
@@ -96,6 +121,9 @@ register(Kind("Robot", ("robot",),
                  Spec("REAL", "target", 4)],
               "a robot cell: program (1 pick, 2 place, 3 home) and target x, y, z, yaw (m, deg) start task; "
               "task_done is the last finished task; tcp x, y, z, yaw"))
+CLOCK_FIELDS = {"t_ns": "simulated time, ns (it goes back when the simulation restarts)",
+                "scan": "the scan count (inputs); copied back (outputs) for the round trip",
+                "ack_ns": "the inputs' t_ns copied back: the simulator logs the round trip"}
 CLOCK_IN = [Spec("LWORD", "t_ns"), Spec("DWORD", "scan")]
 CLOCK_OUT = [Spec("LWORD", "ack_ns"), Spec("DWORD", "scan")]
 
@@ -144,7 +172,7 @@ def channel_of_project(project, endian: str = "LE") -> Channel:
         info = {}
         if e.kind == "wheel_sorter":
             info["rows"] = max(1, int(p["rows"]))
-        if e.kind in ("ir_sensor", "laser_banner"):
+        if e.kind == "laser_banner":
             info["beams"] = len(sensor_beams(e.kind, p))
             info["top"] = e.kind == "laser_banner" and p.get("mount") == "top"
         devices.append((e.id, k, info))
@@ -161,7 +189,7 @@ def channel_of_states(states: dict[str, dict], endian: str = "LE") -> Channel:
         info = {}
         if st["kind"] == "wheel_sorter":
             info["rows"] = len(st.get("steer") or [0])
-        if st["kind"] in ("ir_sensor", "laser_banner"):
+        if st["kind"] == "laser_banner":
             info["beams"] = len(st.get("beams") or [])
             info["top"] = "measured" in st
         devices.append((uid, k, info))
@@ -195,8 +223,10 @@ def feedback(kind: Kind, st: dict) -> dict:
     elif n == "Chute":
         out.update(full=bool(st.get("full")), stack_full=bool(st.get("stack_full")), count=int(st.get("count", 0)),
                    inside=int(st.get("inside", 0)), stacked=int(st.get("stacked", 0)))
-    elif n == "Sensor":
-        out.update(blocked=bool(st.get("blocked")), beam=list(st.get("beams") or []), edges=int(st.get("edges", 0)))
+    elif n in ("PhotoEye", "LaserBanner"):
+        out.update(blocked=bool(st.get("blocked")), count=int(st.get("edges", 0)))
+        if n == "LaserBanner":
+            out["beam"] = list(st.get("beams") or [])
         m = st.get("measured")
         if m:
             out.update(width=float(m.get("width", 0.0)), length=float(m.get("length", 0.0)), measured=int(m.get("count", 0)))

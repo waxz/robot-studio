@@ -296,7 +296,7 @@ runs on with the clock.
 node id, frame type, length, payload, magic again) carrying raw I/O images, so a PLC reads each signal at a fixed
 byte offset with no parser. Each kind of device has its feedback (to the PLC) and its commands (from it):
 conveyors (running, speed; run, speed set point), diverters (push), elevators (level), wheel sorters (a steer angle
-per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, each beam, edges; a top
+per row), sources and pallets (on, refill), chutes (full, count; empty), sensors (blocked, count; a laser banner each beam; a top
 curtain's measurement). An image packs every BOOL of every device first (eight to a byte, the last byte padded),
 then the values grouped by type (BYTE, WORD, INT, DWORD, DINT, REAL, LWORD, LREAL), unaligned, the clock last,
 little-endian by default (plc_simulator's rule: all single bits first); the line's channel lists its devices kind by
@@ -315,11 +315,11 @@ Both ends check the channel's CRC-32 fingerprint when a client connects. The pie
     channels:
       plc:
         port: 5001
-        inputs:  {eye_1: [BIT blocked, DWORD edges], clock: [LWORD t_ns, DWORD scan]}
+        inputs:  {eye_1: [BIT blocked, DWORD count], clock: [LWORD t_ns, DWORD scan]}
         outputs: {belt_in: [BIT run], clock: [LWORD ack_ns, DWORD scan]}
       panel:                                                          # names of its own
         port: 5002
-        inputs:  {EYE: {from: eye_1, fields: ["DWORD parcels = edges"]}}
+        inputs:  {EYE: {from: eye_1, fields: ["DWORD parcels = count"]}}
 
 An output belongs to one channel at most; the gateway keeps the others where the line has them (and answers a
 client's HOLD with its outputs as they are, its first image: connecting changes nothing). Without `--config` the
@@ -356,7 +356,7 @@ at 200 parcels (4 ms Euler steps, as long_line): at 1x with the gateway and the 
 budget on w1 when the loop is full (peaks near 80 %). A sensor is read only while a parcel is near it and a motor's parts move only when it moves, so idle
 equipment costs almost nothing; the rest is MuJoCo's contacts.
 `python -m studio.fieldbus.plc_mock examples/fieldbus_line --config fieldbus.yaml --channel plc --print-layout`
-prints the channel's offset and PLC type of each signal for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["edges"]`, `plc.outputs["belt_in"]["run"]
+prints the channel's offset and PLC type of each signal for the PLC's side. A `my_plc.py` has `step(plc)` with `plc.inputs["eye_1"]["count"]`, `plc.outputs["belt_in"]["run"]
 = False`. The PLC copies the inputs' clock into its outputs: at 1x its answer is applied at the next scan (4.0 ms of
 simulated time, every scan, measured through fastmq, TCP and a Python PLC). The same frames and layouts connect two
 programs without the simulator: a robot cell as a TCP server with its `Robot` channel (start, program, target in;

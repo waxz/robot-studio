@@ -565,7 +565,7 @@ def read_check(payload: bytes, endian: str = "LE") -> tuple[tuple[int, int, int,
 #       port: 5001
 #       node: 1                     # the client's node id in its frames
 #       inputs:                     # simulation -> this client: its devices and fields, in this order
-#         eye_2: [BIT blocked, DWORD edges]                  # the simulation's eye_2/blocked, eye_2/edges
+#         eye_2: [BIT blocked, DWORD count]                  # the simulation's eye_2/blocked, eye_2/count
 #         sorter_1: ["REAL steer[6]"]                        # an array (quoted: [ ] in a YAML list)
 #         clock: [LWORD t_ns, DWORD scan]
 #       outputs:                    # this client -> simulation

@@ -57,9 +57,9 @@ def test_a_project_and_the_simulators_states_give_the_same_channel():
     states = {}
     for d, k, info in ch.devices:  # what Unit.state() reports for each
         st = {"kind": {"Conveyor": "belt", "Diverter": "diverter", "Elevator": "elevator", "WheelSorter": "wheel_sorter",
-                       "Source": "source", "Pallet": "pallet", "Chute": "chute", "Sensor": "ir_sensor"}[k.name]}
-        if k.name == "Sensor":
-            st["kind"] = "laser_banner" if d.startswith("scan") else "ir_sensor"
+                       "Source": "source", "Pallet": "pallet", "Chute": "chute", "PhotoEye": "ir_sensor",
+                       "LaserBanner": "laser_banner"}[k.name]}
+        if k.name == "LaserBanner":
             st["beams"] = [False] * info["beams"]
             if info.get("top"):
                 st["measured"] = None
@@ -67,6 +67,26 @@ def test_a_project_and_the_simulators_states_give_the_same_channel():
             st["steer"] = [0.0] * info["rows"]
         states[d] = st
     assert channel_of_states(dict(reversed(states.items()))).check() == ch.check()
+    # a photo eye: blocked and its count; a laser banner: each beam too (16, 24 or 32), and its measures when on top
+    fields = {d: [f"{s.type} {s.name}" + (f"[{s.count}]" if s.count else "") for s in specs]
+              for d, _k, specs in ch.inputs.devices}
+    assert fields["eye_1"] == ["BIT blocked", "DWORD count"]
+    assert fields["scan_1"] == ["BIT blocked", "BIT beam[24]", "DWORD count", "REAL width", "REAL length", "DWORD measured"]
+    assert fields["clock"] == ["LWORD t_ns", "DWORD scan"]
+    assert feedback(KINDS["PhotoEye"], {"blocked": True, "edges": 3, "beams": [True]}) == {"blocked": True, "count": 3}
+
+
+def test_the_fieldbus_tab_catalog_says_what_each_signal_is():
+    from studio.fieldbus import editor
+    from studio.project import load_project
+
+    cat = editor.catalog(load_project(ROOT / "examples" / "fieldbus_line" / "project.yaml"))
+    by = {d["id"]: d for d in cat["devices"]}
+    assert by["eye_1"]["kind"] == "PhotoEye" and by["eye_1"]["equipment"] == "ir_sensor"
+    assert [s[1] for s in by["eye_1"]["inputs"]] == ["blocked", "count"] and by["eye_1"]["outputs"] == []
+    assert by["banner_1"]["kind"] == "LaserBanner" and by["banner_1"]["inputs"][1][:3] == ["BIT", "beam", 16]
+    assert by["clock"]["equipment"] == "" and all(s[3] for s in by["clock"]["inputs"] + by["clock"]["outputs"])
+    assert all(s[3] for d in cat["devices"] for s in d["inputs"] + d["outputs"]), "every signal has a description"
 
 
 def test_feedback_and_commands_map_to_the_simulation():
@@ -97,7 +117,7 @@ def test_the_stream_parser_resynchronises_on_garbage_and_torn_frames():
 
 
 def test_server_and_clients_exchange_images_and_check_layouts():
-    ch = Channel([("belt_1", KINDS["Conveyor"], {}), ("eye_1", KINDS["Sensor"], {"beams": 1})])
+    ch = Channel([("belt_1", KINDS["Conveyor"], {}), ("eye_1", KINDS["PhotoEye"], {})])
     srv = tcp.TcpServer("127.0.0.1", 0)
     c1 = tcp.TcpClient("127.0.0.1", srv.port)
     c2 = tcp.TcpClient("127.0.0.1", srv.port)
@@ -106,12 +126,12 @@ def test_server_and_clients_exchange_images_and_check_layouts():
         t0 = time.monotonic()
         while len(srv.clients) < 2 and time.monotonic() - t0 < 5:
             time.sleep(0.01)
-        img = ch.inputs.pack({"belt_1": {"running": True, "speed": 0.5}, "eye_1": {"blocked": True, "edges": 7},
+        img = ch.inputs.pack({"belt_1": {"running": True, "speed": 0.5}, "eye_1": {"blocked": True, "count": 7},
                               "clock": {"t_ns": 123, "scan": 1}})
         assert srv.send(img) == 2
         for c in (c1, c2):
             f = c.recv(timeout=5)
-            assert f.type == tcp.IO and ch.inputs.unpack(f.payload)["eye_1"]["edges"] == 7
+            assert f.type == tcp.IO and ch.inputs.unpack(f.payload)["eye_1"]["count"] == 7
         out = ch.outputs.pack({"belt_1": {"run": False, "speed": 0.25}, "clock": {"ack_ns": 123}})
         c1.send(out, tcp.IO, node=5)
         c1.send(tcp.check_payload(ch), tcp.LAYOUT_CHECK, node=5)
@@ -220,7 +240,7 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch, config):
     prog = tmp_path / "plc.py"
     prog.write_text(
         "def step(plc):\n"
-        "    if plc.inputs['eye_1']['edges'] >= 1 and 'stop' not in plc.memory:\n"
+        "    if plc.inputs['eye_1']['count'] >= 1 and 'stop' not in plc.memory:\n"
         "        plc.memory['stop'] = plc.t\n"
         "        plc.outputs['belt_in']['run'] = False\n"
         "        plc.log('eye_1 saw a parcel: belt_in stops')\n")
@@ -229,7 +249,7 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch, config):
   plc:
     port: {port}
     inputs:
-      eye_1: [BIT blocked, DWORD edges]
+      eye_1: [BIT blocked, DWORD count]
       clock: [LWORD t_ns, DWORD scan]
     outputs:
       belt_in: [BIT run]
@@ -238,7 +258,7 @@ def test_a_plc_over_tcp_runs_the_line(tmp_path, monkeypatch, config):
     port: {port2}
     node: 7
     inputs:
-      EYE: {{from: eye_1, fields: ["DWORD parcels = edges"]}}
+      EYE: {{from: eye_1, fields: ["DWORD parcels = count"]}}
       BELT: {{from: belt_in, fields: [BIT running]}}
 """)
     gw_args = ["--config", str(cfg)] if config else ["--port", str(port)]
@@ -638,3 +658,34 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def test_isolation_hides_other_elements_beams_drawings_and_parcels():
+    """Isolating an element hides the other sensors' beams, the layout drawings and the parcels: nodes of their own,
+    not meshes (studio/app.py _apply_visibility)."""
+    import sys
+    from types import SimpleNamespace
+
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.project import load_project
+
+    path = ROOT / "examples" / "fieldbus_line" / "project.yaml"
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    try:
+        app.scene = {"bodies": [{"element": "eye_1"}, {"element": "scan_1"}, {"element": "hall"}], "elements": {}}
+        node = lambda: SimpleNamespace(visible=True)  # noqa: E731
+        app._beam_nodes = {"eye_1": node(), "scan_1": node()}
+        app._layout_nodes = {"hall": node()}
+        app._parcel_node = node()
+        app.isolate, app.sel = True, ("robot", "eye_1")
+        app._apply_visibility()
+        assert app._beam_nodes["eye_1"].visible and not app._beam_nodes["scan_1"].visible
+        assert not app._layout_nodes["hall"].visible and not app._parcel_node.visible
+        app.isolate = False
+        app._apply_visibility()
+        assert all(n.visible for n in [*app._beam_nodes.values(), app._layout_nodes["hall"], app._parcel_node])
+    finally:
+        app.server.stop()
