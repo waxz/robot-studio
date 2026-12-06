@@ -487,7 +487,7 @@ def _run_st(text: str, image: str, values: dict, endian: str, size: int):
 
     structs, cur = {}, None
     for line in text.splitlines():
-        m = re.match(r"\s+(\w+) : STRUCT$", line)
+        m = re.match(r"\s+(\w+) : STRUCT(?:\s+//.*)?$", line)
         if m:
             cur = structs.setdefault(m.group(1), {})
         elif cur is not None and (m := re.match(r"\s+(\w+) : (?:ARRAY\[0\.\.\d+\] OF )?(\w+);(?:\s+//.*)?$", line)):
@@ -558,7 +558,16 @@ def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
     # IEC 61131-3 keywords in any case are renamed (a source's "on", a robot's "program" and "task"), the signal's name
     # kept in the comment; no member or member access in the file is a keyword
     assert [st.st_name(n) for n in ("on", "On", "program", "task", "step")] == ["onx", "Onx", "programx", "taskx", "stepx"]
-    assert re.search(r"onx : BOOL;\s+// on: byte \d+, bit \d", plc) and "value.source_1.onx :=" in plc
+    assert "value.source_1.onx :=" in plc
+    # devices with the same members share one STRUCT type (named from the config alone), their places in the image's
+    assert re.search(r"eye_In : STRUCT\s+// eye_2, eye_div, eye_lift, eye_3, eye_loop\n\s+blocked : BOOL;\n\s+END_STRUCT;", plc)
+    assert re.search(r"eye_div : eye_In;\s+// blocked: byte 0, bit 1", plc) and "eye_div_In" not in plc
+    assert re.search(r"on_Out : STRUCT\s+// loop_src, source_1", plc) and re.search(r"source_1 : on_Out;\s+// on: byte 0, bit 4", plc)
+    assert "lift_1 : lift_1_In;" in plc and re.search(r"level : REAL;\s+// bytes", plc)  # one of a kind: as before
+    two = tcp.channels({"channels": {"a": {"port": 1, "inputs": {"eye": ["BIT x"], "eye_1": ["BIT b"], "eye_2": ["BIT b"],
+                                                                 "p": ["BIT b", "WORD n"], "q": ["BIT b", "WORD n"]}}}})[0]
+    t2 = st.generate(two)
+    assert "eye : eye_In;" in t2 and "eye_1 : eye_In2;" in t2 and "p : b_n_In;" in t2  # a name taken: numbered
     code = re.sub(r"//.*", "", plc + vec)
     used = set(re.findall(r"^\s+(\w+)\s*:", code, re.M)) | set(re.findall(r"\.(\w+)", code))
     assert not {n for n in used if n.upper() in st._RESERVED} - {"value", "offset"}  # the functions' own names

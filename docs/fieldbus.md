@@ -161,7 +161,7 @@ It is in `NAMESPACE Fieldbus.<channel>` (`--namespace` for another) and needs `S
 
 | | what | use |
 |---|---|---|
-| `TYPE <device>_In`, `<device>_Out` | a STRUCT per device and direction, each member's byte and bit as a comment | members of the images |
+| `TYPE <device>_In`, `<device>_Out` | a STRUCT per device and direction, each member's byte and bit as a comment; devices with the same members share one (`eye_In` for eye_2, eye_div ...; `on_Out` when they have no common name), their bytes and bits then on their lines in the image | members of the images |
 | `TYPE Inputs`, `Outputs` | the images: a member per device | `inputs.CHUTE.parcels`, `outputs.CHUTE.empty` |
 | `DeserializeFromBytes(startOffset, source, value : Inputs)` | the inputs from an IO frame's payload | every input frame |
 | `SerializeToBytes(startOffset, value : Outputs, dest)` | the outputs into an IO frame's payload | every cycle |
