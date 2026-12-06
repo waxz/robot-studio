@@ -792,6 +792,21 @@ function renderSim() {
         (ok ? `Keeping up with ${want}×.` : `Asked for ${want}×: the computer keeps up with ${a.toFixed(2)}× (fewer parcels, a larger timestep, or a lower speed).`)
       : "as fast as it goes";
   }
+  const perf = $("#sim-perf");
+  perf.classList.toggle("hidden", !sim.playing || sim.step_ms == null);
+  if (sim.playing && sim.step_ms != null) {
+    const sps = Number(sim.steps_per_s || 0), b = sim.budget;
+    perf.textContent = `${Number(sim.step_ms).toFixed(sim.step_ms < 1 ? 3 : 2)} ms/step · ` +
+      `${sps >= 10000 ? (sps / 1000).toFixed(1) + "k" : sps} steps/s · cycle ${Number(sim.cycle_ms)} ms` +
+      (b != null ? `: ${Math.round(b)} %` : "");
+    perf.className = "pill " + (b == null ? "neutral" : b < 70 ? "good" : b < 100 ? "mid" : "bad");
+    perf.title = "The simulation's own compute (the worker's time, not its waits), over the last 2 s.\n" +
+      `time per step: ${sim.step_ms} ms of compute per physics step (MuJoCo, the traction, the scans).\n` +
+      "steps per second: physics steps run per wall second (each one physics timestep of simulated time).\n" +
+      `cycle: the scan period (physics.mujoco.scan), the PLC's cycle: sensors, controllers and the IO bridge run once per cycle. ` +
+      `Its compute is ${sim.cycle_used_ms} ms` + (b != null ? `, ${b} % of its wall-time budget (${sim.cycle_ms} ms ÷ the speed): ` +
+      (b < 70 ? "room to spare." : b < 100 ? "close to the limit." : "over budget: it cannot keep this speed.") : ".");
+  }
   const set = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v; };
   $("#sim-gravity").checked = !!sim.gravity;
   set("#sim-g", sim.g);
@@ -1071,8 +1086,12 @@ function renderPhysicsForm() {
     row("timestep s", numInput(ph.timestep, (v) => set({ timestep: v }), { step: 0.0005, min: 0.0001 }));
     row(h("span", { title: "the line's scan period, like a PLC's cycle: sources, sensors, the inner controllers (the IO bridge to an external PLC) and the robots' states run this often, in whole timesteps; while playing each scan waits for its own time on the wall clock. Shorter reacts sooner and costs more" }, "scan s"),
       numInput(ph.scan ?? 0.004, (v) => set({ scan: v }), { step: 0.001, min: 0.0005 }));
-    row("integrator", h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
+    row(h("span", { title: "implicitfast: stable with joint damping and stiff actuators (robots). Euler: about 20 % less per step, the same results on a conveyor line (parcels have no damping); the time per step is in the top bar while playing" }, "integrator"), h("select", { onchange: (ev) => set({ integrator: ev.target.value }) },
       ...["implicitfast", "implicit", "RK4", "Euler"].map((x) => h("option", { value: x, selected: x === ph.integrator }, x))));
+    row(h("span", { title: "the contact solver. Newton: exact, few iterations (the default). CG: cheaper per iteration, softer: parcels sink a little deeper into each other and tilt more. PGS: slowest on a busy line" }, "solver"), h("select", { onchange: (ev) => set({ solver: ev.target.value }) },
+      ...["Newton", "CG", "PGS"].map((x) => h("option", { value: x, selected: x === (ph.solver || "Newton") }, x))));
+    row(h("span", { title: "the solver's iteration cap (MuJoCo's default 100); it stops sooner when converged" }, "iterations"),
+      numInput(ph.iterations ?? 100, (v) => set({ iterations: Math.max(1, Math.round(v)) }), { step: 10, min: 1 }));
     row(h("span", { title: "how conveyors carry parcels (each conveyor can choose its own: its traction). kinematic: a parcel takes the surface's velocity over the conveyor's catch-up time and stays upright: smooth and stable, as plc_simulator. friction: pulled by at most grip μ·m·g, so it slips on a hard start" }, "traction"),
       seg([["kinematic", "kinematic"], ["friction", "friction"]], ph.traction || "kinematic", (v) => set({ traction: v })));
     row(h("span", { title: "the conveying surfaces' contact priority: they decide the contact's friction against parcels (MuJoCo geom priority)" }, "surface priority"),

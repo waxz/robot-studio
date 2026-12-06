@@ -891,6 +891,16 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
   `publisher_alive` holds the verified writer by a pidfd (7 to 0.7 us; the bridge asks it every scan). A chute
   finds the parcels inside it with one array test instead of a loop over the pool: the long line (4 ms steps, so a
   scan every step) runs a frame in 12.6 ms (11.6 with a scan per frame, 15.5 before the chute's change).
+- Speed against accuracy (the filled long line, 182 parcels, 30 s each, mj_step alone; tools: the line's own
+  outcomes: eye_lap edges, parcels into the chute, deepest parcel-parcel penetration, tilt rate, speed error):
+  implicitfast/Newton 0.96 ms a step; Euler 0.77, the same outcomes to the digit (nothing on the line is damped, so
+  the implicit part does no work); CG 0.83, a chute parcel fewer, penetration 28 mm (23) and 3x the tilt; Euler+CG
+  0.68 but a 405 mm penetration; PGS 1.05; a dense Jacobian 8.4; islands off within noise; no warm start 0.95 and
+  more tilt. A 6-10 ms timestep runs 1.5-2.3x faster per simulated second, but with implicitfast parcels sink
+  through each other (410-620 mm) and the chute gets 85 in place of 97; 8 ms Euler holds (16 mm) but the scan
+  follows the timestep, so the PLC's cycle would be 8 ms. Hence long_line uses Euler at 4 ms, `solver` and
+  `iterations` are project options, and the default stays implicitfast (robots: joint damping, stiff actuators).
+  The top bar shows the cost while playing (step ms, steps/s, the scan cycle's share of its wall-time budget).
 - The PLC test bed (tools/bench_plc.py): the long line filled (60 s, 182 parcels), then played in the real app with
   the IO bridge and a PLC process that answers each edge of eye_lap with a note; the round trip is the simulated time
   from the inputs showing the edge to the inputs showing the note. Profiled there (per 4 ms step, one scan each):

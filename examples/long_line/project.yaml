@@ -34,7 +34,7 @@ visual:
 physics:
   mujoco:
     timestep: 0.004
-    integrator: implicitfast
+    integrator: Euler
     traction: kinematic
     surface_priority: 1
     surface_friction: 0.001

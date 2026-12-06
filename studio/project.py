@@ -118,6 +118,10 @@ Element = Annotated[Union[RobotElement, GroundElement, PropElement, GeneratorEle
 class MujocoPhysics(_Strict):
     timestep: float = Field(0.002, gt=0, le=0.05)
     integrator: Literal["Euler", "RK4", "implicit", "implicitfast"] = "implicitfast"
+    # the contact/constraint solver and its iteration cap (MuJoCo's own defaults): Newton converges in a few iterations
+    # and is the most exact; CG costs less per iteration and is softer (deeper contacts); PGS is slowest on busy lines
+    solver: Literal["Newton", "CG", "PGS"] = "Newton"
+    iterations: int = Field(100, ge=1, le=1000)
     traction: Literal["kinematic", "friction"] = "kinematic"  # how conveyors carry parcels (studio/workers/flow.py)
     # the contacts between parcels and conveying surfaces: the surfaces win (priority) with almost no friction, so the
     # traction is the only drive; raise the friction to let MuJoCo's own contact friction add to it

@@ -3185,7 +3185,9 @@ class StudioApp:
         dt = float(self.scene.get("physics", {}).get("timestep", 0.002))
         last_emit = 0.0
         window: list[tuple[float, float]] = []  # (wall, simulated) over the last 2 s: the speed it really runs at
-        self.sim.update(actual=0.0, lag_ms=0.0, slips=0)
+        self.sim.update(actual=0.0, lag_ms=0.0, slips=0, step_ms=None, steps_per_s=None, cycle_ms=None,
+                        cycle_used_ms=None, budget=None)
+        perf: list[tuple[float, float, int, int]] = []  # (wall, worker ms, steps, scans) per frame over the last 2 s
         base_wall, base_sim, base_speed = time.monotonic(), float(self.sim["time"]), self.sim["realtime"]
         deadline = base_wall
         r = None
@@ -3217,6 +3219,13 @@ class StudioApp:
                     self.emit("toast", kind="error", text=str(e))
                     break
             t1 = time.monotonic()
+            if n > 0 and r is not None and "timing" in r:
+                tm = r["timing"]
+                perf.append((t1, tm["flow_ms"] + tm["physics_ms"] + tm["after_ms"] + tm["state_ms"],
+                             int(tm["steps"]), int(tm.get("scans", 0))))
+                while len(perf) > 2 and t1 - perf[0][0] > 2.0:
+                    perf.pop(0)
+                self._perf(perf, speed, dt)
             window.append((t1, float(self.sim["time"])))
             while len(window) > 2 and t1 - window[0][0] > 2.0:
                 window.pop(0)
@@ -3237,6 +3246,22 @@ class StudioApp:
                     time.sleep(-late)
         self.sim.update(actual=0.0, lag_ms=0.0)
         self.emit("sim", sim=self.sim, values=[{"element": e, "name": n, "value": v} for (e, n), v in self.q.items()])
+
+    def _perf(self, perf: list, speed: float, dt: float) -> None:
+        """The simulation bar's cost figures over the last 2 s (the worker's own time, not its waits): ms of compute
+        per physics step, physics steps per wall second, and the scan cycle (physics.mujoco.scan, the PLC's cycle):
+        its compute and the share of its wall-time budget (scan / speed) it uses; at 100 % it cannot keep up."""
+        busy = sum(p[1] for p in perf)
+        steps = sum(p[2] for p in perf)
+        scans = sum(p[3] for p in perf)
+        span = perf[-1][0] - perf[0][0]
+        cycle = float((self.scene or {}).get("physics", {}).get("scan", dt))
+        used = busy / scans if scans else None
+        self.sim.update(step_ms=round(busy / steps, 3) if steps else None,
+                        steps_per_s=round(sum(p[2] for p in perf[1:]) / span) if span > 0 else None,
+                        cycle_ms=round(1e3 * cycle, 2),
+                        cycle_used_ms=round(used, 3) if used is not None else None,
+                        budget=round(100.0 * used / (1e3 * cycle / speed), 1) if used is not None and speed > 0 else None)
 
     def play(self) -> None:
         with self._play_lock:  # check and start as one step: two quick Plays start one loop

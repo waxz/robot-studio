@@ -194,7 +194,7 @@ errors), filtered by level, followed live, and cleared. The examples carry contr
 `merge_demo/parcel_counter.py` (throughput per gate) and `conveyor_line/stop_when_full.py` (the line stops while its
 end chute is full). Changing the hold's gains or
 switching it off does not restart the simulation. A line's logic is a Python file whose `step(io)` runs once per
-frame, like a PLC scan,
+scan (`physics.mujoco.scan`, 4 ms), like a PLC's cycle,
 reading sensors and commanding motors (`studio/workers/controls.py` lists what `io` offers and has ready-made blocks:
 push on a sensor, steer on a sensor, an elevator cycle, a zipper merge gate, an interlock), each with its own
 `io.memory` (`io.ids()` lists the line's equipment, so a controller can work on any line). "New from template"
@@ -212,6 +212,14 @@ command coming back (8 ms, two 4 ms scans, at 1x and 2x on w1; MuJoCo's own cont
 The traction and the bridge's per-scan formatting run in C (`studio/workers/flowkern.c`, compiled with the system's C
 compiler on first use into `~/.cache/robot_studio/kernels` and loaded with ctypes); without a compiler, or with
 `STUDIO_NO_CKERNEL=1`, the same numpy code runs (slower, the same results).
+While playing, the top bar shows the simulation's own cost over the last 2 s: the compute per physics step, the
+physics steps per second, and the scan cycle (the PLC's cycle) with the share of its wall-time budget it uses (the
+cycle divided by the speed; at 100 % it cannot keep up). On the filled long line one 4 ms cycle costs about 1.2 ms
+(MuJoCo 0.75, the scan 0.3, the traction 0.1), about 30 % at 1x. A 1/30 s display frame holds 8 or 9 cycles, so it
+is the frame, not the cycle, that takes 10-14 ms. The physics options trade speed for accuracy: `integrator: Euler`
+costs about 20 % less per step than `implicitfast` with the same results on a conveyor line (no joint damping;
+long_line uses it), `solver: CG` about 13 % less but softer contacts (more tilt), and a larger timestep makes the
+scan longer too (the scan is whole steps) and lets parcels sink through each other above 4 ms with implicitfast.
 
 Parcels can also come on a pallet and leave on one. A **pallet** (Designer: Place, Pallet) is a loaded pallet: boxes
 of one size in layers (every other layer turned when as many fit), held there until a robot's gripper takes one; an

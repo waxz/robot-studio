@@ -191,6 +191,11 @@ class MujocoWorker(SimWorker, ContactLimits):
             world.option.integrator = {"Euler": mujoco.mjtIntegrator.mjINT_EULER, "RK4": mujoco.mjtIntegrator.mjINT_RK4,
                                        "implicit": mujoco.mjtIntegrator.mjINT_IMPLICIT,
                                        "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST}[opts["integrator"]]
+        if "solver" in opts:
+            world.option.solver = {"Newton": mujoco.mjtSolver.mjSOL_NEWTON, "CG": mujoco.mjtSolver.mjSOL_CG,
+                                   "PGS": mujoco.mjtSolver.mjSOL_PGS}[opts["solver"]]
+        if "iterations" in opts:
+            world.option.iterations = int(opts["iterations"])
 
         if getattr(self, "flow", None) is not None:  # the last scene's robot topics: let go (their programs re-attach)
             self.flow.close()
@@ -383,7 +388,8 @@ class MujocoWorker(SimWorker, ContactLimits):
                 "capabilities": {"collision": True, "physics": True, "flow": self.flow is not None,
                                  "note": "MuJoCo: contacts (mj_collision) and physics (mj_step)"},
                 "flow": self.flow.scene_info() if self.flow else None,
-                "physics": {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist()}}
+                "physics": {"timestep": float(m.opt.timestep), "gravity": m.opt.gravity.tolist(),
+                            "scan": float(m.opt.timestep) * int(getattr(self, "scan_steps", 1))}}
 
     def _looks(self, eid: str, bodies: list[dict]) -> dict:
         """How the element's visual geoms get their look: texture, colour (rgba or material), or MuJoCo's default."""
