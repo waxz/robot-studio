@@ -478,6 +478,8 @@ class StudioApp:
             self.emit("external", external=self.external.state())
 
     def reload(self) -> None:
+        """Re-read the project file and rebuild. The external controllers restart (stopped before the rebuild, started
+        after it): they read their own files (a fieldbus config, a PLC program) only when they start."""
         if self.project_path:
             try:
                 self.project = load_project(self.project_path)
@@ -485,6 +487,9 @@ class StudioApp:
                 self.error = {"message": f"cannot read {self.project_path}: {e}", "detail": ""}
                 self.emit("state")
                 return
+        self.dirty = False
+        self.external.close()
+        self.emit("external", external=self.external.state())
         self.load()
 
     # ---- editing -------------------------------------------------------------------------------------------------

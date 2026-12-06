@@ -689,6 +689,14 @@ def test_opening_another_project_stops_the_external_controllers(tmp_path):
         pid = started()
         app.open(str(plain))
         assert app.error is None and app.external.state()["procs"] == {} and not alive(pid)
+        app.open(str(a))
+        pid = started()
+        app.external.action("loop.py", "stop")  # stopped by hand: a sync leaves it so, a reload starts it again
+        app.reload()  # re-reads the files: a new process (it reads its own files, e.g. a fieldbus config, at start)
+        pid2 = started()
+        assert pid2 != pid and not alive(pid)
+        app.reload()
+        assert started() != pid2 and not alive(pid2)
     finally:
         app.close()
 

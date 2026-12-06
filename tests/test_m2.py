@@ -294,3 +294,20 @@ elements:
     q = load_project(path)
     assert q.description == "Edited.\nIn the panel." and {e.id: e.note for e in q.elements}["belt"] == "the main belt\n2 m"
     assert {e.id: e.note for e in q.elements}["ground"] == "the floor"
+
+
+@needs_isaac_physx
+def test_isaac_builds_a_line_without_robots():
+    """A conveyor line (no robot, no dynamic prop: nothing moves in PhysX) builds and steps; it used to fail building
+    the contact view of nothing. The material flow is MuJoCo's: a warning says the line does not run here."""
+    env = {"STUDIO_ISAAC_PHYSX": "1", "OMNI_KIT_ACCEPT_EULA": "YES"}
+    p = Project.model_validate({"name": "line", "elements": [
+        {"id": "ground", "type": "ground"},
+        {"id": "belt_1", "type": "generator", "kind": "belt", "params": {"length": 2.0}},
+        {"id": "eye_1", "type": "generator", "kind": "ir_sensor", "pose": {"pos": [1.0, 0, 0]}}]})
+    with WorkerClient("isaac", ISAAC_PY, start_timeout=900, env=env) as w:
+        scene = w.request({"op": "build", "project": worker_payload(p, ASSETS)}, timeout=900)["scene"]
+        msgs = [x["message"] for x in scene["warnings"]]
+        assert any("no material flow" in m and "belt_1" in m for m in msgs), msgs
+        r = w.request({"op": "step", "n": 20})
+        assert not r["unstable"] and np.isfinite(r["poses"]["pos"]).all()

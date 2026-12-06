@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import numpy as np
 
+# the generator kinds the material flow drives (studio/workers/flow.py; MuJoCo only)
+CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
+FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner"}
+
 GENERATOR_DEFAULTS = {
     "stairs": {"steps": 6, "rise": 0.15, "run": 0.30, "width": 1.5},
     "ramp": {"length": 2.0, "width": 1.5, "angle_deg": 15.0, "thickness": 0.05},

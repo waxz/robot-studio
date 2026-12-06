@@ -35,7 +35,7 @@ channels:
     port: 5002
     node: 2
     inputs:
-      CHUTE: {from: chute_out, fields: [BIT full, "WORD parcels = count"]}
+      CHUTE: {from: chute_out, fields: [BIT full, "DWORD parcels = count"]}
       clock: [LWORD t_ns]
     outputs:
       CHUTE: {from: chute_out, fields: [BIT empty]}

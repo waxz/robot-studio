@@ -44,11 +44,9 @@ import numpy as np
 
 import mujoco
 
-from studio.workers.shapes import (GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, chute_stacks, pallet_grid,
+from studio.workers.shapes import (CONVEYORS, FLOW_KINDS, GENERATOR_DEFAULTS, Y_AXIS, _quat_mul, arc_sweep, chute_stacks, pallet_grid,
                                    pusher_geometry, rpy_quat, sensor_beams)
 
-CONVEYORS = {"belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"}
-FLOW_KINDS = CONVEYORS | {"source", "pallet", "chute", "ir_sensor", "laser_banner"}
 _ACTIVE = operator.itemgetter("active")  # a pool slot's flag
 POOLED = ("source", "pallet")  # the kinds that have parcels of their own
 PARCEL_GROUP = 3

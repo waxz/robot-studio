@@ -324,6 +324,11 @@ client's HOLD with its outputs as they are, its first image: connecting changes 
 gateway serves the whole line on `--port`, and plc_mock without one takes the gateway's layout (LAYOUT_JSON).
 `python -m studio.fieldbus.gateway examples/fieldbus_line --write-config all.yaml` writes a config of every signal
 to cut down.
+`python -m studio.fieldbus.report examples/fieldbus_line` checks the config against the line and writes an I/O map
+page beside it (`fieldbus.html`): per channel a byte and bit map of both images, each variable's offset, IEC address
+(`%IX3.2`, `%QD12`) and type, the simulation's signal behind it, IEC 61131-3 declarations to paste, and the findings
+(a signal the line lacks, a value narrowed into a smaller type, an output two channels write); `--check` prints the
+findings only and exits 1 on an error. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
 
 `examples/fieldbus_line` runs these with two clients (`~/.venv-studio/bin/studio serve examples --project
 fieldbus_line`, then Play): `plc.py` on the channel "plc" (port 5001) and `unloader.py` on "unloader" (port 5002, the

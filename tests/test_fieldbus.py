@@ -419,3 +419,36 @@ def test_the_fieldbus_example_runs_its_programs_on_their_channels():
     assert out["chute_out"]["empty"] and not out["source_1"]["on"]
     out = cycle(6.2, chute_out={"count": 0})
     assert not out["chute_out"]["empty"] and out["source_1"]["on"]
+
+
+def test_the_io_map_report_checks_a_config_against_the_line(tmp_path):
+    """studio/fieldbus/report.py: addresses, conversions that change a value, signals the line lacks, an output of two
+    channels; the page has each channel's byte map and its PLC declarations."""
+    from studio.fieldbus import report
+
+    path, project, _, _ = _fieldbus_line()
+    assert report.config_of_project(project) == "fieldbus.yaml"
+    a = report.analyse(project, tcp.channels(path.parent / "fieldbus.yaml"))
+    assert [i for i in a["issues"] if i[0] != "info"] == []  # the example is clean
+    assert "belt_in" in a["held"] and "chute_out" not in a["held"]
+    specs = tcp.channels({"channels": {
+        "a": {"port": 1, "inputs": {"lift_1": ["BYTE level", "WORD n = on_deck", "BIT x = nowhere"],
+                                    "chute_out": ["WORD count"]},
+              "outputs": {"lift_1": ["BIT run"], "belt_2": ["BIT running"]}},
+        "b": {"port": 2, "outputs": {"L": {"from": "lift_1", "fields": ["BIT run"]}}}}})
+    a = report.analyse(project, specs)
+    msgs = {w: (lvl, t) for lvl, w, t in a["issues"]}
+    assert msgs["a inputs lift_1/level"][0] == "warn" and "rounded" in msgs["a inputs lift_1/level"][1]
+    assert msgs["a inputs chute_out/count"][0] == "warn" and "clipped" in msgs["a inputs chute_out/count"][1]
+    assert "a inputs lift_1/n" not in msgs  # WORD into WORD
+    assert msgs["a inputs lift_1/x"][0] == "error"
+    assert "other direction" in msgs["a outputs belt_2/running"][1]  # an input named as an output
+    assert msgs["lift_1/run"] == ("error", "an output of channels a, b: they overwrite each other")
+    rows = a["channels"][0]["inputs"]["rows"]
+    assert [r["addr"] for r in rows] == ["%IX0.0", "%IB1", "%IW2", "%IW4"]
+    page = report.render(a, "t", "c.yaml")
+    assert page.count('class="map"') == 3 and "lift_1_level" in page and "AT %QX0.0" in page
+    assert report.main([str(path), "--check"]) == 0
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("channels:\n  a: {port: 1, inputs: {lift_1: [BIT nope]}}\n")
+    assert report.main([str(path), "--config", str(bad), "--check"]) == 1

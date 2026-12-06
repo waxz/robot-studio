@@ -369,7 +369,8 @@ own control panel is minimized. Everything else is the studio's own page (`studi
   `/api/display`, `/api/isolate`, `/api/mirror`, `/api/checks`, `/api/reset`, `/api/reload`) and receives what changes
   as server-sent events (`/api/events`: a click in the 3D view, joint values, contacts, the mirror plane, a new report).
   Standard library only (ThreadingHTTPServer).
-- Panel: a header (project, simulator, Reload, Reset joints) and tabs.
+- Panel: a header (project, simulator, Reload, Reset joints) and tabs. Reload re-reads the project file and restarts the
+  external controllers (they read their own files only at start); with unsaved edits or running ones it asks first.
   - Explore: element chips, a type switch (all / links / joints) and a search box over one tree (expand and collapse;
     a joint sits above the link it moves and shows its value; links show their mass, an issue dot after the checks,
     and the mirror-frame tag). Below it, the details: properties, the structure as clickable chips, Isolate, "Use as
@@ -1205,7 +1206,11 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     one port: config errors; a field the simulation lacks: a warning, left 0. Without a config: one channel, the
     whole line. studio:plc_mock takes its channel from the config (or LAYOUT_JSON), checks it, asks HOLD for its
     first outputs, runs step(plc) on each image (or every --scan s) and answers with ack_ns when its channel has it.
-    Two clients of one program in a project are two processes (external.py keys "use", "use#2", ...). Measured
+    Two clients of one program in a project are two processes (external.py keys "use", "use#2", ...).
+  - The I/O map (report.py): the config against the project's line (devices.py), drawn as one HTML page per config:
+    byte/bit maps, a table per direction with IEC addresses relative to the image, the source signal and a check
+    (missing signal, BIT from a value, REAL rounded or an integer clipped into a smaller type, an output of two
+    channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations. Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 
 ## 4. Configuration
@@ -1450,7 +1455,9 @@ In this order:
    pre-filled from the project's `control: external` robots.
    (Robots in the line's controllers, the former step 3, is done by M9: the PLC's `io.robot(id)` sends tasks to
    the robot program.)
-4. **Material flow in Isaac** (D11), or the decision written down that it stays MuJoCo only.
+4. **Material flow in Isaac** (D11), or the decision written down that it stays MuJoCo only. Until then an Isaac build of a project with
+   flow equipment or controllers warns that they stand still (fieldbus_line builds and steps, static); a project
+   with nothing that moves in PhysX (no robot, no dynamic prop) builds (it failed creating an empty contact view).
 5. **Housekeeping.**
    - The README screenshots predate the Designer's previews, the controller cards and the crop dialog: regenerate
      them (`tools/readme_screenshots.sh`) and add those three.

@@ -2564,11 +2564,11 @@ function externalRunning() {   // the project's external controllers whose proce
   const procs = ((st() || {}).external || {}).procs || {};
   return Object.values(procs).filter((p) => p.state === "running");
 }
-function externalsOk() {   // opening another project stops the running external controllers: ask first
+function externalsOk(what = "Opening another project stops") {   // the running external controllers stop (or restart): ask first
   const run = externalRunning();
   if (!run.length) return true;
   const names = run.map((p) => `  • ${p.use}${p.args ? " " + p.args : ""} (pid ${p.pid})`).join("\n");
-  return confirm(`${run.length} external program${run.length > 1 ? "s are" : " is"} running for “${st().project.name}”:\n${names}\n\nOpening another project stops ${run.length > 1 ? "them" : "it"}. Continue?`);
+  return confirm(`${run.length} external program${run.length > 1 ? "s are" : " is"} running for “${st().project.name}”:\n${names}\n\n${what} ${run.length > 1 ? "them" : "it"}. Continue?`);
 }
 
 async function switchTo(path) {
@@ -2875,7 +2875,10 @@ function wire() {
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
   $("#el-search").addEventListener("input", (e) => { S.elSearch = e.target.value; renderProject(); });
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderTree(); });
-  $("#btn-reload").addEventListener("click", async (e) => { e.target.disabled = true; await api("/api/reload", {}); e.target.disabled = false; });
+  $("#btn-reload").addEventListener("click", async (e) => {   // re-reads the file: unsaved edits go, the external programs restart
+    if (!discardOk() || !externalsOk("Reload re-reads the project file and restarts")) return;
+    e.target.disabled = true; await api("/api/reload", {}); e.target.disabled = false;
+  });
   $("#btn-checks").addEventListener("click", async (e) => {
     const b = e.target; b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), " Checking…");
     const el = checksRobot().el, robots = checksRobot().robots;

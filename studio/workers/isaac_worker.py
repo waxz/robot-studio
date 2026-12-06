@@ -573,15 +573,19 @@ class PhysxContacts:
         self.t = 0.0
         self.physx.update_simulation(PHYSX_DT, self.t)
         self.view = tensors.create_simulation_view("numpy", ctx.get_stage_id())
-        self.rb = self.view.create_rigid_body_view(patterns)
-        self.rb_index = [self.path_index.get(p, -1) for p in self.rb.prim_paths]
-        self.indices = np.arange(self.rb.count, dtype=np.uint32)
+        # nothing that moves (no robot, no dynamic prop: a conveyor line): no view (an empty pattern list gives one
+        # without a backend), and no contacts to find: static colliders do not touch each other
+        self.rb = self.view.create_rigid_body_view(patterns) if patterns else None
+        self.rb_index = [self.path_index.get(p, -1) for p in self.rb.prim_paths] if self.rb is not None else []
+        self.indices = np.arange(len(self.rb_index), dtype=np.uint32)
         self.state: dict[tuple[int, int], tuple[tuple[int, int], float]] = {}  # collider pair -> (body pair, depth)
 
     attached = False
 
     def query(self, world: dict[int, np.ndarray]) -> dict[tuple[int, int], float]:
         """world: scene body index -> 4x4 pose. Returns {body pair: deepest penetration (m)}."""
+        if self.rb is None:
+            return {}
         data = np.zeros((self.rb.count, 7), np.float32)
         for k, b in enumerate(self.rb_index):
             t = world.get(b)
@@ -809,6 +813,17 @@ class IsaacWorker(SimWorker, ContactLimits):
         self.scene_bodies = [(None, -1)]
         self.shapes = []
         meshes, planes, elements = [], [], {}
+        from studio.workers.shapes import FLOW_KINDS
+
+        flow = [el["id"] for el in project["elements"] if el["type"] == "generator" and el.get("kind") in FLOW_KINDS]
+        ctrls = [Path(f).name for f in project.get("controller_files") or []]
+        if flow or ctrls:  # D11: the material flow is MuJoCo's (studio/workers/flow.py); here they are shapes only
+            what = (f"{len(flow)} pieces of equipment ({', '.join(flow[:4])}{', ...' if len(flow) > 4 else ''}) stand still "
+                    "and make no parcels" if flow else "")
+            if ctrls:
+                what += ("; " if what else "") + f"the controllers ({', '.join(ctrls)}) do not run"
+            warnings.append({"element": None, "message": "Isaac has no material flow yet (conveyors, sources, sensors, "
+                             f"controllers: MuJoCo only): {what}. Switch the simulator to MuJoCo to run the line."})
         for el in project["elements"]:
             eid = el["id"]
             if el["type"] == "ground":
