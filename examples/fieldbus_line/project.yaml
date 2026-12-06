@@ -29,7 +29,7 @@ elements:
   - {id: belt_in, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 3.9, speed: 0.6}}
   - {id: eye_1, type: generator, kind: ir_sensor, pose: {pos: [3.5, 0, 0]}}
   - {id: scan_1, type: generator, kind: laser_banner, pose: {pos: [3.95, 0, 0]},
-     params: {mount: top, span: 0.6, beams: 25, beam_bottom: 0.6, beam_top: 1.35}}
+     params: {mount: top, span: 0.6, beams: 24, beam_bottom: 0.6, beam_top: 1.35}}
   - {id: curve_1, type: generator, kind: curved_belt, pose: {pos: [4, 1, 0]},
      params: {radius: 1.0, start_deg: -90, end_deg: 0, speed: 0.6}}
   - {id: roller_1, type: generator, kind: roller, pose: {pos: [5, 1, 0], rpy_deg: [0, 0, 90]}, params: {length: 3.0, speed: 0.6}}

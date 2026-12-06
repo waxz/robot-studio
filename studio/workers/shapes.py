@@ -520,17 +520,25 @@ def pallet_grid(p: dict) -> list[list[float]]:
     return out
 
 
+BANNER_BEAMS = (16, 24, 32)  # a laser banner's beams: whole bytes of its beam bits on the fieldbus
+
+
+def banner_beams(n) -> int:
+    """A laser banner's beam count: 16, 24 or 32 (another number: the next of these, at most 32)."""
+    n = int(round(float(n)))
+    return next((b for b in BANNER_BEAMS if b >= n), BANNER_BEAMS[-1])
+
+
 def sensor_beams(kind: str, p: dict) -> list[tuple[list, list]]:
     """A sensor's beams in its element's frame: [(start, end)], across the belt (along y)."""
     span = p["span"]
     if kind == "laser_banner" and p["mount"] == "top":  # vertical beams across the belt: a parcel's width and length
-        n = max(2, int(p["beams"]))
+        n = banner_beams(p["beams"])
         return [([0.0, float(y), p["beam_top"]], [0.0, float(y), p["beam_bottom"]]) for y in np.linspace(-span / 2, span / 2, n)]
     if kind == "ir_sensor":
         zs = [p["beam_height"]]
     else:
-        n = max(1, int(p["beams"]))
-        zs = list(np.linspace(p["beam_bottom"], p["beam_top"], n)) if n > 1 else [p["beam_bottom"]]
+        zs = list(np.linspace(p["beam_bottom"], p["beam_top"], banner_beams(p["beams"])))
     return [([0.0, -span / 2, float(z)], [0.0, span / 2, float(z)]) for z in zs]
 
 
@@ -565,14 +573,14 @@ EQUIPMENT_DEFAULTS = {
     "pallet": {"length": 1.2, "width": 0.8, "pallet_height": 0.144, "box_length": 0.39, "box_width": 0.26,
                "box_height": 0.25, "layers": 3, "mass": 5.0, "refill": 5.0, "spare": 24},
     "ir_sensor": {"span": 0.9, "beam_height": 0.85},
-    "laser_banner": {"span": 0.9, "beams": 6, "beam_bottom": 0.8, "beam_top": 1.1, "mount": "side"},
+    "laser_banner": {"span": 0.9, "beams": 16, "beam_bottom": 0.8, "beam_top": 1.1, "mount": "side"},
 }
 # parameters that are words: a choice of values, or (None) free text such as another element's id
 _SIDES = ["none", "left", "right", "both"]  # an open side has no frame: parcels merge in or leave there
 GENERATOR_CHOICES = {"chute": {"mode": ["delete", "keep"], "stack": ["none", "pallet"]}, "wheel_sorter": {"open_side": _SIDES},
                      "belt": {"open_side": _SIDES, "openings": None}, "roller": {"open_side": _SIDES, "openings": None},
                      "polygon_belt": {"outline": None, "frame_edges": None},
-                     "laser_banner": {"mount": ["side", "top"]}}
+                     "laser_banner": {"mount": ["side", "top"], "beams": list(BANNER_BEAMS)}}
 # how a conveyor carries (studio/workers/flow.py): the project's choice, or its own
 TRACTIONS = ["project", "kinematic", "friction"]
 for _k in ("belt", "roller", "curved_belt", "curved_roller", "polygon_belt", "diverter", "wheel_sorter", "elevator"):

@@ -860,6 +860,8 @@ built-in backend and Isaac show all of it as static geometry; MuJoCo runs it.
 - A laser banner with `mount: top` hangs vertical beams across the conveyor (in a gap between two): it scans at the
   physics rate; a parcel's width is the spread of the blocked beams (one pitch resolution), its length the distance
   it travels under them (the hit parcel's own speed, as an encoder would give). Within 1 cm on a 400 x 300 mm box.
+  A laser banner has 16, 24 or 32 beams (shapes.banner_beams; another number in a project: the next of these), so
+  its beam bits fill whole bytes of a fieldbus image.
 - Parcels: clear all (asks first), all sources on or off, the number out, delivered and the delivery rate: a card at
   the top of Explore, there only when the project has a source; a source has no mass of its own.
 - The app redraws only bodies that moved (a line has hundreds of static parts): examples/conveyor_line (349 bodies,
@@ -1211,7 +1213,8 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     first outputs, runs step(plc) on each image (or every --scan s) and answers with ack_ns when its channel has it.
     Two clients of one program in a project are two processes (external.py keys "use", "use#2", ...).
   - The I/O map (report.py): the config against the project's line (devices.py), drawn as one HTML page per config:
-    bit grids (a cell per bit, four bytes a row, a value spanning its bits), a table per direction with IEC addresses relative to the image, the source signal and a check
+    an assignment list per image as in TIA Portal (a row per byte IB0/QB0, bits 7..0, then B, W, DWORD, LWORD, a value
+    over the rows of its bytes; device colors, the address, type and source on hover), a table per direction with IEC addresses relative to the image, the source signal and a check
     (missing signal, BIT from a value, REAL rounded or an integer clipped into a smaller type, an output of two
     channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations.
   - ST export (st_export.py, after plc_simulator's ax_export.py): a file per channel (the PLC or device on it is a

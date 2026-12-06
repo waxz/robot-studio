@@ -1064,9 +1064,9 @@ function renderElementForm(id) {
       const lo = SIGNED_PARAMS.has(k) ? undefined : 0;
       const label = h("span", { title: (PARAM_HELP_KIND[e.kind] || {})[k] || PARAM_HELP[k] || "" }, `${k === "frame" && e.kind === "polygon_belt" ? "rail" : k.replace("_deg", "").replace(/_/g, " ")} ${PARAM_UNITS[k] ?? PARAM_UNITS_MORE[k] ?? ""}`);
       const setP = (x) => update(e.id, { params: { ...e.params, [k]: x } });
-      const input = typeof d === "string"
-        ? (choices[k] ? seg(choices[k].map((c) => [c, c]), v, setP)
-          : h("input", { class: "text", type: "text", value: v, placeholder: "–", spellcheck: "false", title: PARAM_HELP[k] || "", onchange: (ev) => setP(ev.target.value.trim()) }))
+      const input = choices[k] ? seg(choices[k].map((c) => [c, String(c)]), typeof d === "number" ? Number(v) : v, setP)
+        : typeof d === "string" ? (
+          h("input", { class: "text", type: "text", value: v, placeholder: "–", spellcheck: "false", title: PARAM_HELP[k] || "", onchange: (ev) => setP(ev.target.value.trim()) }))
         : numInput(v, (x) => setP(int ? Math.max(k === "seed" ? 0 : 1, Math.round(x)) : k === "side" ? (x < 0 ? -1 : 1) : x), { step, min: lo, title: PARAM_HELP[k] });
       row(label,
         h("span", { class: "xyz" }, input,

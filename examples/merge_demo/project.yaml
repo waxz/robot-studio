@@ -17,7 +17,7 @@ elements:
      params: {width: 0.5, interval: 3.0, jitter: 0.5, max_length: 0.45, max_width: 0.4, pool: 12}}
   - {id: belt_1, type: generator, kind: belt, pose: {pos: [0, 0, 0]}, params: {length: 2.95, width: 0.5, speed: 1.0, accel: 2.0}, color: [0.58, 0.64, 0.72]}
   - {id: scan, type: generator, kind: laser_banner, pose: {pos: [2.975, 0, 0]},
-     params: {mount: top, span: 0.5, beams: 21, beam_bottom: 0.6, beam_top: 1.35}}
+     params: {mount: top, span: 0.5, beams: 24, beam_bottom: 0.6, beam_top: 1.35}}
   - {id: main, type: generator, kind: belt, pose: {pos: [3, 0, 0]}, color: [0.58, 0.64, 0.72],
      params: {length: 6.0, width: 0.5, speed: 1.0, accel: 2.0, openings: "left:1.0-2.1, right:3.0-4.1"}}
   # left induction: joins the main belt at about 1.5 m, from +y

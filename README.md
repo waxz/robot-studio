@@ -327,7 +327,7 @@ gateway serves the whole line on `--port`, and plc_mock without one takes the ga
 `python -m studio.fieldbus.gateway examples/fieldbus_line --write-config all.yaml` writes a config of every signal
 to cut down.
 `python -m studio.fieldbus.report examples/fieldbus_line` checks the config against the line and writes an I/O map
-page beside it (`fieldbus.html`): per channel a bit map of both images (a cell per bit, four bytes a row), each variable's offset, IEC address
+page beside it (`fieldbus.html`): per channel an assignment list of both images as in TIA Portal (a row per byte, bits 7..0, B, W, DWORD, LWORD; details on hover), each variable's offset, IEC address
 (`%IX3.2`, `%QD12`) and type, the simulation's signal behind it, IEC 61131-3 declarations to paste, and the findings
 (a signal the line lacks, a value narrowed into a smaller type, an output two channels write); `--check` prints the
 findings only and exits 1 on an error. `python -m studio.fieldbus.st_export examples/fieldbus_line --channel plc -o plc.st`
@@ -335,6 +335,9 @@ writes the code of the PLC on one channel as SIMATIC AX structured text, as plc_
 NAMESPACE Fieldbus.plc): a STRUCT per device and the images Inputs and Outputs, `DeserializeFromBytes` / `SerializeToBytes` at the layout's offsets (GetBit / SetBit, System.Serialization),
 the port, node, sizes and fingerprints as constants (`--vectors` adds AxUnit golden-vector tests, `--check` fails when the
 file is stale); like plc_mock it needs only `tcp.py`. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
+
+The wire protocol (frames, the session: layout check, HOLD, cyclic I/O), the image packing and how to use the
+generated PLC code: [docs/fieldbus.md](docs/fieldbus.md).
 
 The web UI's **Fieldbus** tab does all of this without editing a file: pick a channel (or add one: name, TCP port,
 node, and the PLC program plc_mock runs on it, empty when a PLC of your own connects), tick the signals each

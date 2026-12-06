@@ -451,7 +451,7 @@ def test_the_io_map_report_checks_a_config_against_the_line(tmp_path):
     rows = a["channels"][0]["inputs"]["rows"]
     assert [r["addr"] for r in rows] == ["%IX0.0", "%IB1", "%IW2", "%IW4"]
     page = report.render(a, "t", "c.yaml")
-    assert page.count('class="grid"') == 3 and "lift_1_level" in page and "AT %QX0.0" in page
+    assert page.count('class="grid alist"') == 3 and "lift_1_level" in page and "AT %QX0.0" in page
     assert report.main([str(path), "--check"]) == 0
     bad = tmp_path / "bad.yaml"
     bad.write_text("channels:\n  a: {port: 1, inputs: {lift_1: [BIT nope]}}\n")
@@ -595,7 +595,7 @@ def test_the_fieldbus_tab_saves_wires_and_generates(tmp_path):
         assert got["saved"] and [g["id"] for g in got["generators"]][:1] == ["ax"]
         model = got["model"]
         pv = app.fieldbus({"op": "preview", "model": model, "file": "bus.yaml", "report": True})
-        assert [c["name"] for c in pv["channels"]] == ["plc", "unloader"] and 'class="grid"' in pv["html"]
+        assert [c["name"] for c in pv["channels"]] == ["plc", "unloader"] and 'class="grid alist"' in pv["html"]
         assert not [i for i in pv["issues"] if i[0] == "error"]
         assert "error" in app.fieldbus({"op": "preview", "model": {"channels": [{"name": "x"}]}})
         # a channel of its own: the unloader's program dropped, saved under another name
