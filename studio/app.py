@@ -456,6 +456,76 @@ class StudioApp:
             self.external.action(use, action)
         return self.external.state()
 
+    # ---- the fieldbus tab: channels chosen from the line's signals (studio/fieldbus/editor.py) ---------------------
+    def _fieldbus_file(self, name: str) -> Path:
+        """A file the fieldbus tab writes: a plain name or a path inside the project's folder."""
+        d = self._project_dir()
+        if d is None:
+            raise ValueError("save the project first: the fieldbus files go beside it")
+        p = (d / name).resolve()
+        if d.resolve() not in p.parents or p.name in ("project.yaml", "") or p.suffix.lower() in (".py",):
+            raise PermissionError(f"{name}: a fieldbus file goes in the project's folder (not a .py, not project.yaml)")
+        return p
+
+    def fieldbus(self, data: dict) -> dict:
+        """op load | preview | save | generate (studio/web.py /api/fieldbus)."""
+        from studio.fieldbus import codegen, editor, report
+
+        op = data.get("op", "load")
+        if op == "load":
+            return {**editor.load(self.project, self._project_dir()), "generators": codegen.listing(),
+                    "saved": self.project_path is not None}
+        model = data["model"]
+        file = str(data.get("file") or "fieldbus.yaml")
+        try:
+            specs = editor.specs_of_model(model)
+        except ValueError as e:
+            if op in ("preview",):
+                return {"error": str(e)}
+            raise
+        a = report.analyse(self.project, specs)
+        errors = [f"{w}: {t}" for lvl, w, t in a["issues"] if lvl == "error"]
+        if op == "preview":
+            out = {"channels": [{"name": s.name, "port": s.port, "inputs": [s.inputs.size, s.inputs.fingerprint],
+                                 "outputs": [s.outputs.size, s.outputs.fingerprint]} for s in specs],
+                   "issues": a["issues"], "held": a["held"], "text": editor.text_of_model(model)}
+            if data.get("report"):
+                out["html"] = report.render(a, f"I/O map · {self.project.name}", file)
+            return out
+        if op == "save":
+            if errors:
+                raise ValueError("the config has errors: " + "; ".join(errors[:5]))
+            path = self._fieldbus_file(file)
+            path.write_text(editor.text_of_model(model))
+            missing = [c["program"] for c in model.get("channels") or []
+                       if c.get("program") and not (path.parent / c["program"]).exists()]
+            ctrls = editor.controllers_for(self.project, model, file)
+            wired = ctrls != [c.model_dump(exclude_defaults=True) for c in self.project.controllers]
+            if wired:  # the project file is written only when its controllers change (a save writes all of it)
+                self.edit({"action": "project", "changes": {"controllers": ctrls}})
+                self.save()
+            restarted = []
+            for key, proc in list(self.external.procs.items()):  # they read the config only when they start
+                if proc.use in (editor.GATEWAY, editor.PLC_MOCK):
+                    self.external.action(key, "restart")
+                    restarted.append(key)
+            self.emit("external", external=self.external.state())
+            return {"path": str(path), "wired": wired, "restarted": restarted, "missing": missing,
+                    "pending": [k for k in self.external.pending]}
+        if op == "generate":
+            gen = codegen.GENERATORS.get(data.get("generator", "ax"))
+            if gen is None:
+                raise ValueError(f"no code generator {data.get('generator')!r} ({', '.join(codegen.GENERATORS)})")
+            text = gen.generate(specs, file, data.get("options") or {})
+            out = {"text": text, "filename": data.get("filename") or Path(file).stem + gen.ext}
+            if data.get("save"):
+                p = self._fieldbus_file(out["filename"])
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+                out["path"] = str(p)
+            return out
+        raise ValueError(f"unknown op {op!r} (load, preview, save, generate)")
+
     def _external_changed(self) -> None:
         """A process started, stopped or printed: the panel hears about it, at most 4 times a second."""
         import time

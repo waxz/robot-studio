@@ -65,6 +65,7 @@
       <button data-tab="project" class="tab" title="the project's settings: file, simulator, physics, controller, display">Project <span id="tab-dirty" class="count"></span></button>
       <button data-tab="checks" class="tab">Checks <span id="tab-issues" class="count"></span></button>
       <button data-tab="kin" class="tab">Kinematics</button>
+      <button data-tab="fieldbus" class="tab" title="the fieldbus: TCP channels to PLCs, the signals each one reads and writes, the I/O map, PLC code">Fieldbus <span id="tab-fb" class="count"></span></button>
     </nav>
     <div id="robot-bar" class="chips robot-bar" title="the robot the tabs show; or click a robot in the 3D view"></div>
 
@@ -248,6 +249,17 @@
         </div>
         <div id="mirror-off" class="hint">For robots built symmetric (legged robots, humanoids, dual arms): pairs links across a plane and compares their mass, inertia and centre of mass. Set the joints symmetric first.</div>
       </div>
+    </section>
+
+    <section id="tab-fieldbus" class="tabpane">
+      <div id="fb-channels" class="card"></div>
+      <div class="card">
+        <div class="card-title fb-head"><span id="fb-sig-title">Signals</span>
+          <input id="fb-search" class="text" type="search" placeholder="filter equipment: id or kind" spellcheck="false">
+          <label class="hint fb-only"><input id="fb-only" type="checkbox"> chosen only</label></div>
+        <div id="fb-signals"></div>
+      </div>
+      <div id="fb-out" class="card"></div>
     </section>
 
     <section id="tab-kin" class="tabpane">

@@ -336,6 +336,15 @@ image, `DeserializeFromBytes` / `SerializeToBytes` at the layout's offsets (GetB
 the ports, sizes and fingerprints as constants (`--vectors` adds AxUnit golden-vector tests, `--check` fails when the
 file is stale); like plc_mock it needs only `tcp.py`. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
 
+The web UI's **Fieldbus** tab does all of this without editing a file: pick a channel (or add one: name, TCP port,
+node, and the PLC program plc_mock runs on it, empty when a PLC of your own connects), tick the signals each
+equipment gives it (inputs: what it reads; outputs: what it writes, greyed out when another channel writes them),
+set a signal's type and its name on the channel. Sizes, fingerprints and the findings follow as you go; "Open I/O
+map" opens the report. "Save and restart" writes `fieldbus.yaml`, sets the project's controllers (the gateway on the
+file, a plc_mock per channel with a program; the project file is written only when they change) and restarts them.
+Under "PLC code" a code generator (`studio/fieldbus/codegen.py`: SIMATIC AX now, more to add there) downloads the
+source or writes it into the project's folder.
+
 `examples/fieldbus_line` runs these with two clients (`~/.venv-studio/bin/studio serve examples --project
 fieldbus_line`, then Play): `plc.py` on the channel "plc" (port 5001) and `unloader.py` on "unloader" (port 5002, the
 chute it empties under names of its own); a PLC of your own can connect to a port beside them. Beside the line it has a 120 m loop the PLC keeps

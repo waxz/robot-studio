@@ -536,3 +536,88 @@ def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
     src = (ROOT / "studio" / "fieldbus" / "st_export.py").read_text()
     mods = {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
     assert {m for m in mods if m and m.startswith("studio")} == {"studio.fieldbus"}
+
+
+def test_the_fieldbus_tab_model_round_trips_the_config():
+    import yaml
+
+    from studio.fieldbus import editor
+
+    path, project, _ch, _desc = _fieldbus_line()
+    got = editor.load(project, path.parent)
+    assert got["file"] == "fieldbus.yaml" and got["exists"] and got["wired"] and got["error"] is None
+    assert {c["name"]: c["program"] for c in got["model"]["channels"]} == {"plc": "plc.py", "unloader": "unloader.py"}
+    ids = [d["id"] for d in got["devices"]]
+    assert "chute_out" in ids and "clock" in ids and "BIT" in got["types"]
+    want = tcp.channels(yaml.safe_load((path.parent / "fieldbus.yaml").read_text()))
+    text = editor.text_of_model(got["model"])
+    again = tcp.channels(yaml.safe_load(text))
+    assert [(c.name, c.port, c.inputs.fingerprint, c.outputs.fingerprint, c.sources, c.targets) for c in again] == \
+           [(c.name, c.port, c.inputs.fingerprint, c.outputs.fingerprint, c.sources, c.targets) for c in want]
+    assert "# plc_mock runs plc.py" in text
+    # the controllers: the gateway on the file, a plc_mock per channel with a program, the rest kept
+    model = got["model"]
+    model["channels"][1]["program"] = ""
+    ctrls = editor.controllers_for(project, model, "bus.yaml")
+    uses = [c["use"] for c in ctrls]
+    assert uses.count(editor.GATEWAY) == 1 and uses.count(editor.PLC_MOCK) == 1 and editor.INNER in uses
+    assert ctrls[uses.index(editor.GATEWAY)]["args"] == "--config bus.yaml"
+    assert "--channel plc --program plc.py" in ctrls[uses.index(editor.PLC_MOCK)]["args"]
+
+
+def test_the_fieldbus_tab_saves_wires_and_generates(tmp_path):
+    import shutil
+    import sys
+
+    from studio.app import StudioApp
+    from studio.config import AppConfig, SimulatorConfig
+    from studio.fieldbus import editor
+    from studio.project import load_project
+
+    src, *_ = _fieldbus_line()
+    shutil.copytree(src.parent, tmp_path / "line")
+    path = tmp_path / "line" / "project.yaml"
+    cfg = AppConfig(simulators={"builtin": SimulatorConfig(python=sys.executable), "mujoco": SimulatorConfig(),
+                                "isaac": SimulatorConfig()})
+    app = StudioApp(cfg, load_project(path), path, port=_free_port(), verbose=False)
+    try:
+        got = app.fieldbus({"op": "load"})
+        assert got["saved"] and [g["id"] for g in got["generators"]][:1] == ["ax"]
+        model = got["model"]
+        pv = app.fieldbus({"op": "preview", "model": model, "file": "bus.yaml", "report": True})
+        assert [c["name"] for c in pv["channels"]] == ["plc", "unloader"] and 'class="grid"' in pv["html"]
+        assert not [i for i in pv["issues"] if i[0] == "error"]
+        assert "error" in app.fieldbus({"op": "preview", "model": {"channels": [{"name": "x"}]}})
+        # a channel of its own: the unloader's program dropped, saved under another name
+        model["channels"][1]["program"] = ""
+        r = app.fieldbus({"op": "save", "model": model, "file": "bus.yaml"})
+        assert Path(r["path"]) == (tmp_path / "line" / "bus.yaml").resolve() and r["missing"] == [] and r["wired"]
+        saved = load_project(path)
+        assert editor.config_file(saved) == "bus.yaml"
+        assert [c.args for c in saved.controllers if c.use == editor.PLC_MOCK] == \
+               ["--config bus.yaml --channel plc --program plc.py"]
+        assert editor.load(saved, path.parent)["model"]["channels"][1]["program"] == ""
+        text = path.read_text()
+        assert app.fieldbus({"op": "save", "model": model, "file": "bus.yaml"})["wired"] is False
+        assert path.read_text() == text  # the same controllers: the project file stays as it is
+        # an output with two writers is refused
+        bad = editor.load(saved, path.parent)["model"]
+        bad["channels"][1]["outputs"] = bad["channels"][0]["outputs"]
+        with pytest.raises(ValueError):
+            app.fieldbus({"op": "save", "model": bad, "file": "bus.yaml"})
+        g = app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "generator": "ax", "save": True})
+        assert g["filename"] == "bus.st" and "FUNCTION" in g["text"] and (tmp_path / "line" / "bus.st").exists()
+        for name in ("../out.yaml", "project.yaml", "x.py"):
+            with pytest.raises(PermissionError):
+                app.fieldbus({"op": "generate", "model": model, "file": "bus.yaml", "filename": name, "save": True})
+    finally:
+        app.external.close()
+        app.server.stop()
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]

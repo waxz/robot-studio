@@ -1220,7 +1220,18 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
     and the channel's Endianness; CLASS FieldbusContract (frame types, port, node, sizes, fingerprints); optional
     AxUnit vectors from Layout.pack. AX types: WORD UINT, DWORD UDINT, LWORD ULINT. An image over 4096 bytes (the AX
     TcpClient's payload) is refused. tests/test_fieldbus.py runs the generated serializer through a small
-    interpreter and compares its bytes with Layout.pack (LE and BE). Measured
+    interpreter and compares its bytes with Layout.pack (LE and BE).
+  - The Fieldbus tab (editor.py, codegen.py; POST /api/fieldbus op load | preview | save | generate): the line's
+    devices and signals (devices.channel_of_project) as a catalog; the config as a JSON model (channels with a
+    program each, devices with "from", fields with "src") that round-trips the file exactly (fingerprints, sources);
+    preview runs report.analyse on the model (sizes, fingerprints, issues, the file's text, the HTML on request).
+    save refuses error-level issues, writes the file (one device a line), replaces the gateway and plc_mock
+    controllers (the gateway with --config, a plc_mock per channel with a program, the rest kept in place; the inner
+    studio:fieldbus.py added when missing), saves the project only when they changed and restarts the running gateway
+    and plc_mock processes. Files go only inside the project's folder, never a .py or project.yaml. A code generator
+    is an entry of codegen.GENERATORS (id, label, extension, options, generate(specs, source, options)); "ax" and
+    "ax_tests" now.
+  - Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 
 ## 4. Configuration

@@ -1525,6 +1525,209 @@ function externalDetails(c, ext, setExt) {
       h("button", { class: "btn small danger", title: "remove it from the project (it stops)", onclick: () => { S.extSel = null; setExt(ext.filter((_, j) => j !== k)); } }, "Remove"))];
   return out;
 }
+// ---------- the Fieldbus tab: TCP channels chosen from the line's signals (studio/fieldbus/editor.py) ----------
+// A channel is a TCP port of the gateway and the signals its client reads (inputs: feedback) and writes (outputs:
+// commands). Pick them here; Save writes fieldbus.yaml, wires the gateway and a plc_mock per channel with a program,
+// saves the project and restarts them. The I/O map and the PLC code come from the same channels.
+const FBUS = { data: null, model: null, file: "fieldbus.yaml", ch: 0, open: new Set(), dirty: false, preview: null, gen: "ax", opts: {}, showFile: false, path: null, timer: null };
+async function fbLoad() {
+  const r = await api("/api/fieldbus", { op: "load" });
+  if (!r.ok) return;
+  Object.assign(FBUS, { data: r, model: r.model, file: r.file, ch: 0, dirty: false, preview: null, path: st().project.path });
+  if (!FBUS.model.channels.length) fbAddChannel(false);
+  renderFieldbus();
+  fbPreview();
+}
+function fbChanged() {
+  FBUS.dirty = true;
+  renderFieldbus();
+  clearTimeout(FBUS.timer);
+  FBUS.timer = setTimeout(() => fbPreview(), 250);
+}
+async function fbPreview(report = false) {
+  const r = await api("/api/fieldbus", { op: "preview", model: FBUS.model, file: FBUS.file, report });
+  if (r.ok) { FBUS.preview = r; renderFieldbusOut(); renderFieldbusChannels(); }
+  return r;
+}
+const fbCh = () => FBUS.model.channels[FBUS.ch];
+const fbDevIndex = (id) => FBUS.data.devices.findIndex((d) => d.id === id);
+function fbAddChannel(changed = true) {
+  const used = new Set(FBUS.model.channels.map((c) => c.name)), ports = FBUS.model.channels.map((c) => c.port);
+  let n = FBUS.model.channels.length + 1, name = n === 1 ? "plc" : `plc_${n}`;
+  while (used.has(name)) name = `plc_${++n}`;
+  FBUS.model.channels.push({ name, port: ports.length ? Math.max(...ports) + 1 : 5001, node: FBUS.model.channels.length + 1, program: "", inputs: [], outputs: [] });
+  FBUS.ch = FBUS.model.channels.length - 1;
+  if (changed) fbChanged();
+}
+function fbEntry(ch, side, devId) { return (ch[side] || []).find((d) => d.from === devId); }
+function fbField(ch, side, devId, name) { const d = fbEntry(ch, side, devId); return d ? d.fields.find((f) => (f.src || f.name) === name) : null; }
+function fbOwners(side) {   // the simulation's outputs other channels write: "dev/field" -> channel
+  const own = {};
+  FBUS.model.channels.forEach((c, i) => { if (i === FBUS.ch) return; for (const d of c[side] || []) for (const f of d.fields) own[(f.src || f.name).includes("/") ? f.src : `${d.from}/${f.src || f.name}`] = c.name; });
+  return own;
+}
+function fbToggle(side, dev, spec, on) {
+  const ch = fbCh(), list = ch[side] = ch[side] || [];
+  let d = fbEntry(ch, side, dev.id);
+  if (on) {
+    if (!d) {
+      d = { dev: dev.id, from: dev.id, fields: [] };
+      list.push(d);
+      list.sort((a, b) => fbDevIndex(a.from) - fbDevIndex(b.from));
+    }
+    if (!d.fields.some((f) => (f.src || f.name) === spec[1])) {
+      d.fields.push({ type: spec[0], name: spec[1], count: spec[2], src: spec[1] });
+      const order = dev[side].map((s) => s[1]);
+      d.fields.sort((a, b) => order.indexOf(a.src || a.name) - order.indexOf(b.src || b.name));
+    }
+  } else if (d) {
+    d.fields = d.fields.filter((f) => (f.src || f.name) !== spec[1]);
+    if (!d.fields.length) list.splice(list.indexOf(d), 1);
+  }
+}
+function fbCount(ch, side) { return (ch[side] || []).reduce((n, d) => n + d.fields.length, 0); }
+
+function renderFieldbus() {
+  if (S.tab !== "fieldbus") return;
+  const tab = $("#tab-fb");
+  if (tab) tab.textContent = FBUS.dirty ? "•" : "";
+  if (!FBUS.data) { $("#fb-channels").replaceChildren(h("div", { class: "hint" }, "Loading…")); return; }
+  renderFieldbusChannels();
+  renderFieldbusSignals();
+  renderFieldbusOut();
+}
+function renderFieldbusChannels() {
+  const box = $("#fb-channels");
+  if (!box || !FBUS.model) return;
+  const ch = fbCh(), pv = FBUS.preview || {}, size = (pv.channels || []).find((c) => c.name === (ch && ch.name));
+  const chips = FBUS.model.channels.map((c, i) => h("button", { class: "fb-chan" + (i === FBUS.ch ? " active" : ""), title: `TCP port ${c.port}, node ${c.node}`, onclick: () => { FBUS.ch = i; renderFieldbus(); } },
+    c.name, h("span", { class: "hint" }, `:${c.port}`)));
+  const head = h("div", { class: "card-title ctrl-head" }, h("span", { title: "each channel is a TCP port of the gateway with its own input and output images" }, "Fieldbus channels"),
+    h("span", { class: "count-chip" }, `${FBUS.file}${FBUS.data.exists ? "" : " (new)"}${FBUS.dirty ? " · not saved" : ""}`), h("span", { style: "flex:1" }),
+    h("button", { class: "btn small", title: "read fieldbus.yaml and the project again (drops what is not saved here)", onclick: () => { if (!FBUS.dirty || confirm("Drop the changes made here?")) fbLoad(); } }, "↻"));
+  const out = [head, FBUS.data.error ? h("div", { class: "alert error" }, FBUS.data.error) : null,
+    !FBUS.data.saved ? h("div", { class: "alert warning" }, "Save the project first: fieldbus.yaml goes beside project.yaml.") : null,
+    h("div", { class: "fb-chans" }, ...chips, h("button", { class: "btn small", onclick: () => fbAddChannel() }, "+ Channel"))];
+  if (ch) {
+    const num = (k, min, max) => h("input", { class: "text", type: "number", min, max, value: ch[k], onchange: (e) => { ch[k] = Math.max(min, Math.min(max, parseInt(e.target.value, 10) || min)); fbChanged(); } });
+    out.push(h("div", { class: "form" },
+      h("label", {}, "name"), h("input", { class: "text", type: "text", value: ch.name, spellcheck: "false", onchange: (e) => { const v = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_"); if (v && !FBUS.model.channels.some((c) => c !== ch && c.name === v)) ch.name = v; fbChanged(); } }),
+      h("label", { title: "the gateway listens on it; the client connects to it" }, "TCP port"), num("port", 1, 65535),
+      h("label", { title: "the client's node id in its frames" }, "node"), num("node", 0, 255),
+      h("label", { title: "a PLC program (step(plc)) the studio runs on this channel with plc_mock; empty: a PLC or device of your own connects" }, "program"),
+      h("span", { class: "xyz fb-prog" }, h("input", { class: "text", type: "text", value: ch.program || "", placeholder: "plc.py, or empty: your own PLC connects", spellcheck: "false", onchange: (e) => { ch.program = e.target.value.trim(); fbChanged(); } }),
+        h("button", { class: "btn small danger", title: "remove this channel", onclick: () => { if (!confirm(`Remove the channel ${ch.name}?`)) return; FBUS.model.channels.splice(FBUS.ch, 1); FBUS.ch = Math.max(0, FBUS.ch - 1); fbChanged(); } }, "Remove"))));
+    out.push(h("div", { class: "fb-sizes hint" },
+      h("span", {}, `inputs: ${fbCount(ch, "inputs")} signals${size ? ` · ${size.inputs[0]} B · ${size.inputs[1].toString(16).toUpperCase().padStart(8, "0")}` : ""}`),
+      h("span", {}, `outputs: ${fbCount(ch, "outputs")} signals${size ? ` · ${size.outputs[0]} B · ${size.outputs[1].toString(16).toUpperCase().padStart(8, "0")}` : ""}`)));
+  }
+  box.replaceChildren(...out);
+}
+function renderFieldbusSignals() {
+  const box = $("#fb-signals"), ch = fbCh();
+  if (!box) return;
+  $("#fb-sig-title").textContent = ch ? `Signals of ${ch.name}` : "Signals";
+  if (!ch) { box.replaceChildren(h("div", { class: "hint" }, "Add a channel.")); return; }
+  const q = ($("#fb-search").value || "").trim().toLowerCase(), only = $("#fb-only").checked;
+  const taken = fbOwners("outputs");
+  const rows = [];
+  for (const dev of FBUS.data.devices) {
+    const nin = (fbEntry(ch, "inputs", dev.id) || { fields: [] }).fields.length, nout = (fbEntry(ch, "outputs", dev.id) || { fields: [] }).fields.length;
+    if (q && !dev.id.toLowerCase().includes(q) && !dev.kind.toLowerCase().includes(q)) continue;
+    if (only && !nin && !nout) continue;
+    const open = FBUS.open.has(dev.id);
+    const head = h("div", { class: "fb-dev-row", onclick: () => { open ? FBUS.open.delete(dev.id) : FBUS.open.add(dev.id); renderFieldbusSignals(); } },
+      h("span", { class: "tw" }, open ? "▾" : "▸"), h("span", { class: "id" }, dev.id), h("span", { class: "hint" }, dev.kind),
+      h("span", { class: "cnt" }, h("span", { class: "pill " + (nin ? "good" : "neutral"), title: "inputs chosen (it reads)" }, `in ${nin}/${dev.inputs.length}`),
+        dev.outputs.length ? h("span", { class: "pill " + (nout ? "good" : "neutral"), title: "outputs chosen (it writes)" }, `out ${nout}/${dev.outputs.length}`) : null));
+    const parts = [head];
+    if (open) {
+      const body = [];
+      const entry = fbEntry(ch, "inputs", dev.id) || fbEntry(ch, "outputs", dev.id);
+      if (entry) body.push(h("div", { class: "fb-alias" }, h("span", { class: "hint", title: "the device's name on this channel (its STRUCT member on the PLC); the simulation's stays " + dev.id }, "name on the channel"),
+        h("input", { class: "text", type: "text", value: entry.dev, spellcheck: "false", onchange: (e) => { const v = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_") || dev.id; for (const s of ["inputs", "outputs"]) { const d = fbEntry(ch, s, dev.id); if (d) d.dev = v; } fbChanged(); } })));
+      for (const side of ["inputs", "outputs"]) {
+        if (!dev[side].length) continue;
+        body.push(h("div", { class: "fb-grp" }, side === "inputs" ? "inputs · it reads" : "outputs · it writes",
+          h("button", { class: "btn small", onclick: () => { for (const s of dev[side]) if (!(side === "outputs" && taken[`${dev.id}/${s[1]}`])) fbToggle(side, dev, s, true); fbChanged(); } }, "all"),
+          h("button", { class: "btn small", onclick: () => { for (const s of dev[side]) fbToggle(side, dev, s, false); fbChanged(); } }, "none")));
+        for (const s of dev[side]) {
+          const f = fbField(ch, side, dev.id, s[1]), other = side === "outputs" ? taken[`${dev.id}/${s[1]}`] : null;
+          const label = `${s[1]}${s[2] ? `[${s[2]}]` : ""}`;
+          body.push(h("div", { class: "fb-sig" + (other && !f ? " taken" : ""), title: other ? `channel ${other} writes it: an output has one writer` : `the simulation's ${dev.id}/${label}, ${s[0]}` },
+            h("input", { type: "checkbox", checked: !!f, disabled: !!other && !f, onchange: (e) => { fbToggle(side, dev, s, e.target.checked); fbChanged(); } }),
+            h("span", { class: "nm" }, label, other && !f ? h("span", { class: "hint" }, ` · ${other}`) : null),
+            f ? h("select", { title: "its type on the channel (the value is converted: a REAL into a WORD is rounded)", onchange: (e) => { f.type = e.target.value; fbChanged(); } },
+              ...FBUS.data.types.map((t) => h("option", { value: t, selected: t === f.type }, t))) : h("span", { class: "hint" }, s[0]),
+            f ? h("input", { class: "text", type: "text", value: f.name, spellcheck: "false", title: "its name on the channel", onchange: (e) => { f.name = e.target.value.trim().replace(/[^A-Za-z0-9_]/g, "_") || s[1]; fbChanged(); } }) : h("span")));
+        }
+      }
+      parts.push(h("div", { class: "fb-dev-body" }, ...body));
+    }
+    rows.push(h("div", { class: "fb-dev" }, ...parts));
+  }
+  box.replaceChildren(...(rows.length ? rows : [h("div", { class: "hint" }, "No equipment matches.")]));
+}
+function fbDownload(name, text, type = "text/plain") {
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.appendChild(a); a.click(); a.remove();
+}
+async function fbReport() {
+  const w = window.open("", "_blank");   // opened now (a click), filled when the page comes
+  const r = await fbPreview(true);
+  if (!r.ok || !r.html) { if (w) w.close(); toast("error", (r && r.error) || "no report"); return; }
+  const url = URL.createObjectURL(new Blob([r.html], { type: "text/html" }));
+  if (w) w.location = url; else fbDownload(FBUS.file.replace(/\.\w+$/, "") + ".html", r.html, "text/html");
+}
+async function fbSave() {
+  const p = FBUS.preview || {};
+  if (p.error) { toast("error", p.error); return; }
+  if ((p.issues || []).some((i) => i[0] === "error")) { toast("error", "Fix the errors first (Check, below)"); return; }
+  if (st().project.dirty && !confirm("When the fieldbus controllers change, the project is saved too, with its other unsaved changes. Continue?")) return;
+  const r = await api("/api/fieldbus", { op: "save", model: FBUS.model, file: FBUS.file });
+  if (!r.ok) return;
+  FBUS.dirty = false; FBUS.data.exists = true;
+  toast("info", `Saved ${FBUS.file}` + (r.wired ? " and the project's controllers" : "") + (r.restarted.length ? `; restarted ${r.restarted.length} fieldbus program${r.restarted.length > 1 ? "s" : ""}` : "") +
+    (r.missing.length ? `. Missing program: ${r.missing.join(", ")}` : ""));
+  renderFieldbus();
+}
+async function fbGenerate(save) {
+  const g = FBUS.data.generators.find((x) => x.id === FBUS.gen);
+  const opts = FBUS.opts[FBUS.gen] || {};
+  const filename = (opts.__file || "").trim() || FBUS.file.replace(/\.\w+$/, "") + (FBUS.gen === "ax_tests" ? "_test" : "") + g.ext;
+  const r = await api("/api/fieldbus", { op: "generate", model: FBUS.model, file: FBUS.file, generator: FBUS.gen, options: opts, filename, save });
+  if (!r.ok) return;
+  if (save) toast("info", `Wrote ${r.path}`); else fbDownload(r.filename, r.text);
+}
+function renderFieldbusOut() {
+  const box = $("#fb-out");
+  if (!box || !FBUS.data || S.tab !== "fieldbus") return;
+  const p = FBUS.preview || {}, issues = (p.issues || []).filter((i) => i[0] !== "info"), errs = issues.filter((i) => i[0] === "error").length;
+  const g = FBUS.data.generators.find((x) => x.id === FBUS.gen) || FBUS.data.generators[0];
+  const opts = FBUS.opts[g.id] = FBUS.opts[g.id] || {};
+  const optInputs = Object.entries(g.options).map(([k, o]) => [h("label", {}, o.label), h("input", { class: "text", type: "text", value: opts[k] ?? o.default, onchange: (e) => { opts[k] = e.target.value.trim(); } })]).flat();
+  box.replaceChildren(
+    h("div", { class: "card-title" }, "Check, save, generate"),
+    p.error ? h("div", { class: "alert error" }, p.error)
+      : h("div", { class: "alert " + (errs ? "error" : issues.length ? "warning" : "ok") }, errs ? `${errs} error${errs > 1 ? "s" : ""}: they must go before saving` : issues.length ? `${issues.length} warning${issues.length > 1 ? "s" : ""}` : "Every signal maps."),
+    issues.length ? h("ul", { class: "fb-issues" }, ...issues.slice(0, 12).map(([lvl, w, t]) => h("li", { class: lvl }, h("b", {}, w), ": ", t))) : null,
+    p.held ? h("div", { class: "hint" }, `${Object.keys(p.held).length} devices have outputs no channel writes: the gateway holds them as the line has them.`) : null,
+    h("div", { class: "fb-row" },
+      h("button", { class: "btn small", title: "the bit map of each image, every variable's address and type, the findings: in a new tab", onclick: fbReport }, "Open I/O map"),
+      h("button", { class: "btn small", onclick: () => { FBUS.showFile = !FBUS.showFile; renderFieldbusOut(); } }, FBUS.showFile ? "Hide file" : `Show ${FBUS.file}`),
+      h("span", { style: "flex:1" }),
+      h("button", { class: "btn small primary", disabled: !FBUS.data.saved || !!p.error || errs > 0, title: `write ${FBUS.file}, wire the gateway and a plc_mock per channel with a program, save the project, restart them`, onclick: fbSave }, FBUS.data.wired ? "Save and restart" : "Save and wire")),
+    FBUS.showFile && p.text ? h("pre", { class: "fb-file mono" }, p.text) : null,
+    h("div", { class: "fb-grp", style: "margin-top:10px" }, "PLC code"),
+    h("div", { class: "form" },
+      h("label", {}, "generator"), h("select", { onchange: (e) => { FBUS.gen = e.target.value; renderFieldbusOut(); } }, ...FBUS.data.generators.map((x) => h("option", { value: x.id, selected: x.id === g.id }, x.label))),
+      ...optInputs,
+      h("label", {}, "file"), h("input", { class: "text", type: "text", value: opts.__file || "", placeholder: FBUS.file.replace(/\.\w+$/, "") + (g.id === "ax_tests" ? "_test" : "") + g.ext, spellcheck: "false", onchange: (e) => { opts.__file = e.target.value.trim(); } })),
+    h("div", { class: "hint", style: "margin:4px 0" }, g.description),
+    h("div", { class: "fb-row" }, h("button", { class: "btn small", onclick: () => fbGenerate(false) }, "Download"),
+      h("button", { class: "btn small", disabled: !FBUS.data.saved, title: "write it into the project's folder", onclick: () => fbGenerate(true) }, "Save to project")));
+}
+
 function controllerMenu(ctrls, setAll) {   // the "Add controller" panel: grouped like the IK solver menu
   const avail = S.ctrlAvail;
   if (!avail) return h("div", { class: "ctrl-menu" }, h("div", { class: "hint" }, "Looking for controllers…"));
@@ -2883,7 +3086,10 @@ function wire() {
     if (S.tab === "project") { S.ctrlKey = null; renderController(); }
     renderRobotBar();
     if (S.tab === "kin") kinRefresh();
+    if (S.tab === "fieldbus") { if (!FBUS.data || FBUS.path !== st().project.path) fbLoad(); else renderFieldbus(); }
   }));
+  $("#fb-search").addEventListener("input", () => renderFieldbusSignals());
+  $("#fb-only").addEventListener("change", () => renderFieldbusSignals());
   $$("#type-seg button").forEach((b) => b.addEventListener("click", () => { S.type = b.dataset.type; renderAllExplore(); }));
   $("#el-search").addEventListener("input", (e) => { S.elSearch = e.target.value; renderProject(); });
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderTree(); });

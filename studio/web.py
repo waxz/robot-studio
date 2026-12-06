@@ -77,6 +77,7 @@ front as well where it has one (Cloudflare Access).
     POST /api/external           an external controller's process: {use, action: start | stop | restart | clear_log};
                                  {action: stop_all}: every running one
     POST /api/ik_new_solver      {"name"}: a new solver file from the example, in the workspace
+    POST /api/fieldbus           the Fieldbus tab: {op: load | preview | save | generate, model?, file?, ...}
     POST /api/joints             {"element", "values": {joint: value}, "check"?}: several joints at once
     POST /api/compare            {"n"?}: every arm in the scene: design and IK benchmark (numerical, analytical)
     POST /api/envelope           {"element", "frame", "n"?, "collision"?, "floor"?, "point"?: j5|frame, "show"?}:
@@ -164,7 +165,7 @@ def _host_ok(host: str | None) -> bool:
 # The requests that change the project, the scene or the processes run one at a time (the server answers each request
 # on a thread of its own): two quick edits, an open during a save, two Plays never interleave. Pointer moves, selection
 # and the read-only calls are not held up behind them.
-SERIAL = {"/api/edit", "/api/undo", "/api/redo", "/api/save", "/api/open", "/api/new", "/api/reload", "/api/reset",
+SERIAL = {"/api/fieldbus", "/api/edit", "/api/undo", "/api/redo", "/api/save", "/api/open", "/api/new", "/api/reload", "/api/reset",
           "/api/sim", "/api/place", "/api/walls", "/api/import_drawing", "/api/upload_drawing", "/api/new_controller",
           "/api/external", "/api/command", "/api/paste_at", "/api/sketch", "/api/tool", "/api/ik_new_solver"}
 MAX_JSON = 16 * 1024 * 1024  # a panel request is small; a drawing goes through /api/upload_drawing
@@ -487,6 +488,8 @@ class _Handler(BaseHTTPRequestHandler):
                                                                          target=data.get("target"))})
                 app.stop_tool()
                 return self._json({"ok": True, "tool": None})
+            if path == "/api/fieldbus":  # the Fieldbus tab: {op: load|preview|save|generate, model, file, ...}
+                return self._json({"ok": True, **app.fieldbus(data)})
             if path == "/api/external":  # an external controller (a process): {use, action: start|stop|restart|clear_log}
                 return self._json({"ok": True, "external": app.external_action(data.get("use"), data.get("action", "restart"))})
             if path == "/api/controllers":  # the controller menu: built in, the project's files, the workspace's
