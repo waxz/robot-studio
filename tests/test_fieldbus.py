@@ -554,7 +554,18 @@ def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
     assert "USING Fieldbus.plc;" in vec and "METHOD PUBLIC Outputs_match_the_gateway" in vec
     assert "value.sorter_1.steer[5] := REAL#" in vec
 
-    assert st.st_name("1st belt-A") == "x1st_belt_A" and st.st_name("on") == "on" and st.st_name("TO") == "TOx"
+    assert st.st_name("1st belt-A") == "x1st_belt_A" and st.st_name("TO") == "TOx" and st.st_name("level") == "level"
+    # IEC 61131-3 keywords in any case are renamed (a source's "on", a robot's "program" and "task"), the signal's name
+    # kept in the comment; no member or member access in the file is a keyword
+    assert [st.st_name(n) for n in ("on", "On", "program", "task", "step")] == ["onx", "Onx", "programx", "taskx", "stepx"]
+    assert re.search(r"onx : BOOL;\s+// on: byte \d+, bit \d", plc) and "value.source_1.onx :=" in plc
+    code = re.sub(r"//.*", "", plc + vec)
+    used = set(re.findall(r"^\s+(\w+)\s*:", code, re.M)) | set(re.findall(r"\.(\w+)", code))
+    assert not {n for n in used if n.upper() in st._RESERVED} - {"value", "offset"}  # the functions' own names
+    assert not re.search(r"\.on\b", code)
+    clash = tcp.channels({"channels": {"a": {"port": 1, "inputs": {"Belt": ["BIT run"], "belt": ["BIT run"]}}}})
+    with pytest.raises(st.ExportError, match="same ST name"):  # ST names are case-insensitive
+        st.generate(clash[0])
     big = tcp.channels({"channels": {"a": {"port": 1, "inputs": {"d": ["LREAL v[600]"]}}}})
     with pytest.raises(st.ExportError, match="4096"):
         st.generate(big[0])

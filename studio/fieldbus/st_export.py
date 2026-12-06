@@ -42,11 +42,30 @@ ST_TYPES = {"BIT": "BOOL", "BYTE": "BYTE", "WORD": "UINT", "INT": "INT", "DWORD"
             "REAL": "REAL", "LWORD": "ULINT", "LREAL": "LREAL"}
 SIZES = {t: s for t, (_c, s, _p) in tcp.TYPES.items()}
 PLC_MAX_PAYLOAD = 4096  # the SIMATIC AX TcpClient's payload (plc_simulator: ax_export.PLC_MAX_PAYLOAD)
-_RESERVED = {"AND", "ANY", "ARRAY", "AT", "BY", "CASE", "CLASS", "CONSTANT", "DO", "ELSE", "ELSIF", "END_CASE",
-             "END_FOR", "END_IF", "END_REPEAT", "END_STRUCT", "END_TYPE", "END_VAR", "END_WHILE", "EXIT", "FALSE",
-             "FOR", "FUNCTION", "IF", "METHOD", "MOD", "NOT", "OF", "OR", "REPEAT", "RETURN", "STRUCT", "THEN", "TO",
-             "TRUE", "TYPE", "UNTIL", "VAR", "WHILE", "XOR", "VALUE", "OFFSET", "TIME", "DATE", "STRING", "REF",
-             *ST_TYPES.values(), "WORD", "DWORD", "LWORD", "SINT", "USINT", "LINT"}
+# every keyword of IEC 61131-3 (3rd edition) and SIMATIC AX ST, and the elementary type names: a name that is one
+# (any case: ST is case-insensitive) gets an x (a source's "on" is member onx)
+_RESERVED = {
+    "ABSTRACT", "ACTION", "AND", "AND_THEN", "ARRAY", "AT", "BY", "CASE", "CLASS", "CONFIGURATION", "CONSTANT",
+    "CONTINUE", "DO", "ELSE", "ELSIF", "EN", "ENO", "END_ACTION", "END_CASE", "END_CLASS", "END_CONFIGURATION",
+    "END_FOR", "END_FUNCTION", "END_FUNCTION_BLOCK", "END_IF", "END_INTERFACE", "END_METHOD", "END_NAMESPACE",
+    "END_PROGRAM", "END_PROPERTY", "END_REPEAT", "END_RESOURCE", "END_STEP", "END_STRUCT", "END_TRANSITION",
+    "END_TYPE", "END_VAR", "END_WHILE", "EXIT", "EXTENDS", "F_EDGE", "FALSE", "FINAL", "FOR", "FROM", "FUNCTION",
+    "FUNCTION_BLOCK", "GET", "IF", "IMPLEMENTS", "INITIAL_STEP", "INTERFACE", "INTERNAL", "INTERVAL", "METHOD", "MOD",
+    "NAMESPACE", "NON_RETAIN", "NOT", "NULL", "OF", "ON", "OR", "OR_ELSE", "OVERLAP", "OVERRIDE", "PRIORITY",
+    "PRIVATE", "PROGRAM", "PROPERTY", "PROTECTED", "PUBLIC", "R_EDGE", "READ_ONLY", "READ_WRITE", "REF", "REF_TO",
+    "REFERENCE", "REPEAT", "RESOURCE", "RETAIN", "RETURN", "SET", "SINGLE", "STEP", "STRUCT", "SUPER", "TASK", "THEN",
+    "THIS", "TO", "TRANSITION", "TRUE", "TYPE", "UNTIL", "USING", "VAR", "VAR_ACCESS", "VAR_CONFIG", "VAR_EXTERNAL",
+    "VAR_GLOBAL", "VAR_IN_OUT", "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "WHILE", "WITH", "XOR",
+    # elementary and generic types
+    "BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT",
+    "REAL", "LREAL", "TIME", "LTIME", "DATE", "LDATE", "TIME_OF_DAY", "TOD", "LTOD", "DATE_AND_TIME", "DT", "LDT",
+    "STRING", "WSTRING", "CHAR", "WCHAR", "ANY", "ANY_BIT", "ANY_BOOL", "ANY_DATE", "ANY_DERIVED", "ANY_ELEMENTARY",
+    "ANY_INT", "ANY_MAGNITUDE", "ANY_NUM", "ANY_REAL", "ANY_SIGNED", "ANY_UNSIGNED", "ANY_STRING", "ANY_CHAR",
+    "ANY_DURATION",
+    # SIMATIC AX: its own keywords, and two names kept from before
+    "ENUM", "DEFAULT", "VALUE", "OFFSET",
+    *ST_TYPES.values(),
+}
 
 
 class ExportError(ValueError):
@@ -94,7 +113,10 @@ class _Image:
                 at = _where(fs[0], SIZES[s.type]) if len(fs) == 1 else "" if not fs else \
                     f"bits {fs[0].byte}.{fs[0].bit} .. {fs[-1].byte}.{fs[-1].bit}" if fs[0].bit is not None else \
                     f"bytes {fs[0].byte}..{fs[-1].byte + SIZES[s.type] - 1}, {SIZES[s.type]} each"
-                members.append((st_name(s.name), ST_TYPES[s.type], s.count, at))
+                n = st_name(s.name)
+                if n != s.name and at:
+                    at = f"{s.name}: {at}"  # renamed (a keyword or not an identifier): the signal's name stays readable
+                members.append((n, ST_TYPES[s.type], s.count, at))
                 member_of[(dev, s.name)] = (m, st_name(s.name))
             if specs:
                 self.devices.append((m, f"{m}_{suffix}", members))
@@ -105,10 +127,10 @@ class _Image:
             self.fields.append((f, f"{m}.{fm}" + (f"[{idx}" if idx else ""), ST_TYPES[f.type]))
 
     def check(self) -> None:
-        exprs = [e for _f, e, _t in self.fields]
+        exprs = [e.upper() for _f, e, _t in self.fields]  # ST names are case-insensitive
         if len(set(exprs)) != len(exprs):
             raise ExportError(f"{self.name}: two fields have the same ST name")
-        devs = [m for m, _s, _f in self.devices]
+        devs = [m.upper() for m, _s, _f in self.devices]
         if len(set(devs)) != len(devs):
             raise ExportError(f"{self.name}: two devices have the same ST name")
 

@@ -170,7 +170,9 @@ It is in `NAMESPACE Fieldbus.<channel>` (`--namespace` for another) and needs `S
 
 Each function checks the buffer is long enough (too short: nothing is done, it returns `startOffset`) and returns the
 offset after the image. `startOffset` lets them read and write a frame in place: the payload starts at byte 10.
-A direction with no signals has no STRUCT and no function (its size is 0 in the contract). Regenerate after every
+A direction with no signals has no STRUCT and no function (its size is 0 in the contract). A name that is an
+IEC 61131-3 keyword or type (in any case) gets an `x`: a source's `on` is the member `onx`, a robot's `program` and
+`task` are `programx` and `taskx`; the comment keeps the signal's own name (`// on: byte 0, bit 3`). Regenerate after every
 change of the channel (`--check` in CI exits 1 when the file is stale); the test vectors (`--vectors`, AxUnit) check
 the serializers against the gateway's own packer.
 
