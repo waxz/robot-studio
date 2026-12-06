@@ -270,6 +270,7 @@ class StudioApp:
                  workspaces: list[Path] | None = None):
         self.cfg = cfg
         self.project = project
+        self._relations_cache = None  # (project, controller files' mtimes, relations): see relations()
         self.project_path = Path(project_path).resolve() if project_path else None
         # folders whose projects the web UI may open, create and save into (none: any path, as before)
         self.workspaces = [Path(w).expanduser().resolve() for w in workspaces or []]
@@ -399,6 +400,7 @@ class StudioApp:
         except (WorkerError, OSError, ValueError, RuntimeError) as e:  # also: a ROS package or a xacro that fails
             self.scene = None
             self.server.scene.reset()
+            self._contact_points = None  # gone with the scene
             self.error = {"message": str(e), "detail": getattr(e, "detail", "")}
             # no scene, so no external controllers: the ones running (this project's, or the last one's) stop
             self.external.close("the project did not build: its external controllers are not started")
@@ -2374,6 +2376,7 @@ class StudioApp:
     def _draw(self, scene: dict) -> None:
         sc = self.server.scene
         sc.reset()
+        self._contact_points = None  # gone with the scene
         self.frames.clear()
         self.meshes = {"visual": [], "collision": []}
         for i, light in enumerate(self.project.visual.lights):
@@ -2408,15 +2411,28 @@ class StudioApp:
                 continue
             self.frames[i] = sc.add_frame(_node(b["name"]), show_axes=False, axes_length=0.15, axes_radius=0.006,
                                           position=tuple(pos[i]), wxyz=tuple(quat[i]))
+        self._deferred = []  # collision meshes drawn only when the collision view is first switched on
         for k, m in enumerate(scene["meshes"]):
             if m["body"] in self._parcel_index:
                 continue
-            b = scene["bodies"][m["body"]]
-            h = sc.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
-            if b["element"] is not None:
-                h.on_click(lambda _e, _b=m["body"]: self._clicked(_b, _e))
-            self.meshes[m["kind"]].append(h)
-            self._mesh_body[id(h)] = (m["kind"], m["body"])
+            if m["kind"] == "collision" and not self.display["collision"] and not self._stand_in(m["body"]):
+                self._deferred.append((k, m))  # hidden anyway (a robot with visual meshes; a line's parts are stand-ins)
+                continue
+            self._add_mesh(k, m)
+
+    def _stand_in(self, body: int) -> bool:
+        """A collision mesh drawn with the collision view off: a robot without visual geometry, a part drawn only so."""
+        element = self.scene["bodies"][body]["element"]
+        robot = (self.scene["elements"].get(element) or {}).get("type") == "robot"
+        return element not in self._has_visual if robot else body not in self._visual_bodies
+
+    def _add_mesh(self, k: int, m: dict) -> None:
+        b = self.scene["bodies"][m["body"]]
+        h = self.server.scene.add_glb(f"{_node(b['name'])}/{m['kind']}{k}", m["glb"], visible=self._visible(m["kind"], m["body"]))
+        if b["element"] is not None:
+            h.on_click(lambda _e, _b=m["body"]: self._clicked(_b, _e))
+        self.meshes[m["kind"]].append(h)
+        self._mesh_body[id(h)] = (m["kind"], m["body"])
 
     def _draw_parcels(self, scene: dict) -> None:
         """Every parcel of the material flow as one instanced node: a unit box scaled to each parcel's size, in its
@@ -2483,13 +2499,11 @@ class StudioApp:
 
     # ---- visibility and isolation ----------------------------------------------------------------------------------
     def _visible(self, kind: str, body: int) -> bool:
-        element = self.scene["bodies"][body]["element"]
         if kind == "visual":
             shown = self.display["visual"]
         else:  # collision geometry stands in for robots without separate visual geometry; a generated shape's parts
             # are each drawn from what they have (a diverter's rods are drawn only, its belt collides)
-            robot = (self.scene["elements"].get(element) or {}).get("type") == "robot"
-            shown = self.display["collision"] or (element not in self._has_visual if robot else body not in self._visual_bodies)
+            shown = self.display["collision"] or self._stand_in(body)
         iso = self.isolated()
         return shown and (iso is None or body in iso)
 
@@ -2535,6 +2549,11 @@ class StudioApp:
                 self.display[k] = float(min(max(float(v), 0.05), 2.0))
             elif k in self.display:
                 self.display[k] = bool(v) and (k != "check" or self.can_collide)
+        if self.display["collision"] and getattr(self, "_deferred", None):  # first time on: the meshes not drawn yet
+            deferred, self._deferred = self._deferred, []
+            with self.server.atomic():
+                for k, m in deferred:
+                    self._add_mesh(k, m)
         self._apply_visibility()
         self._highlight()
         self._make_ring()
@@ -3250,13 +3269,22 @@ class StudioApp:
         self.emit("sim", sim=self.sim)
 
     def _show_contact_points(self, points: list) -> None:
-        if self._contact_points is not None:
-            self._contact_points.remove()
-            self._contact_points = None
-        if points:
+        """The contact points (30 times a second while playing): one node, its points replaced when they change and
+        hidden when there are none (not a new node each frame)."""
+        pts = np.asarray(points, np.float32).reshape(-1, 3)
+        h = self._contact_points
+        if not len(pts):
+            if h is not None and h.visible:
+                h.visible = False
+            return
+        if h is None:
             self._contact_points = self.server.scene.add_point_cloud(
-                "/contact_points", np.asarray(points, np.float32), colors=(230, 30, 30), point_size=0.03,
-                point_shape="circle")
+                "/contact_points", pts, colors=(230, 30, 30), point_size=0.03, point_shape="circle")
+            return
+        if h.points.shape != pts.shape or not np.array_equal(h.points, pts):
+            h.points = pts
+        if not h.visible:
+            h.visible = True
 
     def step_physics(self, n: int | None = None, pace: dict | None = None) -> dict:
         """Advance the physics; n steps, or one frame's worth (FRAME x realtime). pace: the worker runs the steps in
@@ -3531,7 +3559,27 @@ class StudioApp:
     def relations(self) -> dict[str, dict[str, list[str]]]:
         """Per element: the conveyor it stands on (sensors, sources) and what stands on it, which conveyors it feeds
         and is fed by (its exit lands on the other's surface: a line, a merge, a chute), the sensor that triggers it,
-        and whether the controller names it. From the project, so it holds in every simulator."""
+        and whether the controller names it. From the project, so it holds in every simulator. Kept until the project
+        changes (an edit replaces it) or a controller file does (state() asks on every event)."""
+        files = self.project.controller_files() + [c.use for c in self.project.external_controllers() if c.use.endswith(".py")]
+        stamps = tuple((f, self._controller_mtime(f)) for f in files)
+        hit = self._relations_cache
+        if hit is not None and hit[0] is self.project and hit[1] == stamps:
+            return hit[2]
+        rel = self._relations(files)
+        self._relations_cache = (self.project, stamps, rel)
+        return rel
+
+    def _controller_mtime(self, name: str) -> int:
+        from studio.project import resolve_controller
+
+        try:
+            base = self._project_dir()
+            return resolve_controller(name, base).stat().st_mtime_ns if base or name.startswith("studio:") else 0
+        except OSError:
+            return 0
+
+    def _relations(self, files: list[str]) -> dict[str, dict[str, list[str]]]:
         from studio.workers.shapes import footprint, parse_outline
 
         els = {e.id: e for e in self.project.elements if e.type in ("generator", "prop", "robot")}
@@ -3545,10 +3593,17 @@ class StudioApp:
             R = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
             return np.asarray(pts, float).reshape(-1, 2) @ R.T + np.asarray(e.pose.pos[:2], float)
 
+        boxes = {cid: [(q.min(axis=0), q.max(axis=0)) for q in polys] for cid, polys in conv.items()}
+
         def under(xy, skip=None, tol=0.0):
             for cid, polys in conv.items():
-                if cid != skip and any(_point_in_polygon(xy, q) or (tol and _poly_dist(xy, q) < tol) for q in polys):
-                    return cid
+                if cid == skip:
+                    continue
+                for q, (lo, hi) in zip(polys, boxes[cid]):  # outside its box (and the tolerance): not on it
+                    if xy[0] < lo[0] - tol or xy[1] < lo[1] - tol or xy[0] > hi[0] + tol or xy[1] > hi[1] + tol:
+                        continue
+                    if _point_in_polygon(xy, q) or (tol and _poly_dist(xy, q) < tol):
+                        return cid
             return None
 
         def exits(e):  # points just past where a conveyor delivers (its end; a diverter's side too)
@@ -3604,7 +3659,6 @@ class StudioApp:
                 if other in rel:
                     add(eid, "triggered_by" if key == "trigger" else "infeed", other)
                     add(other, "triggers" if key == "trigger" else "infeed_of", eid)
-        files = self.project.controller_files() + [c.use for c in self.project.external_controllers() if c.use.endswith(".py")]
         for f in files:  # the inner ones and the external PLC programs: the elements they name
             text = self._controller_text(f)
             for eid in rel:
