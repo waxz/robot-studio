@@ -330,7 +330,11 @@ to cut down.
 page beside it (`fieldbus.html`): per channel a bit map of both images (a cell per bit, four bytes a row), each variable's offset, IEC address
 (`%IX3.2`, `%QD12`) and type, the simulation's signal behind it, IEC 61131-3 declarations to paste, and the findings
 (a signal the line lacks, a value narrowed into a smaller type, an output two channels write); `--check` prints the
-findings only and exits 1 on an error. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
+findings only and exits 1 on an error. `python -m studio.fieldbus.st_export examples/fieldbus_line -o fieldbus.st`
+writes the PLC side as SIMATIC AX structured text, as plc_simulator's ax_export does: a STRUCT per device and per
+image, `DeserializeFromBytes` / `SerializeToBytes` at the layout's offsets (GetBit / SetBit, System.Serialization),
+the ports, sizes and fingerprints as constants (`--vectors` adds AxUnit golden-vector tests, `--check` fails when the
+file is stale); like plc_mock it needs only `tcp.py`. The fieldbus needs MuJoCo: Isaac has no material flow yet (a warning says so).
 
 `examples/fieldbus_line` runs these with two clients (`~/.venv-studio/bin/studio serve examples --project
 fieldbus_line`, then Play): `plc.py` on the channel "plc" (port 5001) and `unloader.py` on "unloader" (port 5002, the

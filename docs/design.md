@@ -1213,7 +1213,14 @@ grouped by origin (Add, Copy to project, New from template, Rescan), and a detai
   - The I/O map (report.py): the config against the project's line (devices.py), drawn as one HTML page per config:
     bit grids (a cell per bit, four bytes a row, a value spanning its bits), a table per direction with IEC addresses relative to the image, the source signal and a check
     (missing signal, BIT from a value, REAL rounded or an integer clipped into a smaller type, an output of two
-    channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations. Measured
+    channels, no channel writing clock/ack_ns), and VAR_INPUT/VAR_OUTPUT declarations.
+  - ST export (st_export.py, after plc_simulator's ax_export.py): per channel and direction a STRUCT per device
+    (<Channel>_<Device>_In/_Out) and per image (<Channel>_Inputs/_Outputs); DeserializeFromBytes/SerializeToBytes
+    overloads with a length guard, bit bytes cleared then SetBit, values through System.Serialization at their offset
+    and the channel's Endianness; CLASS FieldbusContract (frame types, port, node, sizes, fingerprints); optional
+    AxUnit vectors from Layout.pack. AX types: WORD UINT, DWORD UDINT, LWORD ULINT. An image over 4096 bytes (the AX
+    TcpClient's payload) is refused. tests/test_fieldbus.py runs the generated serializer through a small
+    interpreter and compares its bytes with Layout.pack (LE and BE). Measured
     (tests/test_fieldbus.py, conveyor_line at 1x): every answer applied at the next scan, 4.0 ms of simulated time.
 
 ## 4. Configuration

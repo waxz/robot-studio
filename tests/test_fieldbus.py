@@ -456,3 +456,83 @@ def test_the_io_map_report_checks_a_config_against_the_line(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("channels:\n  a: {port: 1, inputs: {lift_1: [BIT nope]}}\n")
     assert report.main([str(path), "--config", str(bad), "--check"]) == 1
+
+
+def _run_st(text: str, image: str, values: dict, endian: str, size: int):
+    """A small interpreter of the generated SerializeToBytes for one image STRUCT (studio/fieldbus/st_export.py):
+    the bytes it writes for {member expression: value}, from its ST declarations (types) and statements."""
+    fmt = {"BYTE": "B", "UINT": "H", "INT": "h", "UDINT": "I", "DINT": "i", "REAL": "f", "ULINT": "Q", "LREAL": "d"}
+    import re
+
+    structs, cur = {}, None
+    for line in text.splitlines():
+        m = re.match(r"\s+(\w+) : STRUCT$", line)
+        if m:
+            cur = structs.setdefault(m.group(1), {})
+        elif cur is not None and (m := re.match(r"\s+(\w+) : (?:ARRAY\[0\.\.\d+\] OF )?(\w+);$", line)):
+            cur[m.group(1)] = m.group(2)
+        elif "END_STRUCT" in line:
+            cur = None
+
+    def st_type(expr):
+        dev, field = expr.split(".")
+        return structs[structs[image][dev]][field.split("[")[0]]
+
+    start = text.index(f"// {image}: serialize")
+    body = text[text.index("FUNCTION SerializeToBytes", start):text.index("END_FUNCTION", start)]
+    buf, o = bytearray(size), "<" if endian == "LE" else ">"
+    for line in body.splitlines():
+        if m := re.match(r"\s+dest\[byteIdx \+ DINT#(\d+)\] := BYTE#16#00;", line):
+            buf[int(m.group(1))] = 0
+        elif m := re.match(r".*SetBit\(value := dest\[byteIdx \+ DINT#(\d+)\], index := USINT#(\d), bitValue := value\.(\S+)\);", line):
+            assert st_type(m.group(3)) == "BOOL"
+            if values[m.group(3)]:
+                buf[int(m.group(1))] |= 1 << int(m.group(2))
+        elif m := re.match(r"\s+offset := Serialize\(startOffset \+ UDINT#(\d+), value\.(\S+), dest, Endianness#(\w+)\);", line):
+            assert m.group(3) == ("Little" if endian == "LE" else "Big")
+            struct.pack_into(o + fmt[st_type(m.group(2))], buf, int(m.group(1)), values[m.group(2)])
+    return bytes(buf)
+
+
+def test_the_st_export_serializes_as_the_gateway_packs(tmp_path):
+    """studio/fieldbus/st_export.py: each image's SerializeToBytes (run by a small interpreter) writes the bytes
+    Layout.pack makes; DeserializeFromBytes reads the same offsets; the contract's constants; it needs only tcp.py."""
+    import ast
+    import re
+
+    from studio.fieldbus import st_export as st
+
+    path = ROOT / "examples" / "fieldbus_line" / "fieldbus.yaml"
+    chans = tcp.channels(path)
+    for endian in ("LE", "BE"):
+        cs = [tcp.ChannelSpec(c.name, c.port, tcp.Layout(c.inputs.devices, endian), tcp.Layout(c.outputs.devices, endian),
+                              c.sources, c.targets, c.host, c.node, endian) for c in chans]
+        text = st.generate(cs, "fieldbus.yaml", "Line.Io")
+        for im in st.images(cs):
+            vals = st.sample_values(im.layout)
+            got = _run_st(text, im.name, {e: v for (_f, e, _t), v in zip(im.fields, vals)}, endian, im.layout.size)
+            assert got == im.layout.pack_flat(vals), im.name
+            start = text.index(f"// {im.name}: deserialize")
+            body = text[start:text.index("END_FUNCTION", start)]
+            reads = re.findall(r"value\.(\S+) := GetBit\(source\[byteIdx \+ DINT#(\d+)\], USINT#(\d)\)", body)
+            reads += [(e, b, None) for b, e in re.findall(r"Deserialize\(startOffset \+ UDINT#(\d+), source, value\.(\S+),", body)]
+            assert sorted(reads) == sorted((e, str(f.byte), None if f.bit is None else str(f.bit)) for f, e, _t in im.fields)
+    assert "PLC_INPUTS_FINGERPRINT : DWORD := DWORD#16#%08X;" % chans[0].inputs.fingerprint in text
+    assert "UNLOADER_PORT : UINT := UINT#5002;" in text and text.count("NAMESPACE Line.Io") == 1
+    assert "sorter_1 : plc_sorter_1_Out;" in text and "steer : ARRAY[0..5] OF REAL;" in text
+    assert "CHUTE : unloader_CHUTE_In;" in text and "parcels : UDINT;" in text
+    vec = st.generate_vectors(chans, "fieldbus.yaml", "Line.Io")
+    assert "METHOD PUBLIC plc_Outputs_matches_the_gateway" in vec and "value.sorter_1.steer[5] := REAL#" in vec
+
+    assert st.st_name("1st belt-A") == "x1st_belt_A" and st.st_name("on") == "on" and st.st_name("TO") == "TOx"
+    big = tcp.channels({"channels": {"a": {"port": 1, "inputs": {"d": ["LREAL v[600]"]}}}})
+    with pytest.raises(st.ExportError, match="4096"):
+        st.generate(big)
+    out = tmp_path / "io.st"
+    assert st.main([str(path), "-o", str(out)]) == 0 and out.read_text() == st.generate(chans, "fieldbus.yaml")
+    assert st.main([str(path), "-o", str(out), "--check"]) == 0
+    out.write_text("old")
+    assert st.main([str(path), "-o", str(out), "--check"]) == 1 and out.read_text() == "old"
+    src = (ROOT / "studio" / "fieldbus" / "st_export.py").read_text()
+    mods = {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}
+    assert {m for m in mods if m and m.startswith("studio")} == {"studio.fieldbus"}
